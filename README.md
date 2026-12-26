@@ -1,11 +1,16 @@
 # BloodC
 
-A C compiler written in [Blood](https://github.com/anomalyco/blood). It compiles unmodified SQLite 3.46.0.
+A C compiler written in [Blood](https://github.com/anomalyco/blood). It compiles unmodified SQLite
+3.46.0 and 3.51.3 and unmodified CPython 3.15.3 for x86-64 Linux.
 
 ```
 C source -> clang -E -> lex -> parse + types -> BCIR -> verify -> LLVM IR -> clang -c -> object
                         └────────────── BloodC ──────────────┘
 ```
+
+BloodC implements a large subset of C11 with many GNU extensions. **It is not a conforming C
+compiler and does not claim to be one.** [COMPATIBILITY.md](docs/COMPATIBILITY.md) lists what works,
+what is refused, and what the evidence is.
 
 ## Use
 
@@ -14,48 +19,30 @@ blood build -o build/bloodc
 build/bloodc -O2 hello.c -o hello     # also -c, -S (LLVM IR), -E, -v
 ```
 
-Needs Blood 0.0.23 and Clang 16+ on x86-64 Linux.
+It needs the exact tool versions in `toolchain.toml`; `tools/pins.py doctor` checks them.
 
 ## Test
 
 ```sh
-blood test                                   # IR and frontend unit tests
-tests/run.sh build/bloodc                    # programs compared with clang, ABI cross-linking, refusals
-tests/sqlite.sh build/bloodc SQLITE_DIR     # directory holding sqlite3.c and sqlite3.h
+./ci.sh            # the merge gate; downloads the pinned suites into .ext/ on first use
+./ci.sh --full     # adds SQLite's TCL suite and fuzz corpus, and CPython's test suite
 ```
 
-## Layout
-
-| File | Job |
+| Test | What it shows |
 |---|---|
-| `src/bcir.blood` | BCIR: the IR, its builder and verifier. Knows nothing about C |
-| `src/emit_llvm.blood` | BCIR to LLVM IR text. Depends only on `bcir` |
-| `src/lex.blood` | Tokens, number and string literals, x87 literals |
-| `src/ctx.blood` | Shared state, C types, scopes |
-| `src/decl.blood` | Specifiers, struct layout, declarators |
-| `src/expr.blood` | Expressions, conversions, constant folding, builtins |
-| `src/init.blood` | Initializers for static and automatic objects |
-| `src/stmt.blood` | Statements, declarations, functions |
-| `src/lower.blood` | AST to BCIR and the SysV calling convention |
-| `src/main.blood` | Command line driver |
+| `blood test` | The IR verifier and front end reject what they should |
+| `tests/run.sh` | Programs, exports and struct passing match Clang; unsupported code is refused |
+| `tests/conformance.py` | c-testsuite results match the reviewed record, case by case |
+| `tests/fuzz.py`, `tests/fuzz_layout.py` | Random programs match Clang and GCC, also across an object boundary |
+| `tests/sqlite.sh`, `tests/sqlite_full.sh` | SQLite's workloads and its own suites |
+| `tests/cpython.sh` | CPython builds, and fails no test file that a Clang build passes |
 
-## Decisions
+When a fuzz seed fails, `tests/fuzz.py --emit SEED` prints the program and `tools/reduce.py` shrinks it.
 
-- **Own IR, not Blood's BIR.** BIR carries Blood's ownership and layout model, has a versioned wire
-  format, and changes between pre-1.0 releases. C needs raw addresses and wrapping arithmetic.
-- **Separate package, not a fork.** Upstream does not take outside pull requests.
-- **Memory slots, not phis.** Variables are stack slots; LLVM's mem2reg promotes them. A native
-  backend or serious BCIR passes will need SSA construction first.
-- **Defined where C is not.** Signed overflow wraps, and no type-based alias information is emitted.
+## Documents
 
-## Not supported
-
-These are refused with an error: VLAs, computed goto, inline assembly, `_Complex`, `__int128`,
-`_Atomic`, `_Thread_local`, K&R definitions, wide and unicode literals, vector types,
-`va_arg` of register-sized structs, bit-fields in packed structs, and `?:` with an omitted middle.
-
-Accepted without complaint, though a conforming compiler must diagnose them: conversions between
-unrelated pointer types, and conversions that drop `const`.
-
-Preprocessing and assembly come from the host Clang. There is no debug info. Targets other than
-x86-64 Linux are not supported.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it works and why
+- [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md): features, platforms, conformance results
+- [docs/CPYTHON.md](docs/CPYTHON.md): what compiling CPython takes
+- [docs/BENCHMARKS.md](docs/BENCHMARKS.md): measured against Clang and GCC
+- [ROADMAP.md](ROADMAP.md) and [WORKBOARD.md](WORKBOARD.md): where it goes next
