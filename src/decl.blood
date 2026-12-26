@@ -389,8 +389,9 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
         if ms_layout && !is_union {
             // Microsoft rules: a bit-field joins the previous one only if their types have the same
             // size and it fits; a zero-width one matters only right after another bit-field.
-            // `packed` does not reach bit-fields, and a zero-width one ignores `#pragma pack` too.
-            if ms[i].is_bf { al = if ms[i].width != 0 && pack != 0 && pack < t.align { pack } else { t.align } }
+            // `packed` and `#pragma pack` do not reach a zero-width one, and under `#pragma pack`,
+            // `packed` does not lower the alignment of any.
+            if ms[i].is_bf && ms[i].width == 0 { al = t.align } else if ms[i].is_bf && pack != 0 { al = if pack < t.align { pack } else { t.align } }
             if ms[i].is_bf && ms[i].width != 0 && unit_size == t.size && unit_left >= ms[i].width {
                 ms[i].off = size - t.size
                 ms[i].bit = unit - unit_left
@@ -398,11 +399,12 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
                 continue
             }
             if ms[i].is_bf && ms[i].width == 0 && unit_size == 0 { continue }
-            let was = unit_size
+            // Closing a unit of its own size, a zero-width one aligns from the last used bit.
+            let used = size * 8 - (if ms[i].is_bf && ms[i].width == 0 && unit_size == t.size { unit_left } else { 0 })
             unit_size = 0
             unit_left = 0
             if al > align { align = al }
-            if ms[i].is_bf && ms[i].width == 0 { let _ = was; size = align_up(size, al); continue }
+            if ms[i].is_bf && ms[i].width == 0 { let e = align_up(used, al * 8) / 8; if e > size { size = e }; continue }
             ms[i].off = align_up(size, al)
             size = ms[i].off + t.size
             if ms[i].is_bf { unit_size = t.size; unit_left = unit - ms[i].width }

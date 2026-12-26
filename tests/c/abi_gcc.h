@@ -12,3 +12,8 @@ struct tdef t_tdef(int k, struct tdef x, int z);
 struct tdef1 t_tdef1(int k, struct tdef1 x, int z);
 struct tdef2 t_tdef2(int k, struct tdef2 x, int z);
 long t_va(int n, ...);
+/* `packed` lowers the alignment of `ms_struct` bit-fields, except in Clang 18. */
+struct __attribute__((ms_struct, packed)) msp1 { char c; int x : 5; };
+struct __attribute__((ms_struct)) msp2 { char c; int x : 5 __attribute__((packed)); };
+struct __attribute__((ms_struct, packed)) msp3 { char c; int x : 5; int y : 20; short z : 3; };
+_Static_assert(sizeof(struct msp1) == 5 && sizeof(struct msp2) == 5 && sizeof(struct msp3) == 7, "ms_struct with packed");
