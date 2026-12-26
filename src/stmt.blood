@@ -92,14 +92,14 @@ priv fn Cc.linked(mut c: Cc, name: u32, ty: u32, st: Stor, label: str) -> u32 fa
         if !(old.k == new.k) { fail c.err("conflicting types in redeclaration") }
         if (old.k is .Arr && !old.done) || (old.k is .Func && old.noproto && !new.noproto) { c.objs[id.to_u64()].ty = ty }
         if st.is_extern || !st.is_inline {
-            if is_func && c.m.syms[o.sym.to_u64()].linkage is .Inline && !st.is_static { c.m.syms[o.sym.to_u64()].linkage = .External }
+            if is_func && c.m.syms[o.sym.to_u64()].linkage is .Inline && !st.is_static && !c.at_gnu_inline { c.m.syms[o.sym.to_u64()].linkage = .External }
         }
         if label.len() != 0 && !c.m.syms[o.sym.to_u64()].used { c.m.syms[o.sym.to_u64()].name = label.clone() }
         c.set_sig(id)
         return id
     }
     let nm = if label.len() != 0 { label.clone() } else { c.names[name.to_u64()].clone() }
-    let linkage: bcir.Linkage = if st.is_static { .Internal } else if is_func && st.is_inline && !st.is_extern { .Inline } else { .External }
+    let linkage: bcir.Linkage = if st.is_static { .Internal } else if is_func && st.is_inline && (if c.at_gnu_inline { st.is_extern } else { !st.is_extern }) { .Inline } else { .External }
     let sym = c.new_sym(nm, linkage, is_func)
     if st.is_tls { if is_func { fail c.err("a function cannot be thread-local") }; c.m.syms[sym.to_u64()].tls = true }
     let id = c.new_obj(Obj { name, ty, sym, is_static: st.is_static })
@@ -116,6 +116,7 @@ pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
     c.at_weak = false
     c.at_keep = false
     c.at_section = ""
+    c.at_gnu_inline = false
     let base = c.declspec(mut st)?
     let base_align = c.at_align
     let first: u32 = 0

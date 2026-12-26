@@ -5,7 +5,10 @@ struct B { unsigned char x : 1; unsigned char y : 7; unsigned short z : 9; int :
 union U { unsigned v; struct { unsigned lo : 16, hi : 16; } p; unsigned char b[4]; };
 struct A ga = {5, -3, 0xabcdef, 9, 0x12345678ffULL, -77};
 struct An { int k; union { int i; float f; }; struct { short p, q; }; } an = {1, {.f = 2.5f}, {3, 4}};
-int main(void) {
+struct W { long f : 7; unsigned long g : 20; unsigned long h : 32; long long i : 32; };
+static void promote(struct W w) { w.f--; printf("%d %d %d %d\n", w.f + (-128) < 0u, w.g - 5 < 0, w.h - 5 < 0, w.i - 5 < 0); printf("%ld %d %ld %d\n", (long)w.f << 40, (long)w.f < 1u, (unsigned long)w.g - 1, (unsigned long)w.g - 1 < 0);
+  printf("%zu %zu %zu %zu\n", sizeof(+w.f), sizeof((long)w.f), sizeof(+w.h), sizeof(w.g + 0)); w.g += -1; w.f = w.g; printf("%d %lx %d\n", (int)w.f, (unsigned long)w.g, _Generic(w.f + 0, int: 1, long: 2)); }
+int main(void) { promote((struct W){0});
   struct A a; memset(&a, 0, sizeof a); a.a = 9; a.b = -7; a.c = 0x1ffffff; a.d = 200; a.e = ~0ULL; a.f = -1;
   printf("%u %d %u %d %llu %lld %zu\n", a.a, a.b, a.c, a.d, (unsigned long long)a.e, (long long)a.f, sizeof a);
   printf("%u %d %x %d %llx %lld\n", ga.a, ga.b, ga.c, ga.d, (unsigned long long)ga.e, (long long)ga.f);

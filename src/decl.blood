@@ -34,8 +34,23 @@ pub fn Cc.is_type(c: Cc) -> bool {
     t.k is .Punct && ((t.id >= K_VOID && t.id <= K_NORETURN) || (t.id >= K_ALIGNAS && t.id <= K_TYPEOF) || t.id == K_ATTRIBUTE)
 }
 
-/// Reads `__attribute__((..))` groups. Layout-changing attributes are honoured or refused; the
-/// rest only affect diagnostics or optimization and are skipped.
+/// Attributes that BloodC implements, or that cannot change what a correct program does. Anything
+/// else is refused: ignoring an attribute that alters layout, linkage or calls would miscompile.
+priv const ATTRS: [str; 64] = [
+    "packed", "weak", "noreturn", "mode", "transparent_union", "ms_struct", "gcc_struct", "gnu_inline", "used", "retain", "aligned",
+    "nonnull", "nothrow", "leaf", "pure", "const", "format", "format_arg", "malloc", "alloc_size", "alloc_align", "assume_aligned", "returns_nonnull",
+    "warn_unused_result", "nodiscard", "deprecated", "unavailable", "unused", "maybe_unused", "noinline", "noclone", "noipa", "always_inline", "flatten", "artificial",
+    "hot", "cold", "visibility", "externally_visible", "sentinel", "fallthrough", "may_alias", "access", "nonstring", "optimize", "common", "nocommon",
+    "no_sanitize", "no_sanitize_address", "no_sanitize_thread", "no_sanitize_memory", "no_sanitize_undefined", "no_address_safety_analysis", "no_instrument_function",
+    "no_profile_instrument_function", "no_stack_protector", "no_split_stack", "nocf_check", "tls_model", "error", "warning", "simd", "designated_init", "null_terminated_string_arg",
+]
+priv fn attr_known(s: str) -> bool {
+    let t = if s.len() > 4 && s.starts_with("__") && s.ends_with("__") { s[2..s.len() - 2].clone() } else { s.clone() }
+    for a in ATTRS { if a == t { return true } }
+    false
+}
+
+/// Reads `__attribute__((..))` groups.
 pub fn Cc.attrs(mut c: Cc) fails { CErr } {
     while c.eat(K_ATTRIBUTE) {
         c.want(P_LPAREN)?
@@ -53,9 +68,6 @@ pub fn Cc.attrs(mut c: Cc) fails { CErr } {
                 c.want(P_RPAREN)?
                 continue
             }
-            for bad in ["alias", "__alias__", "cleanup", "__cleanup__", "ms_abi", "ifunc", "__ifunc__"] {
-                if s == bad { fail c.err("attribute '$s' is not supported") }
-            }
             if s == "transparent_union" || s == "__transparent_union__" { c.at_tu = true }
             if s == "constructor" || s == "__constructor__" || s == "destructor" || s == "__destructor__" {
                 let p: u64 = 65535
@@ -63,6 +75,9 @@ pub fn Cc.attrs(mut c: Cc) fails { CErr } {
                 if s == "constructor" || s == "__constructor__" { c.at_ctor = .Some(p) } else { c.at_dtor = .Some(p) }
                 continue
             }
+            if s == "ms_struct" || s == "__ms_struct__" { c.at_ms = true }
+            if s == "gcc_struct" || s == "__gcc_struct__" { c.at_ms = false }
+            if s == "gnu_inline" || s == "__gnu_inline__" { c.at_gnu_inline = true }
             if s == "used" || s == "__used__" || s == "retain" { c.at_keep = true }
             if s == "section" || s == "__section__" {
                 c.want(P_LPAREN)?
@@ -73,6 +88,7 @@ pub fn Cc.attrs(mut c: Cc) fails { CErr } {
                 c.at_section = c.strs[t.id.to_u64()].view_of().to_str() ?? ""
                 continue
             }
+            if !attr_known(s) { fail c.err("attribute '$s' is not supported") }
             if s == "mode" || s == "__mode__" {
                 c.want(P_LPAREN)?
                 let m = c.show_tok()
@@ -247,7 +263,9 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
     let kind: K = if is_union { .Union } else { .Struct }
     let sp = c.at_packed
     let sa = c.at_align
+    let sm = c.at_ms
     c.at_packed = false
+    c.at_ms = false
     c.at_align = 0
     c.attrs()?
     let tag: u32 = if c.tk().k is .Name { c.name()? } else { 0 }
@@ -265,6 +283,7 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
     }
     if !c.eat(P_LBRACE) { c.at_packed = sp; c.at_align = sa; return id }
     if c.types[id.to_u64()].done { fail c.err("struct redefined") }
+    let lead_ms = c.at_ms
 
     let ms: Vec<Mem> = []
     let outer = c.in_struct
@@ -300,11 +319,16 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
     }
     c.want(P_RBRACE)?
     c.in_struct = outer
+    c.at_ms = lead_ms
     c.at_packed = false
     c.at_align = 0
     c.attrs()?
     if c.at_tu { c.at_tu = false; c.types[id.to_u64()].tu = is_union }
     let packed = c.at_packed
+    let ms_layout = c.at_ms
+    c.at_ms = false
+    let unit_left: u64 = 0
+    let unit_size: u64 = 0
     let align: u64 = if c.at_align > 1 { c.at_align } else { 1 }
     let bits: u64 = 0
     let size: u64 = 0
@@ -313,8 +337,29 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
         let al = if packed { 1 } else { t.align }
         if aligns[i] > al { al = aligns[i] }
         let unit = t.size * 8
+        if ms_layout && !is_union {
+            // Microsoft rules: a bit-field joins the previous one only if their types have the same
+            // size and it fits; a zero-width one matters only right after another bit-field.
+            if ms[i].is_bf && ms[i].width != 0 && unit_size == t.size && unit_left >= ms[i].width {
+                ms[i].off = size - t.size
+                ms[i].bit = unit - unit_left
+                unit_left -= ms[i].width
+                continue
+            }
+            if ms[i].is_bf && ms[i].width == 0 && unit_size == 0 { continue }
+            let was = unit_size
+            unit_size = 0
+            unit_left = 0
+            if al > align { align = al }
+            if ms[i].is_bf && ms[i].width == 0 { let _ = was; size = align_up(size, al); continue }
+            ms[i].off = align_up(size, al)
+            size = ms[i].off + t.size
+            if ms[i].is_bf { unit_size = t.size; unit_left = unit - ms[i].width }
+            continue
+        }
         if ms[i].is_bf {
             if packed { fail c.err("bit-fields in packed structs are not supported") }
+            if ms_layout && ms[i].width != 0 && al > align { align = al }
             if is_union { bits = 0 }
             if ms[i].width == 0 { bits = align_up(bits, unit); continue }
             if bits / unit != (bits + ms[i].width - 1) / unit { bits = align_up(bits, unit) }
@@ -342,6 +387,7 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
     c.types[at].done = true
     c.at_packed = sp
     c.at_align = sa
+    c.at_ms = sm
     id
 }
 

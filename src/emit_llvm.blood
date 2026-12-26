@@ -372,7 +372,7 @@ pub fn emit(m: bcir.Module, opt: Options) -> std.bytes.Bytes {
     }
     for f in m.funcs { func(mut o, m, f) }
     // -fwrapv and no strict-aliasing assumptions follow from never emitting nsw or TBAA.
-    o.s("attributes #0 = { nounwind \"no-trapping-math\"=\"true\" \"frame-pointer\"=\"")
+    o.s("attributes #0 = { nounwind uwtable \"no-trapping-math\"=\"true\" \"frame-pointer\"=\"")
     o.s(if opt.frame_pointer { "all" } else { "none" })
     o.s("\" }\n")
     o.b

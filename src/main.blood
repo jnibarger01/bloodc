@@ -110,7 +110,7 @@ priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } f
         if f.ends_with(".i") { src = try { std.sys.Fs.read_text(f)? } catch { _ => fail Fail.Msg("bloodc: cannot read $f") } } else {
             // Only advertise what this compiler implements. Claiming to be Clang makes glibc use
             // _Float128, and vector types are not supported either.
-            let argv: Vec<str> = ["clang", "-E", o.std.clone(), "-U__SIZEOF_FLOAT128__", "-U__FLOAT128__", "-U__clang__", "-U__clang_major__", "-U__clang_minor__", "-U__clang_patchlevel__", "-U__clang_version__", "-U__MMX__", "-U__SSE__", "-U__SSE2__", "-U__SSE_MATH__", "-U__SSE2_MATH__", "-D__BLOODC__=1"]
+            let argv: Vec<str> = ["clang", "-E", o.std.clone(), "-U__SIZEOF_FLOAT128__", "-U__FLOAT128__", "-U__clang__", "-U__clang_major__", "-U__clang_minor__", "-U__clang_patchlevel__", "-U__clang_version__", "-U__MMX__", "-U__SSE__", "-U__SSE2__", "-U__SSE_MATH__", "-U__SSE2_MATH__", "-D__BLOODC__=1", "-U__VERSION__", "-D__VERSION__=\"BloodC $VERSION\""]
             for x in o.pp { argv.push(x.clone()) }
             argv.push(f.clone())
             src = run(argv, o.v)?

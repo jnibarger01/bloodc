@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measures how much of the pinned, unmodified CPython release BloodC can compile.
 
-usage: tests/cpython.py [--bloodc PATH] [--ref DIR] [--obj DIR]
+usage: tools/cpython_scan.py [--bloodc PATH] [--ref DIR] [--obj DIR]
 
 DIR (default .ext/cpy-ref) is a finished out-of-tree CPython build whose make.log lists every
 compile command. Each unit is compiled with the same -D, -I and -std flags. Reports the first

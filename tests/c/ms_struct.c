@@ -1,0 +1,88 @@
+#include <stdio.h>
+#include <string.h>
+#include <stddef.h>
+/* ms_struct layout: every struct is filled and dumped byte by byte. Generated once, seed 7. */
+#define DUMP(T, ...) do { struct T s; memset(&s, 0, sizeof s); __VA_ARGS__; printf(#T " %zu %zu ", sizeof s, _Alignof(struct T)); for (unsigned i = 0; i < sizeof s; i++) printf("%02x", ((unsigned char *)&s)[i]); puts(""); } while (0)
+struct M0 { short f0 : 2; char f1; int f2 : 14; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M1 { char f0 : 2; };
+struct M2 { char f0 : 1; long long f1 : 29; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M3 { unsigned char f0 : 1; long long f1 : 7; short f2 : 5; int f3 : 8; long long f4 : 24; char f5 : 4; };
+struct M4 { char f0 : 2; long long f1 : 27; unsigned : 0; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M5 { int f0 : 30; int f1 : 12; unsigned char f2; long long f3 : 64; };
+struct M6 { unsigned char f0 : 2; char f1 : 3; int f2 : 32; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M7 { char f0; long long f1 : 41; int : 0; long long f3 : 59; };
+struct M8 { char f0; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M9 { unsigned char f0 : 5; unsigned char f1 : 8; int : 0; unsigned char f3 : 8; int f4 : 8; unsigned f5 : 19; };
+struct M10 { unsigned char f0 : 7; unsigned f1 : 29; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M11 { long long f0 : 18; unsigned f1; unsigned char f2 : 6; unsigned char f3; };
+struct M12 { char f0 : 4; unsigned char f1 : 8; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M13 { long long f0 : 37; char f1 : 6; long long f2 : 17; unsigned char f3; unsigned char : 0; char f5 : 7; unsigned f6 : 7; };
+struct M14 { unsigned char f0 : 4; char f1; short f2 : 2; char f3 : 3; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M15 { char f0; char f1 : 4; long long f2 : 33; int : 0; unsigned f4 : 32; };
+struct M16 { unsigned f0 : 6; short f1 : 11; unsigned char f2 : 3; long long f3 : 47; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M17 { unsigned char f0 : 1; long long f1 : 12; };
+struct M18 { int f0 : 11; int f1; long long f2; unsigned char f3 : 4; short f4; short f5 : 16; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M19 { unsigned char f0 : 1; int f1 : 13; unsigned char : 0; };
+struct M20 { unsigned f0; int f1; char f2 : 4; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M21 { short f0 : 16; long long f1; char f2 : 6; unsigned char f3 : 2; };
+struct M22 { unsigned char f0; short f1 : 11; char f2; unsigned f3 : 6; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M23 { short f0 : 5; char f1 : 8; unsigned char f2 : 8; unsigned char f3; long long f4 : 3; char f5; };
+struct M24 { char f0 : 3; unsigned f1; short f2 : 7; int f3 : 21; int f4 : 9; char f5; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M25 { unsigned char f0 : 7; long long f1 : 20; long long f2 : 57; short : 0; };
+struct M26 { short f0 : 16; long long : 0; long long f2 : 62; char f3; short f4 : 2; char f5 : 1; char f6 : 4; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M27 { int f0 : 31; long long f1; long long f2; long long f3; unsigned f4 : 8; unsigned f5 : 5; };
+struct M28 { short f0 : 7; unsigned char f1 : 2; short f2; unsigned char f3 : 5; short f4; unsigned char f5; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M29 { short f0; short : 0; long long f2 : 54; short f3 : 3; };
+struct M30 { int f0 : 30; unsigned : 0; unsigned f2 : 19; long long f3; short f4; char f5 : 1; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M31 { short f0 : 5; unsigned f1; int f2 : 32; unsigned char f3 : 5; char f4; unsigned f5; char : 0; };
+struct M32 { int f0 : 15; char f1 : 2; unsigned f2 : 27; int : 0; char f4 : 4; char f5; char f6 : 5; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M33 { int f0 : 14; int f1 : 12; int f2 : 2; int f3 : 2; unsigned char f4 : 4; long long f5 : 58; };
+struct M34 { unsigned char f0; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M35 { unsigned f0 : 26; long long f1 : 28; short f2 : 5; unsigned f3; short f4 : 9; unsigned f5 : 6; };
+struct M36 { unsigned f0; int f1 : 19; char f2 : 3; int f3 : 17; int f4; int f5 : 20; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M37 { int f0 : 22; unsigned f1 : 18; };
+struct M38 { unsigned char f0 : 1; char f1 : 2; short f2 : 2; unsigned f3 : 20; unsigned char f4 : 3; } __attribute__((ms_struct));
+struct __attribute__((ms_struct)) M39 { unsigned char f0; unsigned f1; unsigned f2 : 10; char f3; long long : 0; unsigned char : 0; };
+int main(void) {
+  DUMP(M0, s.f0 = 3; s.f1 = 13; s.f2 = 16383);
+  DUMP(M1, s.f0 = 3);
+  DUMP(M2, s.f0 = 1; s.f1 = 536870911);
+  DUMP(M3, s.f0 = 1; s.f1 = 127; s.f2 = 31; s.f3 = 255; s.f4 = 16777215; s.f5 = 15);
+  DUMP(M4, s.f0 = 3; s.f1 = 134217727);
+  DUMP(M5, s.f0 = 1073741823; s.f1 = 4095; s.f2 = 11; s.f3 = -1);
+  DUMP(M6, s.f0 = 3; s.f1 = 7; s.f2 = -1);
+  DUMP(M7, s.f0 = 10; s.f1 = -1; s.f3 = -1);
+  DUMP(M8, s.f0 = 61);
+  DUMP(M9, s.f0 = 31; s.f1 = 255; s.f3 = 255; s.f4 = 255; s.f5 = 524287);
+  DUMP(M10, s.f0 = 127; s.f1 = 536870911);
+  DUMP(M11, s.f0 = 262143; s.f1 = 36; s.f2 = 63; s.f3 = 30);
+  DUMP(M12, s.f0 = 15; s.f1 = 255);
+  DUMP(M13, s.f0 = -1; s.f1 = 63; s.f2 = 131071; s.f3 = 80; s.f5 = 127; s.f6 = 127);
+  DUMP(M14, s.f0 = 15; s.f1 = 57; s.f2 = 3; s.f3 = 7);
+  DUMP(M15, s.f0 = 79; s.f1 = 15; s.f2 = -1; s.f4 = -1);
+  DUMP(M16, s.f0 = 63; s.f1 = 2047; s.f2 = 7; s.f3 = -1);
+  DUMP(M17, s.f0 = 1; s.f1 = 4095);
+  DUMP(M18, s.f0 = 2047; s.f1 = 69; s.f2 = 43; s.f3 = 15; s.f4 = 95; s.f5 = 65535);
+  DUMP(M19, s.f0 = 1; s.f1 = 8191);
+  DUMP(M20, s.f0 = 93; s.f1 = 47; s.f2 = 15);
+  DUMP(M21, s.f0 = 65535; s.f1 = 79; s.f2 = 63; s.f3 = 3);
+  DUMP(M22, s.f0 = 62; s.f1 = 2047; s.f2 = 93; s.f3 = 63);
+  DUMP(M23, s.f0 = 31; s.f1 = 255; s.f2 = 255; s.f3 = 20; s.f4 = 7; s.f5 = 93);
+  DUMP(M24, s.f0 = 7; s.f1 = 25; s.f2 = 127; s.f3 = 2097151; s.f4 = 511; s.f5 = 46);
+  DUMP(M25, s.f0 = 127; s.f1 = 1048575; s.f2 = -1);
+  DUMP(M26, s.f0 = 65535; s.f2 = -1; s.f3 = 8; s.f4 = 3; s.f5 = 1; s.f6 = 15);
+  DUMP(M27, s.f0 = 2147483647; s.f1 = 90; s.f2 = 34; s.f3 = 26; s.f4 = 255; s.f5 = 31);
+  DUMP(M28, s.f0 = 127; s.f1 = 3; s.f2 = 83; s.f3 = 31; s.f4 = 29; s.f5 = 51);
+  DUMP(M29, s.f0 = 29; s.f2 = -1; s.f3 = 7);
+  DUMP(M30, s.f0 = 1073741823; s.f2 = 524287; s.f3 = 15; s.f4 = 14; s.f5 = 1);
+  DUMP(M31, s.f0 = 31; s.f1 = 87; s.f2 = -1; s.f3 = 31; s.f4 = 24; s.f5 = 35);
+  DUMP(M32, s.f0 = 32767; s.f1 = 3; s.f2 = 134217727; s.f4 = 15; s.f5 = 34; s.f6 = 31);
+  DUMP(M33, s.f0 = 16383; s.f1 = 4095; s.f2 = 3; s.f3 = 3; s.f4 = 15; s.f5 = -1);
+  DUMP(M34, s.f0 = 56);
+  DUMP(M35, s.f0 = 67108863; s.f1 = 268435455; s.f2 = 31; s.f3 = 7; s.f4 = 511; s.f5 = 63);
+  DUMP(M36, s.f0 = 86; s.f1 = 524287; s.f2 = 7; s.f3 = 131071; s.f4 = 71; s.f5 = 1048575);
+  DUMP(M37, s.f0 = 4194303; s.f1 = 262143);
+  DUMP(M38, s.f0 = 1; s.f1 = 3; s.f2 = 3; s.f3 = 1048575; s.f4 = 7);
+  DUMP(M39, s.f0 = 77; s.f1 = 93; s.f2 = 1023; s.f3 = 92);
+  return 0;
+}

@@ -10,9 +10,10 @@ static int many(int a, int b, int c, int d, int e, int f, int g, int h, double i
 static int ev[8], ne; static int note(int x) { ev[ne++] = x; return x; }
 static int des[] = {[3] = 7, 8, [1] = 5}; static char str2[][4] = {"ab", "xyz", {'q'}}; static int (*ops[2])(int); static int neg(int x) { return -x; }
 static const double K = 2.0 * 3.5 - 1; static float fk = 1 / 3.0f; static uintptr_t addr = (uintptr_t)&des[2]; extern int later[]; int later[4] = {1};
+static int og; static struct { int f : 9; } ob; static int oa[4]; static int of(void) { og = 10; ob.f = 10; oa[1] = 10; return 1; } static _Atomic int oat = 3;
 struct List { struct List *next; int v; }; typedef int Fn(int); static Fn *pick(int i) { return i ? neg : note; }
 static unsigned duff(const char *s, int n) { unsigned h = 0; int k = (n + 3) / 4; switch (n % 4) { case 0: do { h = h * 31 + *s++; case 3: h = h * 31 + *s++; case 2: h = h * 31 + *s++; case 1: h = h * 31 + *s++; } while (--k > 0); } return h; }
-int main(void) {
+int main(void) { og = 1; og += of(); ob.f = 1; ob.f *= of() + 1; oa[1] = 1; oa[1] -= of(); int oc = 0; oa[oc++] |= of(); oat += of() + of(); printf("%d %d %d %d %d %d\n", og, ob.f, oa[1], oa[0], oc, oat);
   printf("%d %d %d %d %d %d\n", in.n[0].u.b[1], in.n[1].a[0], in.n[1].a[1], in.n[1].u.s, elide.n[1].a[1], elide.n[0].u.s);
   struct Big b = {{1, 2, 3, 4}}; printf("%ld %d\n", big(1, b, 6), many(1, 2, 3, 4, 5, 6, 7, 8, 9.9, "A"));
   (void)(note(1) && note(0) && note(2)); (void)(note(0) || note(3)); int t = note(4) ? note(5) : note(6); for (int i = 0; i < ne; i++) printf("%d", ev[i]); printf(" %d\n", t);
