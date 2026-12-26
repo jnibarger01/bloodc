@@ -1,13 +1,21 @@
 # Runs ./ci.sh on the "ci" host profile in toolchain.toml: Ubuntu 24.04's own Clang 18 and GCC 13.
 # ci.sh's first step fails if either version moves, so a changed toolchain is never silent.
+#
+# A pull request runs all three parts, and `full-gate` is the one check that must pass before a
+# merge. A push to main repeats only the short part, because the merged commit was already tested.
 name: ci
 on:
   push: { branches: [main] }
   pull_request:
-  workflow_dispatch: { inputs: { full: { type: boolean, default: false, description: "also run the long SQLite and CPython gates" } } }
+  workflow_dispatch:
 permissions: { contents: read }
+concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: "${{ github.event_name == 'pull_request' }}" }
 jobs:
-  gate:
+  part:
+    strategy:
+      fail-fast: false
+      matrix: { part: "${{ fromJSON(github.event_name == 'push' && '[\"gate\"]' || '[\"gate\", \"sqlite\", \"cpython\"]') }}" }
+    name: ${{ matrix.part }}
     runs-on: ubuntu-24.04
     container: ubuntu:24.04
     timeout-minutes: 180
@@ -17,7 +25,8 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl git make python3 clang-18 gcc-13 g++-13 libc6-dev binutils tcl tcl-dev libssl-dev libffi-dev zlib1g-dev libbz2-dev liblzma-dev libsqlite3-dev libreadline-dev uuid-dev
           mkdir -p "$HOME/bin"
-          for t in clang gcc; do for v in 18 13; do [ -x /usr/bin/$t-$v ] && ln -sf /usr/bin/$t-$v "$HOME/bin/$t"; done; done
+          ln -sf /usr/bin/clang-18 "$HOME/bin/clang"
+          ln -sf /usr/bin/gcc-13 "$HOME/bin/gcc"
           echo "$HOME/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@v4
       - run: git config --global --add safe.directory '*'
@@ -33,5 +42,17 @@ jobs:
           echo "$SHA  /tmp/blood.tgz" | sha256sum -c
           mkdir -p "$HOME/blood" && tar -xzf /tmp/blood.tgz -C "$HOME/blood"
           dirname "$(find "$HOME/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
-      - run: ./ci.sh ${{ inputs.full && '--full' || '' }}
+      - run: ./ci.sh ${{ matrix.part }}
         shell: sh
+      - name: Keep the CPython logs
+        if: ${{ always() && matrix.part == 'cpython' }}
+        uses: actions/upload-artifact@v4
+        with: { name: cpython-logs, path: ".ext/cpython-gate/*/*.log", include-hidden-files: true, retention-days: 14 }
+  full-gate:
+    needs: part
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every part of the gate passed
+        env: { EVENT: "${{ github.event_name }}", RESULT: "${{ needs.part.result }}" }
+        run: echo "$EVENT $RESULT"; [ "$RESULT" = success ]

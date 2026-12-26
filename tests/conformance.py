@@ -5,9 +5,10 @@ usage: tests/conformance.py [--bloodc PATH] [--update]
 
 A test passes when it compiles, exits 0 and prints exactly its .expected file. The gate fails on
 any change from tests/conformance/c-testsuite.tsv, including a test that starts passing, so the
-record cannot go stale. Every BloodC failure needs a class and a reason in that file.
+record cannot go stale. The exception is a test classed as undefined behavior, which may do
+anything when run but must still compile. Every BloodC failure needs a class and a reason in that file.
 """
-import argparse, concurrent.futures as cf, os, pathlib, subprocess, sys, tempfile
+import argparse, concurrent.futures as cf, os, pathlib, re, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SUITE = ROOT / ".ext/c-testsuite/tests/single-exec"
@@ -62,12 +63,18 @@ def main():
         elif cls not in CLASSES:
             bad.append(f"{k}: unclassified: {cell[2]} {diag}")
             cls = cls or "?"; why = why or diag
+        if k in old and old[k][3] == "undefined-behavior" and old[k][:2] == cell[:2] and all(re.fullmatch(r"pass|exit-\d+|wrong-output", x) for x in cell[2].split("/")):
+            # The program may do anything when it runs, and what it does depends on the LLVM version.
+            # Failing to compile it is still a change.
+            if cell[2] != old[k][2]: print(f"note: {k} has undefined behavior: recorded {old[k][2]}, got {cell[2]}")
+            rows.append("\t".join([k, *(cell if a.update else old[k][:3]), old[k][3], old[k][4]]))
+            continue
         if k in old and old[k][:3] != cell and not a.update: bad.append(f"{k}: recorded {old[k][:3]}, got {cell} {diag}")
         rows.append("\t".join([k, *cell, cls, why]))
     if a.update:
         RECORD.write_text("test\tclang\tgcc\tbloodc\tclass\treason\n" + "\n".join(rows) + "\n")
     for i, (n, _, _) in enumerate(ccs):
-        print(f"{n}: {sum(r.split(chr(9))[i + 1] == 'pass' for r in rows)}/{len(rows)} pass at -O0 and -O2")
+        print(f"{n}: {sum(res[t.stem, n, '-O0'][0] == res[t.stem, n, '-O2'][0] == 'pass' for t in tests)}/{len(tests)} pass at -O0 and -O2")
     for b in bad: print("FAIL", b)
     print("conformance:", "FAIL" if bad else "matches the record")
     return 1 if bad else 0

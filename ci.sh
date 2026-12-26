@@ -1,8 +1,13 @@
 #!/bin/sh
 # The merge gate. Every step is deterministic: pinned tools, pinned inputs, fixed fuzz seeds.
-# usage: ./ci.sh [--full]      --full adds the long SQLite and CPython gates (about an hour)
+# usage: ./ci.sh [gate | sqlite | cpython | --full]
+#   gate     the default: everything below except the long suites
+#   sqlite   SQLite's TCL suite and fuzz corpus
+#   cpython  CPython's test suite, against a Clang build of the same source (about an hour)
+#   --full   all three. A change may be merged only when all three pass
 set -eu
 cd "$(dirname "$0")"
+PART=${1:-gate}; case $PART in gate|sqlite|cpython|--full) ;; *) echo "ci: unknown part '$PART'"; exit 2;; esac
 step() { printf '\n== %s\n' "$*"; }
 step "toolchain matches toolchain.toml"; tools/pins.py doctor
 step "pinned suites"; tools/pins.py fetch c-testsuite sqlite-src sqlite-3-46-0 sqlite-3-51-3
@@ -10,6 +15,7 @@ step "generated files are current"
 K=$(mktemp); cp src/kw.blood "$K"; python3 tools/gen_kw.py; cmp src/kw.blood "$K"; rm "$K"; echo ok
 step "blood check, lint, test, build"
 blood check; blood lint; blood test; mkdir -p build; blood build -o build/bloodc
+if [ "$PART" = gate ] || [ "$PART" = --full ]; then
 step "output is deterministic"
 S=.ext/sqlite-3-51-3/sqlite3/sqlite3.c; D=$(mktemp -d)
 build/bloodc -S -DSQLITE_THREADSAFE=0 $S -o "$D/1.ll"; build/bloodc -S -DSQLITE_THREADSAFE=0 $S -o "$D/2.ll"; cmp "$D/1.ll" "$D/2.ll"; echo "ok   same input, same LLVM IR"
@@ -20,8 +26,11 @@ step "layout and ABI fuzzing, seeds 1..200"; tests/fuzz_layout.py --start 1 --co
 step "SQLite"
 tests/sqlite.sh build/bloodc .ext/sqlite-3-46-0/sqlite3 .ext/sqlite-src/test/speedtest1.c
 tests/sqlite.sh build/bloodc .ext/sqlite-3-51-3/sqlite3 .ext/sqlite-src/test/speedtest1.c
-if [ "${1:-}" = --full ]; then
+fi
+if [ "$PART" = sqlite ] || [ "$PART" = --full ]; then
   step "SQLite, long"; tests/sqlite_full.sh build/bloodc
+fi
+if [ "$PART" = cpython ] || [ "$PART" = --full ]; then
   step "CPython"; tools/pins.py fetch cpython; tests/cpython.sh build/bloodc
 fi
-printf '\nCI PASS\n'
+printf '\nCI PASS (%s)\n' "$PART"
