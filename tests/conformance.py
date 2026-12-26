@@ -63,7 +63,7 @@ def main():
         elif cls not in CLASSES:
             bad.append(f"{k}: unclassified: {cell[2]} {diag}")
             cls = cls or "?"; why = why or diag
-        if k in old and old[k][3] == "undefined-behavior" and old[k][:2] == cell[:2] and all(re.fullmatch(r"pass|exit-\d+|wrong-output", x) for x in cell[2].split("/")):
+        if k in old and old[k][3] == "undefined-behavior" and old[k][:2] == cell[:2] and all(re.fullmatch(r"pass|exit--?\d+|wrong-output|run-timeout", x) for x in cell[2].split("/")):
             # The program may do anything when it runs, and what it does depends on the LLVM version.
             # Failing to compile it is still a change.
             if cell[2] != old[k][2]: print(f"note: {k} has undefined behavior: recorded {old[k][2]}, got {cell[2]}")
