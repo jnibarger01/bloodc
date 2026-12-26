@@ -24,7 +24,13 @@ priv fn Cc.flat(c: Cc, ty: u32, off: u64, mut cls: Vec<Cls>) {
     // One misaligned field of any kind sends the whole struct to memory.
     if off % t.align != 0 { cls[0] = .Mem; return }
     match t.k {
-        .Struct | .Union => for i in t.m0..(t.m0 + t.mn) { let m = c.mems[i.to_u64()]; c.flat(m.ty, off + m.off, mut cls) }
+        .Struct | .Union => for i in t.m0..(t.m0 + t.mn) {
+            let m = c.mems[i.to_u64()]
+            if !m.is_bf { c.flat(m.ty, off + m.off, mut cls); continue }
+            // A bit-field may be misaligned and still travel in registers.
+            let first = (off + m.off) * 8 + m.bit
+            for e in first / 64..(first + m.width - 1) / 64 + 1 { if e < 2 && !(cls[e] is .Mem) { cls[e] = .Int } }
+        }
         .Arr => { let s = c.size(t.base); for i in 0..t.n { if off + i * s < 16 { c.flat(t.base, off + i * s, mut cls) } } }
         _ => {
             let i = off / 8
@@ -172,6 +178,7 @@ pub fn Cc.load(mut c: Cc, n: u32, p: bcir.Opd) -> bcir.Opd {
     let al = c.lv_align(n)
     if x.k is .Member && c.mems[x.b.to_u64()].is_bf {
         let m = c.mems[x.b.to_u64()]
+        if m.bytes != 0 { return c.load_dense(m, ty, t, p) }
         let v = c.f.load(ty, p, al, t.vol)
         let w = t.size * 8
         v = c.f.bin(.Shl, ty, v, .I(w - m.bit - m.width))
@@ -179,6 +186,41 @@ pub fn Cc.load(mut c: Cc, n: u32, p: bcir.Opd) -> bcir.Opd {
     }
     if t.atm { return c.f.put(bcir.Inst { op: .AtomicLoad, ty, a: p, x: bcir.SEQ_CST }) }
     c.f.load(ty, p, al, t.vol)
+}
+/// Reads a packed bit-field from exactly the bytes that hold it.
+priv fn Cc.load_dense(mut c: Cc, m: Mem, ty: bcir.Ty, t: Ty, p: bcir.Opd) -> bcir.Opd {
+    let wide: bcir.Ty = if m.bytes > 8 { .I128 } else { .I64 }
+    let w: u64 = if m.bytes > 8 { 128 } else { 64 }
+    let v: bcir.Opd = .I(0)
+    for i in 0..m.bytes {
+        let q = c.f.padd(p, .I(i))
+        let b = c.f.load(.I8, q, 1, t.vol)
+        b = c.f.conv(.ZExt, .I8, wide, b)
+        b = c.f.bin(.Shl, wide, b, .I(i * 8))
+        v = c.f.bin(.Or, wide, v, b)
+    }
+    v = c.f.bin(.Shl, wide, v, .I(w - m.bit - m.width))
+    v = c.f.bin(if t.signed { .AShr } else { .LShr }, wide, v, .I(w - m.width))
+    if ty == wide { v } else { c.f.conv(.Trunc, wide, ty, v) }
+}
+/// Writes a packed bit-field, already cut to its width, leaving the other bits of its bytes alone.
+priv fn Cc.store_dense(mut c: Cc, m: Mem, ty: bcir.Ty, t: Ty, p: bcir.Opd, v0: bcir.Opd) {
+    let wide: bcir.Ty = if m.bytes > 8 { .I128 } else { .I64 }
+    let v = if ty == wide { v0 } else { c.f.conv(.ZExt, ty, wide, v0) }
+    v = c.f.bin(.Shl, wide, v, .I(m.bit))
+    for i in 0..m.bytes {
+        let q = c.f.padd(p, .I(i))
+        let b = c.f.bin(.LShr, wide, v, .I(i * 8))
+        b = c.f.conv(.Trunc, wide, .I8, b)
+        let mask: u64 = 0
+        for k in 0..8 { let at = i * 8 + k; if at >= m.bit && at < m.bit + m.width { mask |= 1u64 << k } }
+        if mask != 255 {
+            let old = c.f.load(.I8, q, 1, t.vol)
+            old = c.f.bin(.And, .I8, old, .I(255 - mask))
+            b = c.f.bin(.Or, .I8, old, b)
+        }
+        c.f.store(.I8, q, b, 1, t.vol)
+    }
 }
 pub fn Cc.store(mut c: Cc, n: u32, p: bcir.Opd, v: bcir.Opd) {
     let x = c.at(n)
@@ -192,6 +234,7 @@ priv fn Cc.store_at(mut c: Cc, tyid: u32, mem: u32, p: bcir.Opd, v0: bcir.Opd, a
     if mem != NOMEM && c.mems[mem.to_u64()].is_bf {
         let m = c.mems[mem.to_u64()]
         let ones = if m.width >= 64 { std.u64.MAX } else { (1u64 << m.width) - 1 }
+        if m.bytes != 0 { v = c.f.bin(.And, ty, v, .I(ones)); c.store_dense(m, ty, t, p, v); return }
         let old = c.f.load(ty, p, al, t.vol)
         old = c.f.bin(.And, ty, old, .I(~(ones << m.bit)))
         v = c.f.bin(.And, ty, v, .I(ones))

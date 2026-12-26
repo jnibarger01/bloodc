@@ -383,7 +383,6 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
         if aligns[i] > al { al = aligns[i] }
         if pack != 0 && pack < al {
             // `#pragma pack` caps every member, even an explicitly aligned one.
-            if ms[i].is_bf || ms_layout { fail c.err("bit-fields under '#pragma pack' are not supported") }
             al = pack
         }
         let unit = t.size * 8
@@ -408,12 +407,26 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
             continue
         }
         if ms[i].is_bf {
-            if packed || packs[i] { fail c.err("bit-fields in packed structs are not supported") }
+            let dense = packed || packs[i] || pack != 0
+            if packed || packs[i] { if aligns[i] > 1 { fail c.err("over-aligned bit-fields are not supported") } }
+            if t.align != t.size { fail c.err("bit-fields of a type with changed alignment are not supported") }
             if ms_layout && ms[i].width != 0 && al > align { align = al }
             if is_union { bits = 0 }
             if ms[i].width == 0 {
                 bits = align_up(bits, unit)
                 if bits / 8 > size { size = bits / 8 }
+                continue
+            }
+            if dense {
+                // Packed bit-fields follow each other without padding.
+                // Under `#pragma pack`, `packed` does not lower the alignment they ask for.
+                if pack != 0 { al = if t.align < pack { t.align } else { pack } }
+                ms[i].off = bits / 8
+                ms[i].bit = bits % 8
+                ms[i].bytes = (bits % 8 + ms[i].width + 7) / 8
+                bits += ms[i].width
+                if ms[i].name != 0 && al > align { align = al }
+                if (bits + 7) / 8 > size { size = (bits + 7) / 8 }
                 continue
             }
             if bits / unit != (bits + ms[i].width - 1) / unit { bits = align_up(bits, unit) }

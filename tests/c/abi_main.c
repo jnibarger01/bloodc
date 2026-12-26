@@ -9,6 +9,8 @@ int main(void) { S1 a = {1, 2}; a = f1(a, 10); printf("%ld %ld\n", a.a, a.b); S2
     __int128 b = ((__int128)5 << 64) + 6;
     printf("%d %g %d\n", t_half(3, h, 4).i, t_fhalf(2, q, 3).f, t_ldi(1, 2, 3, 4, 5, 6, 7, l, h, 9));
     printf("%d %ld %ld\n", t_odd(3, o, 4).m.s.b, t_nine(3, n, 4).l, t_i128(1, 2, 3, 4, 5, b, h, 6));
+    struct msbf ms = {5, 1000}; struct strad st = {-7, -123456789012L, 9}; st = t_strad(3, st, 4);
+    printf("%d %ld %d %d\n", (int)t_msbf(3, ms, 4).b, (long)st.b, st.a, st.c);
     printf("%ld\n", t_va(3, h, b, l, q, n, o, 1, h, b, l, q, n, o, 2, h, b, l, q, n, o, 3));
   }
   return 0; }

@@ -26,7 +26,9 @@ pub struct Ty {
     vset: u32 = 0, tag: u32 = 0,
 }
 @derive(Copy)
-pub struct Mem { name: u32, ty: u32, off: u64, bit: u64 = 0, width: u64 = 0, is_bf: bool = false }
+/// A bit-field starts `bit` bits into the unit at `off`. One in a packed struct may straddle units, so
+/// it is accessed as the `bytes` bytes it touches; otherwise `bytes` is 0 and the unit has type `ty`.
+pub struct Mem { name: u32, ty: u32, off: u64, bit: u64 = 0, width: u64 = 0, is_bf: bool = false, bytes: u64 = 0 }
 @derive(Copy)
 pub struct Prm { name: u32, ty: u32, obj: u32 = 0 }
 

@@ -37,16 +37,16 @@ def gen(seed):
     def scalar(t):
         val[0] += 1; v = val[0] * 37 % 120 + 1
         return {"_Bool": "1", "float": f"{v}.5f", "double": f"{v}.25", "enum pe1": "P1b", "enum pe2": "P2b", "enum pe4": "P4b"}.get(t, str(v))
+    bf, agg = [], set()
     def body(depth, exact, prefix):
         """Returns member declarations, their initializers and the paths that offsetof can name."""
         ds, ini, paths = [], [], []
         for k in range(r.randint(1, 6)):
             n = f"{prefix}{k}"; w = r.random()
-            if exact and w < 0.25:
+            if w < 0.25:
                 t = r.choice(["unsigned", "int", "unsigned char", "unsigned short", "unsigned long"]); mx = {"unsigned char": 8, "unsigned short": 16}.get(t, 32)
                 if r.random() < 0.15: ds.append(f"{t} : 0;"); continue
-                ds.append(f"{t} {n} : {r.randint(1, mx)};"); ini.append("1" if t != "int" else "0"); continue
-            # A packed member may not hold bit-fields itself, but a nested struct keeps its own layout.
+                bf.append(n) if not depth else None; ds.append(f"{t} {n} : {r.randint(1, mx)}{' __attribute__((packed))' if r.random() < .15 else ''};"); ini.append("1" if t != "int" else "0"); continue
             la, ta = al(), al(0.1)
             if w > 0.9: la = ",".join(x for x in ("packed", la) if x)
             if w > 0.85 and w <= 0.9: ta = ",".join(x for x in ("packed", ta) if x)
@@ -57,26 +57,28 @@ def gen(seed):
                 if not i2: continue
                 lead = r.random() < 0.5
                 ds.append(f"{'union' if un else 'struct'} {attr(sa) if lead else ''}{{ {' '.join(d2)} }}{'' if lead or not sa else ' ' + attr(sa).strip()}{'' if anon else ' ' + n}{'' if anon else tail};")
-                ini.append("{" + (i2[0] if un else ", ".join(i2)) + "}"); paths += [p if anon else f"{n}.{p}" for p in p2] + ([] if anon else [n]); continue
+                ini.append("{" + (i2[0] if un else ", ".join(i2)) + "}"); agg.add(n); paths += [p if anon else f"{n}.{p}" for p in p2] + ([] if anon else [n]); continue
             if w < 0.5 and done:
-                s = r.choice(done); ds.append(f"{attr(la)}struct {s} {n}{tail};"); ini.append("{0}"); paths.append(n); continue
+                s = r.choice(done); ds.append(f"{attr(la)}struct {s} {n}{tail};"); ini.append("{0}"); agg.add(n); paths.append(n); continue
             t = r.choice(SCALARS)
             # An array whose element type is aligned beyond its size is an error in both compilers.
             if r.random() < 0.2 and t != "A16": c = r.randint(1, 4); ds.append(f"{attr(la)}{t} {n}[{c}]{tail};"); ini.append("{" + ", ".join(scalar(t) for _ in range(c)) + "}"); paths.append(n)
             else: ds.append(f"{attr(la)}{t} {n}{tail};"); ini.append(scalar(t)); paths.append(n)
         return ds, ini, paths
     for s in range(6):
-        name = f"s{seed}_{s}"; mode = r.choice(["plain", "plain", "packed", "pack", "pack"]); ds, ini, paths = body(0, mode == "plain", "m")
+        name = f"s{seed}_{s}"; mode = r.choice(["plain", "plain", "packed", "pack", "pack"]); bf.clear(); agg.clear(); ds, ini, paths = body(0, mode == "plain", "m")
         if not ini: continue
-        sa = ",".join(x for x in ("packed" if mode == "packed" else "", al(0.3)) if x); lead = r.random() < 0.5
+        sa = ",".join(x for x in ("packed" if mode == "packed" else "", al(0.3), "ms_struct" if r.random() < .15 else "") if x); lead = r.random() < 0.5
         if mode == "pack": o.append(r.choice([f"#pragma pack(push, {r.choice([1, 2, 4, 8, 16])})", f"#pragma pack(push)\n#pragma pack({r.choice([1, 2, 4, 8, 16])})"]))
         o.append(f"struct {attr(sa) if lead else ''}{name} {{ {' '.join(ds)} }}{'' if lead or not sa else ' ' + attr(sa).strip()};")
         if mode == "pack": o.append("#pragma pack(pop)")
         done.append(name); o.append(f"static struct {name} g_{name}[2] = {{{{{', '.join(ini)}}}, {{{', '.join(ini)}}}}};")
         o.append(f"struct {name} r_{name}(int k, struct {name} x, int z);\n#ifndef CALLER\nstruct {name} r_{name}(int k, struct {name} x, int z) {{ if (k + z != 12) puts(\"bad arguments\"); return x; }}\n#endif")
         main += [f'printf("{name} %d %d\\n", (int)sizeof(struct {name}), (int)_Alignof(struct {name}));', f'dump("bytes", g_{name}, sizeof g_{name});',
-                 f'{{ struct {name} l; memset(&l, 0, sizeof l); struct {name} q = r_{name}(5, g_{name}[1], 7); ' + f' printf("%d\\n", (int)((unsigned long)&l % _Alignof(struct {name}))); ' + "".join(f'dump("{p}", &q.{p}, sizeof q.{p}); ' for p in paths if "." not in p and p.count("_") == 0 and not any(f"struct {d} {p}" in " ".join(ds) for d in done)) + "}"]
+                 f'{{ struct {name} l; memset(&l, 0, sizeof l); struct {name} q = r_{name}(5, g_{name}[1], 7); ' + f' printf("%d\\n", (int)((unsigned long)&l % _Alignof(struct {name}))); ' + "".join(f'dump("{p}", &q.{p}, sizeof q.{p}); ' for p in paths if "." not in p and "_" not in p and p not in agg) + "}"]
         main += calls(name)
+        for fill in (0, 255):
+            if bf: main.append(f"{{ struct {name} w; memset(&w, {fill}, sizeof w); " + " ".join(f'w.{b} = g_{name}[1].{b}; w.{b} += 2; printf("%ld ", (long)w.{b}); dump("{b}", &w, sizeof w);' for b in bf) + " }")
         main += [f'printf("%d", (int)offsetof(struct {name}, {p}));' + ' printf(" ");' for p in paths] + ['puts("");']
     return "\n".join(o) + "\n#ifndef CALLEE\nint main(void) {\n  " + "\n  ".join(main) + "\n  return 0;\n}\n#endif\n"
 

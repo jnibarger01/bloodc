@@ -30,3 +30,5 @@ long t_va(int n, ...) {
   }
   va_end(ap); return r;
 }
+struct msbf t_msbf(int k, struct msbf x, int z) { x.b += k * z + x.a; return x; }
+struct strad t_strad(int k, struct strad x, int z) { x.b += k * z + x.a; x.c++; return x; }
