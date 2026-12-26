@@ -76,10 +76,12 @@ evidence of conformance.
 
 ## Known differences between Clang and GCC
 
-Both are references here, so where they disagree BloodC follows Clang:
+Both are references here. Where they disagree, BloodC follows Clang, except as noted:
 
 - A struct whose first eight bytes are padding is passed differently, so the two cannot call each
   other with one. The same goes for some structs aligned beyond 16 bytes.
+- Whether a struct field is misaligned, when a typedef changes the type's alignment. Clang 18 goes by
+  the typedef; GCC, and Clang by version 23, go by the type itself. BloodC does what GCC does.
 - Bit-fields wider than `int` take part in arithmetic at their exact width in GCC and at their
   declared width in Clang.
 

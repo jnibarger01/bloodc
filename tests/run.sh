@@ -22,6 +22,13 @@ for o in -O0 -O2; do
   clang "$T/lib.ref.o" "$T/main.ref.o" -o "$T/rr"; clang "$T/lib.o" "$T/main.ref.o" -o "$T/br"; clang "$T/lib.ref.o" "$T/main.o" -o "$T/rb"
   check "abi: bloodc callee $o" "$T/rr" "$T/br"; check "abi: bloodc caller $o" "$T/rr" "$T/rb"
 done
+# The same, for the cases where GCC is the reference.
+gcc -w -c "$D/abi_gcc_lib.c" -o "$T/glib.ref.o"; gcc -w -c "$D/abi_gcc_main.c" -o "$T/gmain.ref.o"; gcc "$T/glib.ref.o" "$T/gmain.ref.o" -o "$T/grr"
+for o in -O0 -O2; do
+  "$B" -c $o "$D/abi_gcc_lib.c" -o "$T/glib.o" && "$B" -c $o "$D/abi_gcc_main.c" -o "$T/gmain.o" || { fail=$((fail+1)); continue; }
+  gcc "$T/glib.o" "$T/gmain.ref.o" -o "$T/gbr"; gcc "$T/glib.ref.o" "$T/gmain.o" -o "$T/grb"
+  check "abi, gcc: bloodc callee $o" "$T/grr" "$T/gbr"; check "abi, gcc: bloodc caller $o" "$T/grr" "$T/grb"
+done
 # Symbol visibility: same exports as clang, and the same symbols can be replaced by the program.
 for v in hidden default; do
   clang -w -fPIC -fvisibility=$v -shared "$D/vis/lib.c" -o "$T/libref.so"; clang -w "$D/vis/main.c" "$T/libref.so" -Wl,-rpath,"$T" -rdynamic -o "$T/vref"

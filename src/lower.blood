@@ -21,8 +21,10 @@ priv fn pieces(p: Pass) -> (u64, Vec<bcir.Ty>) { match p { .Mem | .Nothing => (0
 
 priv fn Cc.flat(c: Cc, ty: u32, off: u64, mut cls: Vec<Cls>) {
     let t = c.ty(ty)
-    // One misaligned field of any kind sends the whole struct to memory.
-    if off % t.align != 0 { cls[0] = .Mem; return }
+    // One misaligned field of any kind sends the whole struct to memory. What counts is the type's
+    // own alignment, not one a typedef gave it: GCC and Clang 23 agree on that, Clang 18 did not.
+    let own = if t.variant { c.types[t.orig.to_u64()].align } else { t.align }
+    if off % own != 0 { cls[0] = .Mem; return }
     match t.k {
         .Struct | .Union => for i in t.m0..(t.m0 + t.mn) {
             let m = c.mems[i.to_u64()]
