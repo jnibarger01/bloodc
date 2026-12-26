@@ -1,0 +1,6 @@
+#include <stdio.h>
+#include "abi.h"
+static double mycb(S2 s, int n) { return s.x * n + s.y; }
+int main(void) { S1 a = {1, 2}; a = f1(a, 10); printf("%ld %ld\n", a.a, a.b); S2 b = {1.25, 2.5}; b = f2(b); printf("%g %g\n", b.x, b.y); S3 c = f3((S3){1.5, 9}); printf("%g %d\n", c.d, c.i);
+  S4 d = {{1, 2, 3, 4, 5}}; S4 d2 = f4(d, 3); printf("%ld %ld %ld\n", d.v[3], d2.v[3], d2.v[4]); S5 e = {"ab"}; printf("%c%c\n", f5(e).c[0], f5(e).c[2]); S6 f = f6((S6){1, 2, 3}); printf("%g %g %g\n", f.x, f.y, f.z);
+  printf("%ld\n", mix(1, c, 2.0, a, d2, c, a, a, -4, -300, 7.9f)); printf("%d\n", nc(100, 100)); printf("%g\n", cb(mycb, 3)); return 0; }

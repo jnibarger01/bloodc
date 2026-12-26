@@ -1,0 +1,118 @@
+/// The `bloodc` command. The host `clang` preprocesses C and turns LLVM IR into machine code;
+/// everything between those two steps happens here.
+namespace bloodc
+
+priv const USAGE: str = """
+    usage: bloodc [options] file...
+      -o FILE          output path
+      -c               compile to objects, do not link
+      -S               print LLVM IR instead of an object
+      -E               stop after preprocessing
+      -O0 .. -O3       LLVM optimization level (default -O0)
+      -std=STD         C dialect for the preprocessor (default gnu11)
+      -D -U -I -include -isystem   passed to the preprocessor
+      -l -L -Wl, -pthread -static .o .a .so   passed to the linker
+      -v               print the tools it runs
+    """
+
+priv enum Fail { Msg(str) }
+
+priv fn run(argv: Vec<str>, verbose: bool) -> str needs { std.sys.Process, std.sys.Stdio } fails { Fail } {
+    if verbose { std.sys.Stdio.eprintln(std.text.join(argv, " ")) }
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    try { std.sys.Process.run(cmd)?.stdout.clone() } catch {
+        std.sys.Nonzero { output } => { fail Fail.Msg("${output.stderr}bloodc: ${argv[0]} failed") }
+        std.sys.IoError { .. } => { fail Fail.Msg("bloodc: cannot run ${argv[0]}") }
+    }
+}
+
+/// Compiles preprocessed C to LLVM IR.
+pub fn translate(src: [u8]) -> std.bytes.Bytes fails { Diag } {
+    let c = Cc.new()
+    try { c.lex(src)?; c.unit()? } catch { e => { let m = c.show_err(e); fail Diag { text: m } } }
+    bcir.llvm.emit(c.m)
+}
+pub struct Diag { text: str }
+
+priv struct Opts { out: str, inputs: Vec<str>, pp: Vec<str>, ld: Vec<str>, opt: str, std: str, c: bool, s: bool, e: bool, v: bool }
+
+priv fn parse_args(a: Vec<str>) -> Opts fails { Fail } {
+    let o = Opts { out: "", inputs: [], pp: [], ld: [], opt: "-O0", std: "-std=gnu11", c: false, s: false, e: false, v: false }
+    let i: u64 = 0
+    while i < a.len() {
+        let x = a[i].clone()
+        i += 1
+        if x == "-c" { o.c = true } else if x == "-S" { o.s = true } else if x == "-E" { o.e = true } else if x == "-v" { o.v = true }
+        else if x == "-o" || x == "-include" || x == "-isystem" || x == "-D" || x == "-U" || x == "-I" || x == "-L" {
+            if i >= a.len() { fail Fail.Msg("bloodc: $x needs an argument") }
+            let y = a[i].clone()
+            i += 1
+            if x == "-o" { o.out = y } else if x == "-L" { o.ld.push(x); o.ld.push(y) } else { o.pp.push(x); o.pp.push(y) }
+        }
+        else if x == "-O" { o.opt = "-O1" }
+        else if x.starts_with("-O") { o.opt = x }
+        else if x.starts_with("-std=") { o.std = x }
+        else if x.starts_with("-D") || x.starts_with("-U") || x.starts_with("-I") { o.pp.push(x) }
+        else if x.starts_with("-l") || x.starts_with("-L") || x.starts_with("-Wl,") || x == "-pthread" || x == "-static" || x.ends_with(".o") || x.ends_with(".a") || x.ends_with(".so") { o.ld.push(x) }
+        else if x.starts_with("-W") || x == "-w" || x == "-g" || x == "-fPIC" || x == "-fno-strict-aliasing" || x == "-fwrapv" { continue }
+        else if x.ends_with(".c") || x.ends_with(".i") { o.inputs.push(x) }
+        else { fail Fail.Msg("bloodc: unknown option or file type '$x'") }
+    }
+    if o.inputs.len() == 0 && o.ld.len() == 0 { fail Fail.Msg(USAGE) }
+    if o.out.len() != 0 && (o.c || o.s || o.e) && o.inputs.len() > 1 { fail Fail.Msg("bloodc: -o with several inputs needs a link step") }
+    o
+}
+
+priv fn stem(p: str) -> str {
+    let base = p.clone()
+    if (try p.rfind("/")).ok() is .Some(i) { base = p[i + 1..p.len()].clone() }
+    base[0..base.len() - 2].clone()
+}
+
+priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { Fail, std.sys.IoError } {
+    let o = parse_args(std.os.args())?
+    let objs: Vec<str> = []
+    let temps: Vec<str> = []
+    for f in o.inputs {
+        let src: str = ""
+        if f.ends_with(".i") { src = try { std.sys.Fs.read_text(f)? } catch { _ => fail Fail.Msg("bloodc: cannot read $f") } } else {
+            // Only advertise what this compiler implements. Claiming to be Clang makes glibc use
+            // _Float128, and 128-bit integers are not supported either.
+            let argv: Vec<str> = ["clang", "-E", o.std.clone(), "-U__SIZEOF_INT128__", "-U__SIZEOF_FLOAT128__", "-U__FLOAT128__", "-U__clang__", "-U__clang_major__", "-U__clang_minor__", "-U__clang_patchlevel__", "-U__clang_version__", "-D__BLOODC__=1"]
+            for x in o.pp { argv.push(x.clone()) }
+            argv.push(f.clone())
+            src = run(argv, o.v)?
+        }
+        if o.e { std.sys.Stdio.write_out(src)?; continue }
+        let ll = try { translate(src)? } catch { Diag { text } => fail Fail.Msg(text.clone()) }
+        let base = if o.out.len() != 0 && (o.s || o.c) { o.out.clone() } else if o.out.len() != 0 { "${o.out}.${stem(f)}.o" } else { "${stem(f)}.${if o.s { "ll" } else { "o" }}" }
+        if o.s { if base == "-" { std.sys.Stdio.write_out(ll.view_of())? } else { std.sys.Fs.write_atomic(base, ll.view_of())? }; continue }
+        let tmp = "$base.tmp.ll"
+        std.sys.Fs.write_atomic(tmp, ll.view_of())?
+        let r = try run(["clang", "-c", "-Wno-override-module", o.opt.clone(), tmp.clone(), "-o", base.clone()], o.v)
+        std.sys.Fs.remove(tmp)?
+        match r { .Err(e) => match e { Fail.Msg(m) => fail Fail.Msg(m.clone()) }, .Ok(_) => () }
+        if !o.c { temps.push(base.clone()) }
+        objs.push(base)
+    }
+    if o.c || o.s || o.e { return }
+    let argv: Vec<str> = ["clang"]
+    for x in objs { argv.push(x.clone()) }
+    for x in o.ld { argv.push(x.clone()) }
+    argv.push("-o")
+    argv.push(if o.out.len() != 0 { o.out.clone() } else { "a.out" })
+    let r = try run(argv, o.v)
+    for t in temps { std.sys.Fs.remove(t)? }
+    match r { .Err(e) => match e { Fail.Msg(m) => fail Fail.Msg(m.clone()) }, .Ok(_) => () }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { go()?; 0 } catch {
+            Fail.Msg(m) => { std.sys.Stdio.eprintln(m); 1 }
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("bloodc: I/O error on $path"); 1 }
+        }
+    }
+}

@@ -1,0 +1,379 @@
+/// Statements, declarations and translation units.
+namespace bloodc
+
+pub fn Cc.new_sym(mut c: Cc, name: str, linkage: bcir.Linkage, is_func: bool) -> u32 {
+    c.m.syms.push(bcir.Sym { name: name.clone(), linkage, is_func, defined: false, used: false, weak: false, sig: .None })
+    (c.m.syms.len() - 1).to_u32()
+}
+priv fn Cc.new_obj(mut c: Cc, o: Obj) -> u32 { c.objs.push(o); (c.objs.len() - 1).to_u32() }
+
+/// The anonymous read-only array behind a string literal.
+pub fn Cc.str_obj(mut c: Cc, id: u32) -> u32 {
+    let n = c.strs[id.to_u64()].len() + 1
+    let ty = c.array(TY_CHAR, n)
+    let k = c.nanon
+    c.nanon += 1
+    let sym = c.new_sym(".str.${k}", .Inline, false)
+    let b: Vec<u8> = []
+    for x in c.strs[id.to_u64()] { b.push(x) }
+    b.push(0)
+    c.m.syms[sym.to_u64()].defined = true
+    c.m.globals.push(bcir.Global { sym, size: n, align: 1, bytes: b, relocs: [], constant: true })
+    c.new_obj(Obj { name: 0, ty, sym, defined: true, is_static: true })
+}
+
+priv fn Cc.auto_obj(mut c: Cc, name: u32, ty: u32, align: u64) -> u32 {
+    let t = c.ty(ty)
+    let loc = c.f.slot(t.size, if align > t.align { align } else { t.align })
+    c.new_obj(Obj { name, ty, sym: NOSYM, loc, defined: true })
+}
+
+/// Parses an initializer for automatic object `o` and returns the node that performs it.
+priv fn Cc.auto_init(mut c: Cc, o: u32) -> u32 fails { CErr } {
+    let ty = c.objs[o.to_u64()].ty
+    if c.ty(ty).is_scalar() && !c.is(P_LBRACE) {
+        let e = c.assign_expr()?
+        let l = c.use_obj(o)
+        return c.assign_init(l, e)?
+    }
+    let its: Vec<Item> = []
+    let n = c.init(ty, 0, NOMEM, mut its)?
+    if c.k(ty) is .Arr && c.ty(ty).n == OPEN {
+        ty = c.array(c.ty(ty).base, n)
+        c.objs[o.to_u64()].ty = ty
+        c.objs[o.to_u64()].loc = c.f.slot(c.size(ty), c.ty(ty).align)
+    }
+    let v = c.use_obj(o)
+    if its.len() == 1 && its[0].nd != 0 && c.unvol(its[0].ty) == c.unvol(ty) { return c.assign_init(v, its[0].nd)? }
+    let first = c.items.len()
+    for i in its { c.items.push(i) }
+    c.nd(Nd { k: .InitList, a: v, v: first, w: its.len(), ty: TY_VOID })
+}
+
+pub fn Cc.compound_literal(mut c: Cc, ty0: u32) -> u32 fails { CErr } {
+    let ty = ty0
+    if c.depth == 0 {
+        let its: Vec<Item> = []
+        let n = c.init(ty, 0, NOMEM, mut its)?
+        if c.k(ty) is .Arr && c.ty(ty).n == OPEN { ty = c.array(c.ty(ty).base, n) }
+        let k = c.nanon
+        c.nanon += 1
+        let sym = c.new_sym(".lit.${k}", .Internal, false)
+        c.static_data(sym, c.size(ty), c.ty(ty).align, its, false)?
+        let o = c.new_obj(Obj { name: 0, ty, sym, defined: true, is_static: true })
+        return c.use_obj(o)
+    }
+    let o = c.auto_obj(0, ty, 0)
+    let i = c.auto_init(o)?
+    let v = c.use_obj(o)
+    c.nd(Nd { k: .Comma, a: i, b: v, ty: c.at(v).ty })
+}
+
+priv fn Cc.static_assert(mut c: Cc) fails { CErr } {
+    c.want(P_LPAREN)?
+    let v = c.const_int()?
+    if c.eat(P_COMMA) { c.pos += 1 }
+    c.want(P_RPAREN)?
+    c.want(P_SEMI)?
+    if v == 0 { fail c.err("static assertion failed") }
+}
+
+/// The object with linkage named `name`, created on first sight. `label` overrides its symbol.
+priv fn Cc.linked(mut c: Cc, name: u32, ty: u32, st: Stor, label: str) -> u32 fails { CErr } {
+    let is_func = c.k(ty) is .Func
+    if c.glob.lookup(name) is .Some(id) {
+        let o = c.objs[id.to_u64()]
+        let old = c.ty(o.ty)
+        let new = c.ty(ty)
+        if !(old.k == new.k) { fail c.err("conflicting types in redeclaration") }
+        if (old.k is .Arr && !old.done) || (old.k is .Func && old.noproto && !new.noproto) { c.objs[id.to_u64()].ty = ty }
+        if st.is_extern || !st.is_inline {
+            if is_func && c.m.syms[o.sym.to_u64()].linkage is .Inline && !st.is_static { c.m.syms[o.sym.to_u64()].linkage = .External }
+        }
+        if label.len() != 0 && !c.m.syms[o.sym.to_u64()].used { c.m.syms[o.sym.to_u64()].name = label.clone() }
+        c.set_sig(id)
+        return id
+    }
+    let nm = if label.len() != 0 { label.clone() } else { c.names[name.to_u64()].clone() }
+    let linkage: bcir.Linkage = if st.is_static { .Internal } else if is_func && st.is_inline && !st.is_extern { .Inline } else { .External }
+    let sym = c.new_sym(nm, linkage, is_func)
+    let id = c.new_obj(Obj { name, ty, sym, is_static: st.is_static })
+    c.glob.insert(name, id)
+    c.set_sig(id)
+    id
+}
+
+pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
+    if c.eat(K_STATIC_ASSERT) { c.static_assert()?; return 0 }
+    let st = Stor {}
+    c.at_align = 0
+    c.at_noreturn = false
+    c.at_weak = false
+    let base = c.declspec(mut st)?
+    let base_align = c.at_align
+    let first: u32 = 0
+    let last: u32 = 0
+    let n: u64 = 0
+    while !c.is(P_SEMI) {
+        if n != 0 { c.want(P_COMMA)? }
+        n += 1
+        c.at_align = base_align
+        let d = c.declarator(base)?
+        c.attrs()?
+        let label = c.asm_label()?
+        c.attrs()?
+        d.ty = c.moded(d.ty)?
+        let align = c.at_align
+        let weak = c.at_weak
+        c.at_weak = false
+        if d.name == 0 { fail c.err("declaration has no name") }
+        if st.is_typedef { c.bind(d.name, .Typedef, d.ty, 0); continue }
+        if c.k(d.ty) is .Func {
+            let o = c.linked(d.name, d.ty, st, label)?
+            if weak { c.m.syms[c.objs[o.to_u64()].sym.to_u64()].weak = true }
+            c.bind(d.name, .Obj, o, 0)
+            if n == 1 && c.is(P_LBRACE) {
+                if c.depth != 0 { fail c.err("nested functions are not supported") }
+                c.function(o, d.ty)?
+                return 0
+            }
+            continue
+        }
+        if c.k(d.ty) is .Void { fail c.err("variable has type void") }
+        if c.depth == 0 || st.is_extern {
+            let o = c.linked(d.name, d.ty, st, label)?
+            if weak { c.m.syms[c.objs[o.to_u64()].sym.to_u64()].weak = true }
+            if align > c.objs[o.to_u64()].align { c.objs[o.to_u64()].align = align }
+            c.bind(d.name, .Obj, o, 0)
+            if c.eat(P_ASSIGN) {
+                if c.depth != 0 { fail c.err("extern variable has an initializer") }
+                if c.objs[o.to_u64()].defined { fail c.err("variable redefined") }
+                c.define_static(o)?
+            } else if !st.is_extern && !c.objs[o.to_u64()].tentative { c.objs[o.to_u64()].tentative = true; c.tentative.push(o) }
+            continue
+        }
+        if st.is_static {
+            let k = c.nanon
+            c.nanon += 1
+            let sym = c.new_sym("${c.names[c.fname.to_u64()]}.${c.names[d.name.to_u64()]}.${k}", .Internal, false)
+            let o = c.new_obj(Obj { name: d.name, ty: d.ty, sym, is_static: true, align })
+            c.bind(d.name, .Obj, o, 0)
+            if c.eat(P_ASSIGN) { c.define_static(o)? } else { c.zero_static(o)? }
+            continue
+        }
+        if !c.ty(d.ty).done && !(c.k(d.ty) is .Arr && c.is(P_ASSIGN)) { fail c.err("variable has incomplete type") }
+        let o = c.auto_obj(d.name, d.ty, align)
+        c.bind(d.name, .Obj, o, 0)
+        if c.eat(P_ASSIGN) {
+            let i = c.auto_init(o)?
+            let s = c.nd(Nd { k: .SExpr, a: i })
+            if last == 0 { first = s } else { c.nodes[last.to_u64()].next = s }
+            last = s
+        }
+    }
+    c.want(P_SEMI)?
+    if first == 0 { 0 } else { c.nd(Nd { k: .SBlock, a: first }) }
+}
+
+priv fn Cc.define_static(mut c: Cc, o: u32) fails { CErr } {
+    let its: Vec<Item> = []
+    let i = o.to_u64()
+    let n = c.init(c.objs[i].ty, 0, NOMEM, mut its)?
+    if c.k(c.objs[i].ty) is .Arr && !c.ty(c.objs[i].ty).done { let e = c.ty(c.objs[i].ty).base; c.objs[i].ty = c.array(e, n) }
+    let t = c.ty(c.objs[i].ty)
+    c.objs[i].defined = true
+    c.static_data(c.objs[i].sym, t.size, if c.objs[i].align > t.align { c.objs[i].align } else { t.align }, its, false)?
+}
+priv fn Cc.zero_static(mut c: Cc, o: u32) fails { CErr } {
+    let i = o.to_u64()
+    if c.k(c.objs[i].ty) is .Arr && !c.ty(c.objs[i].ty).done { let e = c.ty(c.objs[i].ty).base; c.objs[i].ty = c.array(e, 1) }
+    let t = c.ty(c.objs[i].ty)
+    if !t.done { fail c.err("variable has incomplete type") }
+    c.objs[i].defined = true
+    c.static_data(c.objs[i].sym, t.size, if c.objs[i].align > t.align { c.objs[i].align } else { t.align }, [], false)?
+}
+
+pub fn Cc.block(mut c: Cc) -> u32 fails { CErr } {
+    c.want(P_LBRACE)?
+    c.enter()
+    let first: u32 = 0
+    let last: u32 = 0
+    while !c.eat(P_RBRACE) {
+        if c.tk().k is .Eof { fail c.err("expected '}' before end of file") }
+        if c.attr_stmt()? { continue }
+        let s = if (c.is_type() && !c.is_next(P_COLON)) || c.is(K_STATIC_ASSERT) { c.declaration()? } else { c.stmt()? }
+        if s == 0 { continue }
+        if last == 0 { first = s } else { c.nodes[last.to_u64()].next = s }
+        last = s
+    }
+    c.leave()
+    c.nd(Nd { k: .SBlock, a: first })
+}
+
+priv fn Cc.paren_cond(mut c: Cc) -> u32 fails { CErr } {
+    c.want(P_LPAREN)?
+    let e = c.expr()?
+    c.want(P_RPAREN)?
+    c.truth(e)?
+}
+
+/// Consumes `__attribute__((fallthrough));`. Attributes that begin a declaration are left in place.
+priv fn Cc.attr_stmt(mut c: Cc) -> bool fails { CErr } {
+    if !c.is(K_ATTRIBUTE) { return false }
+    let start = c.pos
+    c.attrs()?
+    if c.eat(P_SEMI) { return true }
+    c.pos = start
+    false
+}
+
+priv fn Cc.stmt(mut c: Cc) -> u32 fails { CErr } {
+    if c.attr_stmt()? { return c.nd(Nd { k: .SBlock }) }
+    let t = c.tk()
+    if t.k is .Name && c.is_next(P_COLON) {
+        c.pos += 2
+        c.attrs()?
+        let s = if c.is(P_RBRACE) { 0 } else { c.stmt()? }
+        return c.nd(Nd { k: .SLabel, d: t.id, a: s, line: t.line })
+    }
+    if !(t.k is .Punct) { return c.expr_stmt()? }
+    if t.id == P_LBRACE { return c.block()? }
+    if c.eat(P_SEMI) { return c.nd(Nd { k: .SBlock }) }
+    if c.eat(K_IF) {
+        let q = c.paren_cond()?
+        let a = c.stmt()?
+        let b: u32 = if c.eat(K_ELSE) { c.stmt()? } else { 0 }
+        return c.nd(Nd { k: .SIf, a: q, b: a, c: b })
+    }
+    if c.eat(K_WHILE) { let q = c.paren_cond()?; let s = c.stmt()?; return c.nd(Nd { k: .SFor, b: q, d: s }) }
+    if c.eat(K_DO) {
+        let s = c.stmt()?
+        c.want(K_WHILE)?
+        let q = c.paren_cond()?
+        c.want(P_SEMI)?
+        return c.nd(Nd { k: .SDo, a: q, d: s })
+    }
+    if c.eat(K_FOR) {
+        c.want(P_LPAREN)?
+        c.enter()
+        let i: u32 = 0
+        if c.is_type() { i = c.declaration()? } else if !c.eat(P_SEMI) { let e = c.expr()?; i = c.nd(Nd { k: .SExpr, a: e }); c.want(P_SEMI)? }
+        let q: u32 = 0
+        if !c.is(P_SEMI) { let e = c.expr()?; q = c.truth(e)? }
+        c.want(P_SEMI)?
+        let n: u32 = 0
+        if !c.is(P_RPAREN) { n = c.expr()? }
+        c.want(P_RPAREN)?
+        let s = c.stmt()?
+        c.leave()
+        return c.nd(Nd { k: .SFor, a: i, b: q, c: n, d: s })
+    }
+    if c.eat(K_SWITCH) {
+        let q0 = c.paren_cond()?
+        if !c.nty(q0).is_int() { fail c.err("switch needs an integer") }
+        let q = c.promote(q0)
+        let sw = c.nd(Nd { k: .SSwitch, a: q })
+        c.switches.push(sw)
+        let s = c.stmt()?
+        c.nodes[sw.to_u64()].b = s
+        c.switches.truncate(c.switches.len() - 1)
+        return sw
+    }
+    if t.id == K_CASE || t.id == K_DEFAULT {
+        c.pos += 1
+        if c.switches.len() == 0 { fail c.err("case label outside switch") }
+        let sw = c.switches[c.switches.len() - 1].to_u64()
+        let ct = c.nty(c.nodes[sw].a)
+        let lo: u64 = 0
+        let hi: u64 = 0
+        if t.id == K_CASE {
+            lo = norm(c.const_int()?, ct)
+            hi = lo
+            if c.eat(P_ELLIPSIS) { hi = norm(c.const_int()?, ct) }
+            if hi.wrapping_sub(lo) > 1024 { fail c.err("case range is empty or too large") }
+        }
+        c.want(P_COLON)?
+        let k = c.nd(Nd { k: .SCase, v: lo, w: hi })
+        if t.id == K_CASE { c.nodes[k.to_u64()].c = c.nodes[sw].c; c.nodes[sw].c = k }
+        else { if c.nodes[sw].d != 0 { fail c.err("two default labels in one switch") }; c.nodes[sw].d = k }
+        let s = if c.is(P_RBRACE) { 0 } else { c.stmt()? }
+        c.nodes[k.to_u64()].a = s
+        return k
+    }
+    if c.eat(K_BREAK) { c.want(P_SEMI)?; return c.nd(Nd { k: .SBreak }) }
+    if c.eat(K_CONTINUE) { c.want(P_SEMI)?; return c.nd(Nd { k: .SContinue }) }
+    if c.eat(K_GOTO) {
+        if c.is(P_STAR) { fail c.err("computed goto is not supported") }
+        let n = c.name()?
+        c.want(P_SEMI)?
+        return c.nd(Nd { k: .SGoto, d: n, line: t.line })
+    }
+    if c.eat(K_RETURN) {
+        let e: u32 = 0
+        if !c.is(P_SEMI) {
+            let x = c.expr()?
+            e = c.rv(x)
+            let rt = c.ret_ty
+            if !(c.k(rt) is .Void) {
+                if c.nty(e).is_agg() || c.ty(rt).is_agg() { if c.unvol(c.at(e).ty) != c.unvol(rt) { fail c.err("returned struct has the wrong type") } }
+                else if !c.nty(e).is_scalar() { fail c.err("returned value has the wrong type") }
+                else { e = c.cast(e, rt) }
+            }
+        } else if !(c.k(c.ret_ty) is .Void) { fail c.err("return needs a value") }
+        c.want(P_SEMI)?
+        return c.nd(Nd { k: .SRet, a: e })
+    }
+    if t.id == K_ASM { fail c.err("inline assembly is not supported") }
+    c.expr_stmt()?
+}
+priv fn Cc.expr_stmt(mut c: Cc) -> u32 fails { CErr } {
+    let e = c.expr()?
+    c.want(P_SEMI)?
+    c.nd(Nd { k: .SExpr, a: e })
+}
+
+priv fn Cc.function(mut c: Cc, o: u32, ty: u32) fails { CErr } {
+    let t = c.ty(ty)
+    if c.objs[o.to_u64()].defined { fail c.err("function redefined") }
+    if !c.ty(t.base).done { fail c.err("function returns an incomplete type") }
+    c.objs[o.to_u64()].defined = true
+    c.objs[o.to_u64()].ty = ty
+    c.set_sig(o)
+    let sym = c.objs[o.to_u64()].sym
+    c.m.syms[sym.to_u64()].defined = true
+    c.fname = c.objs[o.to_u64()].name
+    c.ret_ty = t.base
+    let mark = c.nodes.len()
+    let imark = c.items.len()
+    c.enter()
+    c.begin(sym, ty)
+    for i in t.m0..(t.m0 + t.mn) {
+        let p = c.prms[i.to_u64()]
+        if p.name == 0 { fail c.err("parameter has no name") }
+        let po = c.new_obj(Obj { name: p.name, ty: p.ty, sym: NOSYM, loc: c.param_loc[(i - t.m0).to_u64()], defined: true })
+        c.bind(p.name, .Obj, po, 0)
+    }
+    let b = c.block()?
+    c.leave()
+    c.stmt_ir(b)?
+    c.finish()?
+    c.nodes.truncate(mark)
+    c.items.truncate(imark)
+}
+
+/// Parses a whole translation unit into `c.m`.
+pub fn Cc.unit(mut c: Cc) fails { CErr } {
+    let va = c.intern("__builtin_va_list")
+    c.bind(va, .Typedef, c.va_list, 0)
+    while !(c.tk().k is .Eof) {
+        if c.eat(P_SEMI) { continue }
+        let _ = c.declaration()?
+    }
+    for i in 0..c.tentative.len() {
+        let o = c.tentative[i]
+        if !c.objs[o.to_u64()].defined { c.zero_static(o)? }
+    }
+    for s in c.m.syms {
+        if s.used && !s.defined && s.linkage is .Internal { let n = s.name.clone(); fail c.err("static '$n' is used but never defined") }
+    }
+}

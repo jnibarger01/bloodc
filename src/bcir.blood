@@ -1,0 +1,207 @@
+/// BCIR: BloodC's target-independent intermediate representation.
+///
+/// Nothing in this namespace knows about C. A frontend builds a `Module`; a backend consumes one.
+/// Functions are control-flow graphs of basic blocks. Temporaries are single-assignment; mutable
+/// variables live in stack slots, so frontends never build phis. Integer arithmetic wraps.
+namespace bcir
+
+@derive(Copy, Eq)
+pub enum Ty { Void, I1, I8, I16, I32, I64, F32, F64, F80, Ptr }
+
+/// An operand. `F` holds IEEE binary64 bits; `X` holds an x87 mantissa and sign/exponent word.
+@derive(Copy, Eq)
+pub enum Opd { None, V(u32), I(u64), F(u64), X(u64, u64), G(u32), S(u32), Undef }
+
+@derive(Copy, Eq)
+pub enum Op {
+    Load, Store, MemCpy, MemZero, PtrAdd
+    Add, Sub, Mul, SDiv, UDiv, SRem, URem, And, Or, Xor, Shl, AShr, LShr
+    FAdd, FSub, FMul, FDiv, FNeg
+    IEq, INe, SLt, SLe, ULt, ULe, FEq, FNe, FLt, FLe
+    Trunc, ZExt, SExt, FpTrunc, FpExt, FpToSi, FpToUi, SiToFp, UiToFp, PtrToInt, IntToPtr
+    Call, CallHi, VaStart, VaEnd, VaCopy
+    AtomicLoad, AtomicStore, Fence, BSwap, Clz, Ctz, Popcount, Alloca
+}
+
+/// `ty` is the result type, or the stored/compared type for ops without a natural result type.
+/// `x` is op-specific: byte count for memory ops, call index for `Call`. `CallHi` reads the second
+/// half of a two-part (`Ret.Two`) result of call `x`.
+@derive(Copy)
+pub struct Inst { op: Op, ty: Ty, dst: u32 = 0, a: Opd = .None, b: Opd = .None, from: Ty = .Void, x: u64 = 0, align: u64 = 1, vol: bool = false }
+
+@derive(Copy)
+pub enum Term { Missing, Br(u32), CondBr { c: Opd, t: u32, f: u32 }, Switch { v: Opd, ty: Ty, first: u32, n: u32, def: u32 }, Ret { a: Opd, b: Opd }, Unreachable }
+
+/// How a value crosses a call boundary. `Mem` is a hidden by-value stack copy of `size` bytes.
+@derive(Copy, Eq)
+pub enum Ext { None, Sign, Zero }
+@derive(Copy)
+pub struct Param { ty: Ty, ext: Ext = .None, byval: u64 = 0, sret: bool = false }
+@derive(Copy)
+pub enum Ret { Void, One { ty: Ty, ext: Ext }, Two { a: Ty, b: Ty } }
+
+@derive(Copy)
+pub struct Arg { p: Param, v: Opd }
+pub struct Call { callee: Opd, args: Vec<Arg>, ret: Ret, variadic: bool, nfixed: u64, returns_twice: bool, noreturn: bool }
+
+@derive(Copy)
+pub struct Slot { size: u64, align: u64 }
+@derive(Copy)
+pub struct Case { v: u64, to: u32 }
+pub struct Block { insts: Vec<Inst>, term: Term }
+
+pub struct Func {
+    sym: u32, params: Vec<Param>, ret: Ret, variadic: bool,
+    slots: Vec<Slot>, blocks: Vec<Block>, cases: Vec<Case>, calls: Vec<Call>,
+    /// Type of every temporary; the first `params.len()` are the parameters.
+    vals: Vec<Ty>, cur: u32,
+}
+
+@derive(Copy)
+pub enum Linkage { External, Internal, Inline }
+@derive(Copy)
+pub struct Reloc { off: u64, sym: u32, add: u64 }
+pub struct Global { sym: u32, size: u64, align: u64, bytes: Vec<u8>, relocs: Vec<Reloc>, constant: bool }
+pub struct Sig { params: Vec<Param>, ret: Ret, variadic: bool }
+/// `sig` is a function's prototype, when the frontend knows it.
+pub struct Sym { name: str, linkage: Linkage, is_func: bool, defined: bool, used: bool, weak: bool, sig: Option<Sig> }
+pub struct Module { syms: Vec<Sym>, globals: Vec<Global>, funcs: Vec<Func> }
+
+pub fn Module.new() -> Module { Module { syms: [], globals: [], funcs: [] } }
+
+pub fn Func.new(sym: u32, move params: Vec<Param>, ret: Ret, variadic: bool) -> Func {
+    let vals: Vec<Ty> = []
+    for p in params { vals.push(p.ty) }
+    let f = Func { sym, params: move params, ret, variadic, slots: [], blocks: [], cases: [], calls: [], vals, cur: 0 }
+    f.block()
+    f
+}
+
+pub fn Func.block(mut f: Func) -> u32 {
+    f.blocks.push(Block { insts: [], term: .Missing })
+    (f.blocks.len() - 1).to_u32()
+}
+pub fn Func.at(mut f: Func, b: u32) { f.cur = b }
+pub fn Func.open(f: Func) -> bool { f.blocks[f.cur.to_u64()].term is .Missing }
+
+/// Ends the current block. A block that already ended keeps its first terminator.
+pub fn Func.end(mut f: Func, t: Term) {
+    let i = f.cur.to_u64()
+    if f.blocks[i].term is .Missing { f.blocks[i].term = t }
+}
+pub fn Func.slot(mut f: Func, size: u64, align: u64) -> Opd {
+    f.slots.push(Slot { size, align })
+    .S((f.slots.len() - 1).to_u32())
+}
+pub fn Func.val(mut f: Func, ty: Ty) -> u32 {
+    f.vals.push(ty)
+    (f.vals.len() - 1).to_u32()
+}
+
+/// Appends `i`, giving it a result when its type is not `Void`. Code after a terminator is
+/// unreachable, so it lands in a fresh block.
+pub fn Func.put(mut f: Func, i: Inst) -> Opd {
+    if !f.open() { let b = f.block(); f.cur = b }
+    let n = i
+    let r: Opd = .None
+    if !(i.ty is .Void) && !(i.op is .Store | .AtomicStore) {
+        n.dst = f.val(i.ty)
+        r = .V(n.dst)
+    }
+    let b = f.cur.to_u64()
+    f.blocks[b].insts.push(n)
+    r
+}
+pub fn Func.bin(mut f: Func, op: Op, ty: Ty, a: Opd, b: Opd) -> Opd { f.put(Inst { op, ty, a, b }) }
+pub fn Func.cmp(mut f: Func, op: Op, from: Ty, a: Opd, b: Opd) -> Opd { f.put(Inst { op, ty: .I1, a, b, from }) }
+pub fn Func.conv(mut f: Func, op: Op, from: Ty, to: Ty, a: Opd) -> Opd { f.put(Inst { op, ty: to, a, from }) }
+pub fn Func.load(mut f: Func, ty: Ty, p: Opd, align: u64, vol: bool) -> Opd { f.put(Inst { op: .Load, ty, a: p, align, vol }) }
+pub fn Func.store(mut f: Func, ty: Ty, p: Opd, v: Opd, align: u64, vol: bool) { let _ = f.put(Inst { op: .Store, ty, a: p, b: v, align, vol }) }
+pub fn Func.memcpy(mut f: Func, to: Opd, from: Opd, n: u64) { if n != 0 { let _ = f.put(Inst { op: .MemCpy, ty: .Void, a: to, b: from, x: n }) } }
+pub fn Func.zero(mut f: Func, to: Opd, n: u64) { if n != 0 { let _ = f.put(Inst { op: .MemZero, ty: .Void, a: to, x: n }) } }
+pub fn Func.padd(mut f: Func, p: Opd, off: Opd) -> Opd {
+    if off is .I(n) && n == 0 { return p }
+    f.put(Inst { op: .PtrAdd, ty: .Ptr, a: p, b: off })
+}
+
+pub fn Ty.bits(t: Ty) -> u64 {
+    match t { .Void => 0, .I1 => 1, .I8 => 8, .I16 => 16, .I32 | .F32 => 32, .I64 | .F64 | .Ptr => 64, .F80 => 80 }
+}
+pub fn Ty.is_float(t: Ty) -> bool { t is .F32 | .F64 | .F80 }
+pub fn Ty.is_int(t: Ty) -> bool { t is .I1 | .I8 | .I16 | .I32 | .I64 }
+
+pub struct Bad { func: u32, block: u64, why: str }
+
+/// The type rule for `o` used where `want` is expected.
+priv fn fits(f: Func, m: Module, o: Opd, want: Ty) -> bool {
+    match o {
+        .None => false
+        .V(v) => v.to_u64() < f.vals.len() && f.vals[v.to_u64()] == want
+        .I(_) => want.is_int() || want is .Ptr
+        .F(_) => want is .F32 | .F64
+        .X(_, _) => want is .F80
+        .G(g) => want is .Ptr && g.to_u64() < m.syms.len()
+        .S(s) => want is .Ptr && s.to_u64() < f.slots.len()
+        .Undef => true
+    }
+}
+
+priv fn inst_ok(f: Func, m: Module, i: Inst) -> bool {
+    match i.op {
+        .Load | .AtomicLoad | .VaStart | .VaEnd | .MemZero => fits(f, m, i.a, .Ptr)
+        .Store | .AtomicStore => fits(f, m, i.a, .Ptr) && fits(f, m, i.b, i.ty)
+        .MemCpy | .VaCopy => fits(f, m, i.a, .Ptr) && fits(f, m, i.b, .Ptr)
+        .PtrAdd => i.ty is .Ptr && fits(f, m, i.a, .Ptr) && fits(f, m, i.b, .I64)
+        .Add | .Sub | .Mul | .SDiv | .UDiv | .SRem | .URem | .And | .Or | .Xor | .Shl | .AShr | .LShr => i.ty.is_int() && fits(f, m, i.a, i.ty) && fits(f, m, i.b, i.ty)
+        .FAdd | .FSub | .FMul | .FDiv => i.ty.is_float() && fits(f, m, i.a, i.ty) && fits(f, m, i.b, i.ty)
+        .FNeg => i.ty.is_float() && fits(f, m, i.a, i.ty)
+        .IEq | .INe | .SLt | .SLe | .ULt | .ULe => !i.from.is_float() && fits(f, m, i.a, i.from) && fits(f, m, i.b, i.from)
+        .FEq | .FNe | .FLt | .FLe => i.from.is_float() && fits(f, m, i.a, i.from) && fits(f, m, i.b, i.from)
+        .Trunc => i.from.bits() > i.ty.bits() && fits(f, m, i.a, i.from)
+        .ZExt | .SExt => i.from.bits() < i.ty.bits() && fits(f, m, i.a, i.from)
+        .FpTrunc => i.from.is_float() && i.ty.is_float() && i.from.bits() > i.ty.bits() && fits(f, m, i.a, i.from)
+        .FpExt => i.from.is_float() && i.ty.is_float() && i.from.bits() < i.ty.bits() && fits(f, m, i.a, i.from)
+        .FpToSi | .FpToUi => i.from.is_float() && i.ty.is_int() && fits(f, m, i.a, i.from)
+        .SiToFp | .UiToFp => i.from.is_int() && i.ty.is_float() && fits(f, m, i.a, i.from)
+        .PtrToInt => i.ty is .I64 && fits(f, m, i.a, .Ptr)
+        .IntToPtr => i.ty is .Ptr && fits(f, m, i.a, .I64)
+        .BSwap | .Clz | .Ctz | .Popcount => i.ty.is_int() && fits(f, m, i.a, i.ty)
+        .Alloca => fits(f, m, i.a, .I64)
+        .Fence => true
+        .CallHi => i.x < f.calls.len() && f.calls[i.x].ret is .Two { .. }
+        .Call => {
+            if i.x >= f.calls.len() { return false }
+            for a in f.calls[i.x].args { if !fits(f, m, a.v, a.p.ty) { return false } }
+            fits(f, m, f.calls[i.x].callee, .Ptr)
+        }
+    }
+}
+
+/// Checks structure and operand types of one function. Dominance is left to the backend.
+pub fn verify(m: Module, f: Func) -> () fails { Bad } {
+    let nb = f.blocks.len()
+    let seen: Vec<bool> = Vec.filled(f.vals.len(), false)
+    for i in 0..f.params.len() { seen[i] = true }
+    for b in 0..nb {
+        for i in f.blocks[b].insts {
+            if !inst_ok(f, m, i) { fail Bad { func: f.sym, block: b, why: "operand or result type" } }
+            if i.dst != 0 || (!(i.ty is .Void) && !(i.op is .Store | .AtomicStore)) {
+                if seen[i.dst.to_u64()] { fail Bad { func: f.sym, block: b, why: "temporary assigned twice" } }
+                seen[i.dst.to_u64()] = true
+            }
+        }
+        let ok = match f.blocks[b].term {
+            .Missing => false
+            .Br(t) => t.to_u64() < nb
+            .CondBr { c, t, f: e } => fits(f, m, c, .I1) && t.to_u64() < nb && e.to_u64() < nb
+            .Switch { v, ty, first, n, def } => fits(f, m, v, ty) && def.to_u64() < nb && first.to_u64() + n.to_u64() <= f.cases.len()
+            .Ret { a, b } => match f.ret {
+                .Void => a is .None
+                .One { ty, .. } => fits(f, m, a, ty)
+                .Two { a: ta, b: tb } => fits(f, m, a, ta) && fits(f, m, b, tb)
+            }
+            .Unreachable => true
+        }
+        if !ok { fail Bad { func: f.sym, block: b, why: "terminator" } }
+    }
+}

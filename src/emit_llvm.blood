@@ -1,0 +1,277 @@
+/// Prints a BCIR module as textual LLVM IR for x86-64 Linux. Depends only on `bcir`.
+namespace bcir.llvm
+
+pub struct Out { b: std.bytes.Bytes }
+
+priv fn ty(t: bcir.Ty) -> str {
+    match t { .Void => "void", .I1 => "i1", .I8 => "i8", .I16 => "i16", .I32 => "i32", .I64 => "i64", .F32 => "float", .F64 => "double", .F80 => "x86_fp80", .Ptr => "ptr" }
+}
+priv fn mask(v: u64, bits: u64) -> u64 { if bits >= 64 { v } else { v & ((1u64 << bits) - 1) } }
+
+priv fn hex(mut o: Out, v: u64, digits: u64) {
+    for i in 0..digits {
+        let d = (v >> ((digits - 1 - i) * 4)) & 15
+        o.b.push_byte((if d < 10 { d + 48 } else { d + 55 }).to_u8())
+    }
+}
+priv fn Out.s(mut o: Out, x: str) { o.b.push_str(x) }
+priv fn Out.n(mut o: Out, x: u64) { o.b.push_u64(x) }
+
+priv fn name(mut o: Out, m: bcir.Module, g: u32) {
+    o.s("@\"")
+    o.s(m.syms[g.to_u64()].name)
+    o.s("\"")
+}
+priv fn opd(mut o: Out, m: bcir.Module, v: bcir.Opd, t: bcir.Ty) {
+    match v {
+        .None | .Undef => o.s("undef")
+        .V(i) => { o.s("%v"); o.n(i.to_u64()) }
+        .S(i) => { o.s("%s"); o.n(i.to_u64()) }
+        .G(g) => name(mut o, m, g)
+        .I(n) => {
+            if t is .Ptr {
+                if n == 0 { o.s("null") } else { o.s("inttoptr (i64 "); o.n(n); o.s(" to ptr)") }
+            } else { o.n(mask(n, t.bits())) }
+        }
+        .F(b) => {
+            // LLVM spells a float constant as the double with the same value.
+            let bits = if t is .F32 { std.f64.from_bits(b).to_f32().to_f64().to_bits() } else { b }
+            o.s("0x")
+            hex(mut o, bits, 16)
+        }
+        .X(mant, se) => { o.s("0xK"); hex(mut o, se, 4); hex(mut o, mant, 16) }
+    }
+}
+priv fn tv(mut o: Out, m: bcir.Module, v: bcir.Opd, t: bcir.Ty) { o.s(ty(t)); o.s(" "); opd(mut o, m, v, t) }
+
+priv fn ext(e: bcir.Ext) -> str { match e { .None => "", .Sign => "signext ", .Zero => "zeroext " } }
+priv fn param(mut o: Out, p: bcir.Param) {
+    o.s(ty(p.ty))
+    o.s(" ")
+    o.s(ext(p.ext))
+    if p.sret { o.s("noalias ") }
+    if p.byval != 0 { o.s("byval(["); o.n(p.byval); o.s(" x i8]) align 8 ") }
+}
+priv fn ret_ty(mut o: Out, r: bcir.Ret) {
+    match r {
+        .Void => o.s("void")
+        .One { ty: t, ext: e } => { o.s(ext(e)); o.s(ty(t)) }
+        .Two { a, b } => { o.s("{ "); o.s(ty(a)); o.s(", "); o.s(ty(b)); o.s(" }") }
+    }
+}
+
+priv fn op_name(op: bcir.Op) -> str {
+    match op {
+        .Add => "add", .Sub => "sub", .Mul => "mul", .SDiv => "sdiv", .UDiv => "udiv", .SRem => "srem", .URem => "urem",
+        .And => "and", .Or => "or", .Xor => "xor", .Shl => "shl", .AShr => "ashr", .LShr => "lshr",
+        .FAdd => "fadd", .FSub => "fsub", .FMul => "fmul", .FDiv => "fdiv", .FNeg => "fneg",
+        .IEq => "icmp eq", .INe => "icmp ne", .SLt => "icmp slt", .SLe => "icmp sle", .ULt => "icmp ult", .ULe => "icmp ule",
+        .FEq => "fcmp oeq", .FNe => "fcmp une", .FLt => "fcmp olt", .FLe => "fcmp ole",
+        .Trunc => "trunc", .ZExt => "zext", .SExt => "sext", .FpTrunc => "fptrunc", .FpExt => "fpext",
+        .FpToSi => "fptosi", .FpToUi => "fptoui", .SiToFp => "sitofp", .UiToFp => "uitofp",
+        .PtrToInt => "ptrtoint", .IntToPtr => "inttoptr"
+        .BSwap => "bswap", .Clz => "ctlz", .Ctz => "cttz", .Popcount => "ctpop"
+        _ => "?"
+    }
+}
+
+priv fn call(mut o: Out, m: bcir.Module, c: bcir.Call) {
+    o.s("call ")
+    ret_ty(mut o, c.ret)
+    if c.variadic {
+        o.s(" (")
+        for i in 0..c.nfixed { o.s(ty(c.args[i].p.ty)); o.s(", ") }
+        o.s("...)")
+    }
+    o.s(" ")
+    opd(mut o, m, c.callee, .Ptr)
+    o.s("(")
+    for i in 0..c.args.len() {
+        if i != 0 { o.s(", ") }
+        param(mut o, c.args[i].p)
+        opd(mut o, m, c.args[i].v, c.args[i].p.ty)
+    }
+    o.s(")")
+    if c.returns_twice { o.s(" returns_twice") }
+    if c.noreturn { o.s(" noreturn") }
+}
+
+priv fn inst(mut o: Out, m: bcir.Module, f: bcir.Func, i: bcir.Inst) {
+    o.s("  ")
+    if i.op is .Call {
+        if f.calls[i.x].ret is .Two { a, .. } {
+            o.s("%c"); o.n(i.x); o.s(" = ")
+            call(mut o, m, f.calls[i.x])
+            o.s("\n  %v"); o.n(i.dst.to_u64()); o.s(" = extractvalue ")
+            ret_ty(mut o, f.calls[i.x].ret)
+            o.s(" %c"); o.n(i.x); o.s(", 0\n")
+            return
+        }
+    }
+    if !(i.ty is .Void) && !(i.op is .Store | .AtomicStore) { o.s("%v"); o.n(i.dst.to_u64()); o.s(" = ") }
+    match i.op {
+        .Load => { o.s(if i.vol { "load volatile " } else { "load " }); o.s(ty(i.ty)); o.s(", "); tv(mut o, m, i.a, .Ptr); o.s(", align "); o.n(i.align) }
+        .Store => { o.s(if i.vol { "store volatile " } else { "store " }); tv(mut o, m, i.b, i.ty); o.s(", "); tv(mut o, m, i.a, .Ptr); o.s(", align "); o.n(i.align) }
+        .AtomicLoad => { o.s("load atomic "); o.s(ty(i.ty)); o.s(", "); tv(mut o, m, i.a, .Ptr); o.s(" seq_cst, align "); o.n(i.ty.bits() / 8) }
+        .AtomicStore => { o.s("store atomic "); tv(mut o, m, i.b, i.ty); o.s(", "); tv(mut o, m, i.a, .Ptr); o.s(" seq_cst, align "); o.n(i.ty.bits() / 8) }
+        .Fence => o.s("fence seq_cst")
+        .MemCpy => { o.s("call void @llvm.memcpy.p0.p0.i64("); tv(mut o, m, i.a, .Ptr); o.s(", "); tv(mut o, m, i.b, .Ptr); o.s(", i64 "); o.n(i.x); o.s(", i1 false)") }
+        .MemZero => { o.s("call void @llvm.memset.p0.i64("); tv(mut o, m, i.a, .Ptr); o.s(", i8 0, i64 "); o.n(i.x); o.s(", i1 false)") }
+        .PtrAdd => { o.s("getelementptr i8, "); tv(mut o, m, i.a, .Ptr); o.s(", "); tv(mut o, m, i.b, .I64) }
+        .Add | .Sub | .Mul | .SDiv | .UDiv | .SRem | .URem | .And | .Or | .Xor | .Shl | .AShr | .LShr | .FAdd | .FSub | .FMul | .FDiv => {
+            o.s(op_name(i.op)); o.s(" "); tv(mut o, m, i.a, i.ty); o.s(", "); opd(mut o, m, i.b, i.ty)
+        }
+        .FNeg => { o.s("fneg "); tv(mut o, m, i.a, i.ty) }
+        .IEq | .INe | .SLt | .SLe | .ULt | .ULe | .FEq | .FNe | .FLt | .FLe => {
+            o.s(op_name(i.op)); o.s(" "); tv(mut o, m, i.a, i.from); o.s(", "); opd(mut o, m, i.b, i.from)
+        }
+        .Trunc | .ZExt | .SExt | .FpTrunc | .FpExt | .FpToSi | .FpToUi | .SiToFp | .UiToFp | .PtrToInt | .IntToPtr => {
+            o.s(op_name(i.op)); o.s(" "); tv(mut o, m, i.a, i.from); o.s(" to "); o.s(ty(i.ty))
+        }
+        .Call => call(mut o, m, f.calls[i.x])
+        .CallHi => { o.s("extractvalue "); ret_ty(mut o, f.calls[i.x].ret); o.s(" %c"); o.n(i.x); o.s(", 1") }
+        .VaStart => { o.s("call void @llvm.va_start"); o.s("("); tv(mut o, m, i.a, .Ptr); o.s(")") }
+        .VaEnd => { o.s("call void @llvm.va_end"); o.s("("); tv(mut o, m, i.a, .Ptr); o.s(")") }
+        .VaCopy => { o.s("call void @llvm.va_copy("); tv(mut o, m, i.a, .Ptr); o.s(", "); tv(mut o, m, i.b, .Ptr); o.s(")") }
+        .BSwap | .Popcount => { o.s("call "); o.s(ty(i.ty)); o.s(" @llvm."); o.s(op_name(i.op)); o.s("."); o.s(ty(i.ty)); o.s("("); tv(mut o, m, i.a, i.ty); o.s(")") }
+        .Clz | .Ctz => { o.s("call "); o.s(ty(i.ty)); o.s(" @llvm."); o.s(op_name(i.op)); o.s("."); o.s(ty(i.ty)); o.s("("); tv(mut o, m, i.a, i.ty); o.s(", i1 true)") }
+        .Alloca => { o.s("alloca i8, "); tv(mut o, m, i.a, .I64); o.s(", align 16") }
+    }
+    o.s("\n")
+}
+
+priv fn label(mut o: Out, b: u32) { o.s("label %b"); o.n(b.to_u64()) }
+
+priv fn term(mut o: Out, m: bcir.Module, f: bcir.Func, t: bcir.Term, at: u64) {
+    o.s("  ")
+    match t {
+        .Br(b) => { o.s("br "); label(mut o, b) }
+        .CondBr { c, t: a, f: b } => { o.s("br "); tv(mut o, m, c, .I1); o.s(", "); label(mut o, a); o.s(", "); label(mut o, b) }
+        .Switch { v, ty: st, first, n, def } => {
+            o.s("switch "); tv(mut o, m, v, st); o.s(", "); label(mut o, def); o.s(" [")
+            for k in 0..n.to_u64() {
+                let c = f.cases[first.to_u64() + k]
+                o.s("\n    "); tv(mut o, m, .I(c.v), st); o.s(", "); label(mut o, c.to)
+            }
+            o.s(" ]")
+        }
+        .Ret { a, b } => match f.ret {
+            .Void => o.s("ret void")
+            .One { ty: rt, .. } => { o.s("ret "); tv(mut o, m, a, rt) }
+            .Two { a: ta, b: tb } => {
+                o.s("%ra"); o.n(at); o.s(" = insertvalue "); ret_ty(mut o, f.ret); o.s(" undef, "); tv(mut o, m, a, ta)
+                o.s(", 0\n  %rb"); o.n(at); o.s(" = insertvalue "); ret_ty(mut o, f.ret); o.s(" %ra"); o.n(at); o.s(", "); tv(mut o, m, b, tb)
+                o.s(", 1\n  ret "); ret_ty(mut o, f.ret); o.s(" %rb"); o.n(at)
+            }
+        }
+        .Missing | .Unreachable => o.s("unreachable")
+    }
+    o.s("\n")
+}
+priv fn func(mut o: Out, m: bcir.Module, f: bcir.Func) {
+    o.s(match m.syms[f.sym.to_u64()].linkage { .External => if m.syms[f.sym.to_u64()].weak { "define weak " } else { "define dso_local " }, .Internal => "define internal ", .Inline => "define available_externally " })
+    ret_ty(mut o, f.ret)
+    o.s(" ")
+    name(mut o, m, f.sym)
+    o.s("(")
+    for i in 0..f.params.len() {
+        if i != 0 { o.s(", ") }
+        param(mut o, f.params[i])
+        o.s("%v"); o.n(i)
+    }
+    if f.variadic { o.s(if f.params.len() == 0 { "..." } else { ", ..." }) }
+    o.s(") #0 {\nentry:\n")
+    for i in 0..f.slots.len() {
+        o.s("  %s"); o.n(i); o.s(" = alloca ["); o.n(f.slots[i].size); o.s(" x i8], align "); o.n(f.slots[i].align); o.s("\n")
+    }
+    o.s("  br label %b0\n")
+    for b in 0..f.blocks.len() {
+        o.s("b"); o.n(b); o.s(":\n")
+        for i in f.blocks[b].insts { inst(mut o, m, f, i) }
+        term(mut o, m, f, f.blocks[b].term, b)
+    }
+    o.s("}\n\n")
+}
+
+/// A run of data bytes: `[n x i8] c"..."`, or `zeroinitializer` when every byte is zero.
+priv fn bytes(mut o: Out, b: [u8]) {
+    o.s("["); o.n(b.len()); o.s(" x i8] ")
+    let zero = true
+    for x in b { if x != 0 { zero = false } }
+    if zero { o.s("zeroinitializer"); return }
+    o.s("c\"")
+    for x in b {
+        if x >= 32 && x < 127 && x != '"' && x != '\\' { o.b.push_byte(x) } else { o.s("\\"); hex(mut o, x.to_u64(), 2) }
+    }
+    o.s("\"")
+}
+
+/// Emits a packed struct type and value: byte runs with pointer-sized holes for relocations.
+priv fn global(mut o: Out, m: bcir.Module, g: bcir.Global) {
+    name(mut o, m, g.sym)
+    o.s(match m.syms[g.sym.to_u64()].linkage { .External => if m.syms[g.sym.to_u64()].weak { " = weak " } else { " = dso_local " }, .Internal => " = internal ", .Inline => " = private unnamed_addr " })
+    o.s(if g.constant { "constant " } else { "global " })
+    if g.bytes.len() == 0 {
+        o.s("["); o.n(g.size); o.s(" x i8] zeroinitializer")
+    } else {
+        for pass in 0..2 {
+            o.s("<{ ")
+            let at: u64 = 0
+            let first = true
+            for k in 0..(g.relocs.len() + 1) {
+                let stop = if k < g.relocs.len() { g.relocs[k].off } else { g.size }
+                if stop > at {
+                    if !first { o.s(", ") }
+                    first = false
+                    if pass == 0 { o.s("["); o.n(stop - at); o.s(" x i8]") } else { bytes(mut o, g.bytes.view_of()[at..stop]) }
+                }
+                if k < g.relocs.len() {
+                    if !first { o.s(", ") }
+                    first = false
+                    o.s("ptr")
+                    if pass == 1 {
+                        let r = g.relocs[k]
+                        o.s(" getelementptr (i8, ptr "); name(mut o, m, r.sym); o.s(", i64 "); o.b.push_i64(r.add.cast_signed()); o.s(")")
+                    }
+                    at = stop + 8
+                }
+            }
+            o.s(" }>")
+            if pass == 0 { o.s(" ") }
+        }
+    }
+    o.s(", align "); o.n(g.align); o.s("\n")
+}
+
+/// Symbols that are referenced but not defined here.
+priv fn externs(mut o: Out, m: bcir.Module) {
+    for i in 0..m.syms.len() {
+        if m.syms[i].defined || !m.syms[i].used { continue }
+        if !m.syms[i].is_func { name(mut o, m, i.to_u32()); o.s(if m.syms[i].weak { " = extern_weak global i8\n" } else { " = external global i8\n" }); continue }
+        o.s(if m.syms[i].weak { "declare extern_weak " } else { "declare " })
+        match m.syms[i].sig {
+            .None => { o.s("void "); name(mut o, m, i.to_u32()); o.s("(...)\n") }
+            .Some(sig) => {
+                ret_ty(mut o, sig.ret); o.s(" "); name(mut o, m, i.to_u32()); o.s("(")
+                for k in 0..sig.params.len() {
+                    if k != 0 { o.s(", ") }
+                    param(mut o, sig.params[k])
+                }
+                if sig.variadic { o.s(if sig.params.len() == 0 { "..." } else { ", ..." }) }
+                o.s(")\n")
+            }
+        }
+    }
+}
+
+pub fn emit(m: bcir.Module) -> std.bytes.Bytes {
+    let o = Out { b: std.bytes.Bytes.with_capacity(1 << 20) }
+    o.s("target datalayout = \"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128\"\ntarget triple = \"x86_64-unknown-linux-gnu\"\n\n")
+    for g in m.globals { global(mut o, m, g) }
+    externs(mut o, m)
+    o.s("\n")
+    for f in m.funcs { func(mut o, m, f) }
+    // -fwrapv and no strict-aliasing assumptions follow from never emitting nsw or TBAA.
+    o.s("attributes #0 = { nounwind \"no-trapping-math\"=\"true\" \"frame-pointer\"=\"none\" }\n")
+    o.b
+}

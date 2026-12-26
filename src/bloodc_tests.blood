@@ -1,0 +1,24 @@
+namespace bloodc
+
+priv fn ir(s: str) -> str fails { Diag, std.Malformed } { translate(s)?.to_str()? }
+
+test "constants fold during parsing" {
+    assert ir("int f(void){ return 2 + 3 * 4; }")?.contains("ret i32 14")
+    assert ir("unsigned g = -1;")?.contains("\\FF\\FF\\FF\\FF")
+}
+
+test "errors carry the file and line from preprocessor markers" {
+    let r = try translate("# 41 \"a.c\"\nint x;\nint f(void) { return nope; }\n")
+    match r { .Ok(_) => { assert false }, .Err(e) => { assert e.text == "a.c:42: error: use of undeclared identifier 'nope'" } }
+}
+
+test "long double literals keep all 64 mantissa bits" {
+    assert ir("long double x(void){ return 0.1L; }")?.contains("0xK3FFBCCCCCCCCCCCCCCCD")
+    assert ir("long double x(void){ return 1.0L; }")?.contains("0xK3FFF8000000000000000")
+}
+
+test "unsupported constructs are refused" {
+    for s in ["_Complex double z;", "__int128 x;", "int f(a) int a; { return a; }", "int f(void){ void *p = 0; goto *p; }"] {
+        assert (try translate(s)).is_err()
+    }
+}

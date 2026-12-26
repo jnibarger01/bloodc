@@ -1,0 +1,228 @@
+/// Initializers. Both static data and automatic variables flatten to a list of `Item`s.
+namespace bloodc
+
+priv fn item(off: u64, ty: u32, mem: u32, nd: u32) -> Item { Item { off, ty, mem, nd, str_id: NOSTR, len: 0 } }
+
+/// Steps over the comma between two elements of an unbraced aggregate. Designators and the closing
+/// brace belong to the enclosing list.
+priv fn Cc.more(mut c: Cc) -> bool {
+    if !c.is(P_COMMA) || c.is_next(P_RBRACE) || c.is_next(P_DOT) || c.is_next(P_LBRACK) { return false }
+    c.pos += 1
+    true
+}
+
+/// Reads one initializer for an object of type `ty` at `off`. Returns the element count when `ty`
+/// is an array, which is how an array of unknown bound gets its size.
+pub fn Cc.init(mut c: Cc, ty: u32, off: u64, mem: u32, mut out: Vec<Item>) -> u64 fails { CErr } {
+    let t = c.ty(ty)
+    if t.k is .Arr {
+        let char_like = c.ty(t.base).k is .Int && c.size(t.base) == 1
+        let braced = c.is(P_LBRACE) && c.pos + 1 < c.toks.len() && c.toks[c.pos + 1].k is .Str
+        if char_like && c.pending == 0 && (c.tk().k is .Str || braced) {
+            if braced { c.pos += 1 }
+            let id = c.tk().id
+            c.pos += 1
+            let len = c.strs[id.to_u64()].len() + 1
+            if braced { let _ = c.eat(P_COMMA); c.want(P_RBRACE)? }
+            let n = if t.n != OPEN && len > t.n { t.n } else { len }
+            out.push(Item { off, ty, mem: NOMEM, nd: 0, str_id: id, len: n })
+            return len
+        }
+        return c.init_array(t, off, mut out)?
+    }
+    if t.is_agg() { c.init_struct(ty, off, mut out)?; return 0 }
+    let braced = c.pending == 0 && c.eat(P_LBRACE)
+    let e = c.pending
+    c.pending = 0
+    if e == 0 {
+        let x = c.assign_expr()?
+        e = c.rv(x)
+    }
+    if braced { let _ = c.eat(P_COMMA); c.want(P_RBRACE)? }
+    if !c.nty(e).is_scalar() || (t.k is .Ptr && c.nty(e).is_flt()) { fail c.err("incompatible initializer") }
+    let v = c.cast(e, ty)
+    out.push(item(off, ty, mem, v))
+    0
+}
+
+priv fn Cc.init_array(mut c: Cc, t: Ty, off: u64, mut out: Vec<Item>) -> u64 fails { CErr } {
+    let sz = c.size(t.base)
+    let i: u64 = 0
+    let max: u64 = 0
+    if c.pending != 0 || !c.eat(P_LBRACE) {
+        if t.n == OPEN { fail c.err("array of unknown bound needs a braced initializer") }
+        while i < t.n {
+            if i != 0 && !c.more() { break }
+            let _ = c.init(t.base, off + i * sz, NOMEM, mut out)?
+            i += 1
+        }
+        return t.n
+    }
+    while !c.is(P_RBRACE) {
+        if c.eat(P_LBRACK) {
+            i = c.const_int()?
+            if c.is(P_ELLIPSIS) { fail c.err("range designators are not supported") }
+            c.want(P_RBRACK)?
+            if i >= t.n { fail c.err("designator is past the end of the array") }
+            c.designated(t.base, off + i * sz, NOMEM, mut out)?
+        } else {
+            if i >= t.n { fail c.err("too many initializers") }
+            let _ = c.init(t.base, off + i * sz, NOMEM, mut out)?
+        }
+        i += 1
+        if i > max { max = i }
+        if !c.eat(P_COMMA) { break }
+    }
+    c.want(P_RBRACE)?
+    max
+}
+
+/// After one designator: follow any further ones, then `=` and the value.
+priv fn Cc.designated(mut c: Cc, ty: u32, off: u64, mem: u32, mut out: Vec<Item>) fails { CErr } {
+    if c.eat(P_DOT) {
+        let m = c.name()?
+        let .Some(f) = c.find_mem(ty, m) else { fail c.err("no such member in designator") }
+        return c.designated(c.mems[f.mem.to_u64()].ty, off + f.off, f.mem, mut out)?
+    }
+    if c.eat(P_LBRACK) {
+        let i = c.const_int()?
+        c.want(P_RBRACK)?
+        let el = c.ty(ty).base
+        return c.designated(el, off + i * c.size(el), NOMEM, mut out)?
+    }
+    let _ = c.eat(P_ASSIGN)
+    let _ = c.init(ty, off, mem, mut out)?
+}
+
+priv fn Cc.init_struct(mut c: Cc, ty: u32, off: u64, mut out: Vec<Item>) fails { CErr } {
+    let t = c.ty(ty)
+    if !t.done { fail c.err("initializer for an incomplete type") }
+    if c.pending != 0 || !c.is(P_LBRACE) {
+        if c.pending == 0 && !(c.tk().k is .Str) {
+            let x = c.assign_expr()?
+            c.pending = c.rv(x)
+        }
+        if c.pending != 0 && c.unvol(c.at(c.pending).ty) == c.unvol(ty) {
+            out.push(item(off, c.unvol(ty), NOMEM, c.pending))
+            c.pending = 0
+            return
+        }
+        let first = true
+        for i in t.m0..(t.m0 + t.mn) {
+            let m = c.mems[i.to_u64()]
+            if !first && (t.k is .Union || !c.more()) { break }
+            first = false
+            let _ = c.init(m.ty, off + m.off, i, mut out)?
+        }
+        return
+    }
+    c.pos += 1
+    let i = t.m0
+    while !c.is(P_RBRACE) {
+        if c.eat(P_DOT) {
+            let n = c.name()?
+            let .Some(f) = c.find_mem(ty, n) else { fail c.err("no such member in initializer") }
+            // Continue after the direct member that holds the designated one.
+            for k in t.m0..(t.m0 + t.mn) {
+                let m = c.mems[k.to_u64()]
+                if m.off <= f.off && (k == f.mem || (m.name == 0 && c.find_mem(m.ty, n) is .Some(_))) { i = k }
+            }
+            c.designated(c.mems[f.mem.to_u64()].ty, off + f.off, f.mem, mut out)?
+        } else {
+            if i >= t.m0 + t.mn { fail c.err("too many initializers") }
+            let m = c.mems[i.to_u64()]
+            let _ = c.init(m.ty, off + m.off, i, mut out)?
+        }
+        i = if t.k is .Union { t.m0 + t.mn } else { i + 1 }
+        if !c.eat(P_COMMA) { break }
+    }
+    c.want(P_RBRACE)?
+}
+
+priv fn put_bytes(mut b: Vec<u8>, off: u64, v: u64, n: u64) {
+    for i in 0..n { b[off + i] = ((v >> (i * 8)) & 255).to_u8() }
+}
+
+/// Builds static data from constant items.
+pub fn Cc.static_data(mut c: Cc, sym: u32, size0: u64, align: u64, items: Vec<Item>, constant: bool) fails { CErr } {
+    let size = size0
+    for it in items {
+        let end = it.off + (if it.str_id != NOSTR { it.len } else { c.size(it.ty) })
+        if end > size { size = end }
+    }
+    let b: Vec<u8> = Vec.filled(size, 0)
+    let rel: Vec<bcir.Reloc> = []
+    for it in items {
+        if it.str_id != NOSTR {
+            for i in 0..it.len { b[it.off + i] = if i < c.strs[it.str_id.to_u64()].len() { c.strs[it.str_id.to_u64()][i] } else { 0 } }
+            continue
+        }
+        let x = c.at(it.nd)
+        let t = c.ty(it.ty)
+        if t.is_agg() {
+            // Only a file-scope compound literal is constant here; its own data was just emitted.
+            fail CErr { line: x.line, msg: "struct-valued static initializer is not supported" }
+        }
+        // A later item replaces an earlier one at the same place.
+        let keep: Vec<bcir.Reloc> = []
+        for r in rel { if r.off != it.off { keep.push(r) } }
+        rel = keep
+        if it.mem != NOMEM && c.mems[it.mem.to_u64()].is_bf {
+            if !(x.k is .Num) { fail CErr { line: x.line, msg: "initializer is not constant" } }
+            let m = c.mems[it.mem.to_u64()]
+            for i in 0..m.width {
+                let at = m.bit + i
+                let k = it.off + at / 8
+                let sh = at % 8
+                let cur = b[k].to_u64() & ~(1u64 << sh)
+                b[k] = (cur | (((x.v >> i) & 1) << sh)).to_u8()
+            }
+            continue
+        }
+        if t.is_flt() { c.static_float(mut b, it.off, it.nd, t)?; continue }
+        let .Some(a) = c.addr_const(it.nd) else { fail CErr { line: x.line, msg: "initializer is not constant" } }
+        if a.sym == NOSYM { put_bytes(mut b, it.off, norm(a.off, t), t.size) } else {
+            if t.size != 8 { fail CErr { line: x.line, msg: "address does not fit in initializer" } }
+            c.m.syms[a.sym.to_u64()].used = true
+            rel.push(bcir.Reloc { off: it.off, sym: a.sym, add: a.off })
+        }
+    }
+    rel.sort_by { x, y => x.off.cmp(y.off) }
+    let zero = rel.len() == 0
+    for x in b { if x != 0 { zero = false } }
+    if zero { b = [] }
+    c.m.syms[sym.to_u64()].defined = true
+    c.m.globals.push(bcir.Global { sym, size, align, bytes: b, relocs: rel, constant })
+}
+
+/// Folds a float or double constant expression. `long double` arithmetic is left alone, because
+/// binary64 would lose precision.
+priv fn Cc.flt_const(c: Cc, n: u32) -> Option<f64> {
+    let x = c.at(n)
+    let t = c.ty(x.ty)
+    let v: f64 = match x.k {
+        .Flt => std.f64.from_bits(x.v)
+        .Num => if t.signed { x.v.cast_signed().to_f64() } else { x.v.to_f64() }
+        .Cast => { let .Some(a) = c.flt_const(x.a) else { return .None }; if !t.is_flt() { return .None }; a }
+        .Neg => { let .Some(a) = c.flt_const(x.a) else { return .None }; -a }
+        .Add | .Sub | .Mul | .Div => {
+            if !(t.k is .F32 | .F64) { return .None }
+            let .Some(a) = c.flt_const(x.a) else { return .None }
+            let .Some(b) = c.flt_const(x.b) else { return .None }
+            match x.k { .Add => a + b, .Sub => a - b, .Mul => a * b, _ => a / b }
+        }
+        _ => return .None
+    }
+    .Some(if t.k is .F32 { v.to_f32().to_f64() } else { v })
+}
+
+priv fn Cc.static_float(c: Cc, mut b: Vec<u8>, off: u64, n: u32, t: Ty) fails { CErr } {
+    let x = c.at(n)
+    if x.k is .X87 && t.k is .F80 { put_bytes(mut b, off, x.v, 8); put_bytes(mut b, off + 8, x.w, 2); return }
+    let .Some(v) = c.flt_const(n) else { fail CErr { line: x.line, msg: "initializer is not constant" } }
+    if t.k is .F80 {
+        if v != 0.0 { fail CErr { line: x.line, msg: "long double initializer needs an L suffix" } }
+        return
+    }
+    if t.k is .F32 { put_bytes(mut b, off, v.to_f32().to_bits().to_u64(), 4) } else { put_bytes(mut b, off, v.to_bits(), 8) }
+}

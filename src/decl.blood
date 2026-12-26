@@ -1,0 +1,379 @@
+/// Declaration specifiers, struct/union/enum layout and declarators.
+namespace bloodc
+
+@derive(Copy)
+pub struct Stor { is_typedef: bool = false, is_static: bool = false, is_extern: bool = false, is_inline: bool = false }
+@derive(Copy)
+pub struct Dcl { ty: u32, name: u32 }
+
+pub fn Cc.tk(c: Cc) -> Tok { c.toks[c.pos] }
+pub fn Cc.is(c: Cc, id: u32) -> bool { let t = c.toks[c.pos]; t.k is .Punct && t.id == id }
+pub fn Cc.is_next(c: Cc, id: u32) -> bool { c.pos + 1 < c.toks.len() && c.toks[c.pos + 1].k is .Punct && c.toks[c.pos + 1].id == id }
+pub fn Cc.eat(mut c: Cc, id: u32) -> bool { if c.is(id) { c.pos += 1; true } else { false } }
+pub fn Cc.want(mut c: Cc, id: u32) fails { CErr } {
+    if !c.eat(id) {
+        let w = FIXED[id.to_u64()]
+        let got = c.show_tok()
+        fail c.err("expected '$w' before '$got'")
+    }
+}
+pub fn Cc.show_tok(c: Cc) -> str {
+    let t = c.tk()
+    match t.k { .Eof => "end of file", .Name | .Punct => c.names[t.id.to_u64()].clone(), .Str => "string literal", _ => "number" }
+}
+pub fn Cc.name(mut c: Cc) -> u32 fails { CErr } {
+    let t = c.tk()
+    if !(t.k is .Name) { let got = c.show_tok(); fail c.err("expected a name before '$got'") }
+    c.pos += 1
+    t.id
+}
+
+pub fn Cc.is_type(c: Cc) -> bool {
+    let t = c.tk()
+    if t.k is .Name { let h = c.head[t.id.to_u64()]; return h != 0 && c.binds[h.to_u64()].k is .Typedef }
+    t.k is .Punct && ((t.id >= K_VOID && t.id <= K_NORETURN) || t.id == K_TYPEOF || t.id == K_ATTRIBUTE)
+}
+
+/// Reads `__attribute__((..))` groups. Layout-changing attributes are honoured or refused; the
+/// rest only affect diagnostics or optimization and are skipped.
+pub fn Cc.attrs(mut c: Cc) fails { CErr } {
+    while c.eat(K_ATTRIBUTE) {
+        c.want(P_LPAREN)?
+        c.want(P_LPAREN)?
+        while !c.is(P_RPAREN) {
+            if c.eat(P_COMMA) { continue }
+            let s = c.show_tok()
+            c.pos += 1
+            if s == "packed" || s == "__packed__" { c.at_packed = true }
+            if s == "weak" || s == "__weak__" { c.at_weak = true }
+            if s == "noreturn" || s == "__noreturn__" { c.at_noreturn = true }
+            for bad in ["vector_size", "__vector_size__", "alias", "__alias__", "cleanup", "__cleanup__", "constructor", "__constructor__", "destructor", "ms_abi", "section", "__section__"] {
+                if s == bad { fail c.err("attribute '$s' is not supported") }
+            }
+            if s == "mode" || s == "__mode__" {
+                c.want(P_LPAREN)?
+                let m = c.show_tok()
+                c.pos += 1
+                c.want(P_RPAREN)?
+                c.at_mode = if m == "QI" || m == "__QI__" || m == "__byte__" { 1 } else if m == "HI" || m == "__HI__" { 2 } else if m == "SI" || m == "__SI__" { 4 }
+                    else if m == "DI" || m == "__DI__" || m == "__word__" || m == "__pointer__" || m == "word" { 8 } else { fail c.err("machine mode '$m' is not supported") }
+                continue
+            }
+            if c.is(P_LPAREN) {
+                if s == "aligned" || s == "__aligned__" {
+                    c.pos += 1
+                    c.at_align = c.const_int()?
+                    c.want(P_RPAREN)?
+                } else {
+                    let d: u64 = 0
+                    loop {
+                        if c.is(P_LPAREN) { d += 1 }
+                        if c.is(P_RPAREN) { d -= 1 }
+                        if c.tk().k is .Eof { fail c.err("unterminated attribute") }
+                        c.pos += 1
+                        if d == 0 { break }
+                    }
+                }
+            } else if s == "aligned" || s == "__aligned__" { c.at_align = 16 }
+        }
+        c.want(P_RPAREN)?
+        c.want(P_RPAREN)?
+    }
+}
+
+/// Applies a pending `mode(..)` attribute, which resizes an integer type but keeps its sign.
+pub fn Cc.moded(mut c: Cc, ty: u32) -> u32 fails { CErr } {
+    if c.at_mode == 0 { return ty }
+    let t = c.ty(ty)
+    if !t.is_int() { fail c.err("mode attribute on a non-integer type") }
+    let i: u32 = if c.at_mode == 1 { TY_SCHAR } else if c.at_mode == 2 { TY_SHORT } else if c.at_mode == 4 { TY_INT } else { TY_LONG }
+    c.at_mode = 0
+    if t.signed { i } else { i + 1 }
+}
+
+/// `__asm__("name")` after a declarator renames the symbol; 0 when absent.
+pub fn Cc.asm_label(mut c: Cc) -> str fails { CErr } {
+    if !c.eat(K_ASM) { return "" }
+    c.want(P_LPAREN)?
+    let t = c.tk()
+    if !(t.k is .Str) { fail c.err("expected a string in asm label") }
+    c.pos += 1
+    c.want(P_RPAREN)?
+    c.strs[t.id.to_u64()].view_of().to_str() ?? ""
+}
+
+pub fn Cc.declspec(mut c: Cc, mut st: Stor) -> u32 fails { CErr } {
+    let ty: u32 = NOSYM
+    let vol = false
+    let cst = false
+    let signed = false
+    let uns = false
+    let longs = 0u64
+    let short = false
+    let base: u32 = 0
+    while c.is_type() {
+        let t = c.tk()
+        if t.id == K_ATTRIBUTE { c.attrs()?; continue }
+        if t.k is .Name {
+            if ty != NOSYM || base != 0 || signed || uns || longs != 0 || short { break }
+            ty = c.binds[c.head[t.id.to_u64()].to_u64()].id
+            c.pos += 1
+            continue
+        }
+        c.pos += 1
+        if t.id == K_TYPEDEF { st.is_typedef = true }
+        else if t.id == K_STATIC { st.is_static = true }
+        else if t.id == K_EXTERN { st.is_extern = true }
+        else if t.id == K_INLINE { st.is_inline = true }
+        else if t.id == K_NORETURN { c.at_noreturn = true }
+        else if t.id == K_VOLATILE { vol = true }
+        else if t.id == K_CONST { cst = true }
+        else if t.id == K_REGISTER || t.id == K_AUTO || t.id == K_RESTRICT { continue }
+        else if t.id == K_STRUCT || t.id == K_UNION { ty = c.struct_spec(t.id == K_UNION)? }
+        else if t.id == K_ENUM { ty = c.enum_spec()? }
+        else if t.id == K_TYPEOF {
+            c.want(P_LPAREN)?
+            if c.is_type() { ty = c.type_name()? } else { let e = c.expr()?; ty = c.at(e).ty }
+            c.want(P_RPAREN)?
+        }
+        else if t.id == K_SIGNED { signed = true }
+        else if t.id == K_UNSIGNED { uns = true }
+        else if t.id == K_LONG { longs += 1 }
+        else if t.id == K_SHORT { short = true }
+        else { if base != 0 && t.id != K_INT { fail c.err("invalid combination of type specifiers") }; if t.id != K_INT || base == 0 { base = t.id } }
+    }
+    if ty == NOSYM {
+        if base == 0 && !signed && !uns && longs == 0 && !short { fail c.err("expected a type") }
+        ty = if base == K_VOID { TY_VOID } else if base == K_BOOL { TY_BOOL } else if base == K_FLOAT { TY_F32 }
+            else if base == K_DOUBLE { if longs == 0 { TY_F64 } else { TY_F80 } }
+            else if base == K_CHAR { if uns { TY_UCHAR } else if signed { TY_SCHAR } else { TY_CHAR } }
+            else if short { if uns { TY_USHORT } else { TY_SHORT } }
+            else if longs == 1 { if uns { TY_ULONG } else { TY_LONG } }
+            else if longs == 2 { if uns { TY_ULLONG } else { TY_LLONG } }
+            else if longs == 0 { if uns { TY_UINT } else { TY_INT } }
+            else { fail c.err("invalid combination of type specifiers") }
+    }
+    c.qualify(ty, vol, cst)
+}
+
+priv fn Cc.enum_spec(mut c: Cc) -> u32 fails { CErr } {
+    c.attrs()?
+    let tag: u32 = if c.tk().k is .Name { c.name()? } else { 0 }
+    if !c.eat(P_LBRACE) {
+        let h = c.tags[tag.to_u64()]
+        // GCC and Clang make an enum unsigned until a negative enumerator appears.
+        return if h == 0 { TY_UINT } else { c.binds[h.to_u64()].id }
+    }
+    let v: u64 = 0
+    let neg = false
+    while !c.is(P_RBRACE) {
+        let n = c.name()?
+        c.attrs()?
+        if c.eat(P_ASSIGN) { v = c.const_int()? }
+        if v.cast_signed() < 0 { neg = true }
+        if v.cast_signed() > 0xffff_ffff || v.cast_signed() < -0x8000_0000 { fail c.err("enumerator does not fit in 32 bits") }
+        c.bind(n, .Const, if v.cast_signed() > 0x7fff_ffff { TY_UINT } else { TY_INT }, v)
+        v = v.wrapping_add(1)
+        if !c.eat(P_COMMA) { break }
+    }
+    c.want(P_RBRACE)?
+    c.attrs()?
+    let ty = if neg { TY_INT } else { TY_UINT }
+    if tag != 0 { c.bind_tag(tag, ty) }
+    ty
+}
+
+priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
+    let kind: K = if is_union { .Union } else { .Struct }
+    let sp = c.at_packed
+    let sa = c.at_align
+    c.at_packed = false
+    c.at_align = 0
+    c.attrs()?
+    let tag: u32 = if c.tk().k is .Name { c.name()? } else { 0 }
+    let id: u32 = NOSYM
+    if tag != 0 {
+        let h = c.tags[tag.to_u64()]
+        let own = h != 0 && c.binds[h.to_u64()].depth == c.depth
+        if h != 0 && (own || (!c.is(P_LBRACE) && !c.is(P_SEMI))) { id = c.binds[h.to_u64()].id }
+        if id != NOSYM && c.k(id) != kind { fail c.err("tag redeclared as a different kind") }
+    }
+    if id == NOSYM {
+        c.types.push(Ty { k: kind, size: 0, align: 1, done: false, tag })
+        id = (c.types.len() - 1).to_u32()
+        if tag != 0 { c.bind_tag(tag, id) }
+    }
+    if !c.eat(P_LBRACE) { c.at_packed = sp; c.at_align = sa; return id }
+    if c.types[id.to_u64()].done { fail c.err("struct redefined") }
+
+    let ms: Vec<Mem> = []
+    let aligns: Vec<u64> = []
+    while !c.is(P_RBRACE) {
+        let st = Stor {}
+        c.at_align = 0
+        let base = c.declspec(mut st)?
+        let base_align = c.at_align
+        if c.eat(P_SEMI) {
+            if c.ty(base).is_agg() { ms.push(Mem { name: 0, ty: base, off: 0 }); aligns.push(base_align) }
+            continue
+        }
+        loop {
+            c.at_align = base_align
+            let d = if c.is(P_COLON) { Dcl { ty: base, name: 0 } } else { c.declarator(base)? }
+            let m = Mem { name: d.name, ty: d.ty, off: 0 }
+            if c.eat(P_COLON) {
+                m.width = c.const_int()?
+                m.is_bf = true
+                if !c.ty(m.ty).is_int() || m.width > c.size(m.ty) * 8 { fail c.err("invalid bit-field") }
+            }
+            c.attrs()?
+            if !c.ty(m.ty).done && !(c.k(m.ty) is .Arr) { fail c.err("member has incomplete type") }
+            ms.push(m)
+            aligns.push(c.at_align)
+            if !c.eat(P_COMMA) { break }
+        }
+        c.want(P_SEMI)?
+    }
+    c.want(P_RBRACE)?
+    c.at_packed = false
+    c.at_align = 0
+    c.attrs()?
+    let packed = c.at_packed
+    let align: u64 = if c.at_align > 1 { c.at_align } else { 1 }
+    let bits: u64 = 0
+    let size: u64 = 0
+    for i in 0..ms.len() {
+        let t = c.ty(ms[i].ty)
+        let al = if packed { 1 } else { t.align }
+        if aligns[i] > al { al = aligns[i] }
+        let unit = t.size * 8
+        if ms[i].is_bf {
+            if packed { fail c.err("bit-fields in packed structs are not supported") }
+            if is_union { bits = 0 }
+            if ms[i].width == 0 { bits = align_up(bits, unit); continue }
+            if bits / unit != (bits + ms[i].width - 1) / unit { bits = align_up(bits, unit) }
+            ms[i].off = bits / unit * t.size
+            ms[i].bit = bits % unit
+            bits += ms[i].width
+            if ms[i].name != 0 && al > align { align = al }
+        } else {
+            if is_union { bits = 0 }
+            bits = align_up(align_up(bits, 8), al * 8)
+            ms[i].off = bits / 8
+            bits += unit
+            if al > align { align = al }
+        }
+        let end = align_up(bits, 8) / 8
+        if end > size { size = end }
+    }
+    let m0 = c.mems.len().to_u32()
+    for m in ms { if !(m.is_bf && m.name == 0) { c.mems.push(m) } }
+    let at = id.to_u64()
+    c.types[at].m0 = m0
+    c.types[at].mn = c.mems.len().to_u32() - m0
+    c.types[at].align = align
+    c.types[at].size = align_up(size, align)
+    c.types[at].done = true
+    c.at_packed = sp
+    c.at_align = sa
+    id
+}
+
+@derive(Copy)
+pub struct Found { mem: u32, off: u64 }
+/// Finds `name` in a struct, looking through anonymous members; `off` includes their offsets.
+pub fn Cc.find_mem(c: Cc, ty: u32, name: u32) -> Option<Found> {
+    let t = c.ty(ty)
+    for i in t.m0..(t.m0 + t.mn) {
+        let m = c.mems[i.to_u64()]
+        if m.name == name { return .Some(Found { mem: i, off: m.off }) }
+        if m.name == 0 && c.ty(m.ty).is_agg() {
+            if c.find_mem(m.ty, name) is .Some(f) { return .Some(Found { mem: f.mem, off: f.off + m.off }) }
+        }
+    }
+    .None
+}
+
+/// Parses a declarator. A nested one is read twice: once to find its end, then with its real type.
+pub fn Cc.declarator(mut c: Cc, from: u32) -> Dcl fails { CErr } {
+    let ty = from
+    c.attrs()?
+    while c.eat(P_STAR) {
+        ty = c.ptr(ty)
+        loop {
+            if c.eat(K_RESTRICT) { continue }
+            if c.eat(K_CONST) { ty = c.qualify(ty, false, true); continue }
+            if c.eat(K_VOLATILE) { ty = c.qualify(ty, true, false); continue }
+            if c.is(K_ATTRIBUTE) { c.attrs()?; continue }
+            break
+        }
+    }
+    if c.is(P_LPAREN) {
+        let start = c.pos
+        c.pos += 1
+        let nested = !c.is_type() && !c.is(P_RPAREN)
+        c.pos = start
+        if nested {
+            c.pos += 1
+            let _ = c.declarator(TY_INT)?
+            c.want(P_RPAREN)?
+            ty = c.suffix(ty)?
+            let end = c.pos
+            c.pos = start + 1
+            let d = c.declarator(ty)?
+            c.pos = end
+            return d
+        }
+    }
+    let name: u32 = if c.tk().k is .Name { c.name()? } else { 0 }
+    ty = c.suffix(ty)?
+    Dcl { ty, name }
+}
+
+priv fn Cc.suffix(mut c: Cc, ty: u32) -> u32 fails { CErr } {
+    if c.eat(P_LBRACK) {
+        while c.eat(K_STATIC) || c.eat(K_CONST) || c.eat(K_RESTRICT) || c.eat(K_VOLATILE) {}
+        let n = OPEN
+        if !c.is(P_RBRACK) { n = c.const_int()? }
+        c.want(P_RBRACK)?
+        let el = c.suffix(ty)?
+        if !c.ty(el).done { fail c.err("array of incomplete type") }
+        return c.array(el, n)
+    }
+    if !c.eat(P_LPAREN) { return ty }
+    if c.k(ty) is .Func | .Arr { fail c.err("function returns a function or array") }
+    let ps: Vec<Prm> = []
+    let variadic = false
+    let noproto = false
+    if c.eat(P_RPAREN) { noproto = true }
+    else if c.is(K_VOID) && c.is_next(P_RPAREN) { c.pos += 2 }
+    else {
+        c.enter()
+        loop {
+            if c.eat(P_ELLIPSIS) { variadic = true; break }
+            if !c.is_type() { fail c.err("K&R parameter lists are not supported") }
+            let st = Stor {}
+            let b = c.declspec(mut st)?
+            let d = c.declarator(b)?
+            c.attrs()?
+            let pt = c.ty(d.ty)
+            let t = if pt.k is .Arr { c.ptr(pt.base) } else if pt.k is .Func { c.ptr(d.ty) } else { d.ty }
+            ps.push(Prm { name: d.name, ty: t })
+            if !c.eat(P_COMMA) { break }
+        }
+        c.leave()
+        c.want(P_RPAREN)?
+    }
+    let m0 = c.prms.len().to_u32()
+    for p in ps { c.prms.push(p) }
+    c.types.push(Ty { k: .Func, size: 1, align: 1, base: ty, m0, mn: ps.len().to_u32(), variadic, noproto })
+    (c.types.len() - 1).to_u32()
+}
+
+pub fn Cc.type_name(mut c: Cc) -> u32 fails { CErr } {
+    let st = Stor {}
+    let b = c.declspec(mut st)?
+    let d = c.declarator(b)?
+    if d.name != 0 { fail c.err("unexpected name in type") }
+    d.ty
+}

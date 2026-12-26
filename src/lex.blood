@@ -1,0 +1,266 @@
+/// Tokenizer for preprocessed C. `# N "file"` markers set the line numbers used in diagnostics.
+namespace bloodc
+
+priv fn is_id(ch: u8) -> bool { (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || (ch >= '0' && ch <= '9') || ch == '$' || ch >= 128 }
+priv fn digit(ch: u8) -> u64 {
+    if ch >= '0' && ch <= '9' { (ch - '0').to_u64() } else if ch >= 'a' && ch <= 'f' { (ch - 'a').to_u64() + 10 } else if ch >= 'A' && ch <= 'F' { (ch - 'A').to_u64() + 10 } else { 99 }
+}
+priv fn peek(s: [u8], i: u64) -> u8 { if i < s.len() { s[i] } else { 0 } }
+
+priv fn text(s: [u8], line: u32) -> str fails { CErr } {
+    try { std.bytes.to_str(s)? } catch { _ => fail CErr { line, msg: "source is not valid UTF-8" } }
+}
+
+/// Decodes one character of a string or character literal starting at `i`; returns it and the next index.
+@overflow(wrap)
+priv fn escape(s: [u8], i: u64, line: u32) -> (u64, u64) fails { CErr } {
+    if s[i] != '\\' { return (s[i].to_u64(), i + 1) }
+    let ch = peek(s, i + 1)
+    if ch >= '0' && ch <= '7' {
+        let v: u64 = 0
+        let j = i + 1
+        while j < i + 4 && digit(peek(s, j)) < 8 { v = v * 8 + digit(s[j]); j += 1 }
+        return (v & 255, j)
+    }
+    if ch == 'x' {
+        let v: u64 = 0
+        let j = i + 2
+        while digit(peek(s, j)) < 16 { v = v * 16 + digit(s[j]); j += 1 }
+        return (v & 255, j)
+    }
+    let v: u64 = match ch { 'n' => 10, 't' => 9, 'r' => 13, 'a' => 7, 'b' => 8, 'f' => 12, 'v' => 11, 'e' => 27, '\\' | '\'' | '"' | '?' => ch.to_u64(), _ => 999 }
+    if v == 999 { fail CErr { line, msg: "unsupported escape sequence" } }
+    (v, i + 2)
+}
+
+/// `m * 10^e` rounded to nearest-even as an x87 mantissa and biased exponent.
+priv fn to_x87(m: std.bigint.BigInt, e: i64, line: u32) -> (u64, u64) fails { CErr } {
+    if m.is_zero() { return (0, 0) }
+    if e > 5000 || e < -5000 { fail CErr { line, msg: "long double literal out of range" } }
+    let ten = std.bigint.BigInt.from_u64(10)
+    let num = if e >= 0 { m.mul(ten.pow(e.to_u32())) } else { m.clone() }
+    let den = if e >= 0 { std.bigint.BigInt.one() } else { ten.pow((0 - e).to_u32()) }
+    // Scale so the quotient has at least 65 bits, then round by hand.
+    let s = 66 - (num.bit_len().to_i64() - den.bit_len().to_i64())
+    if s >= 0 { num = num.shl(s.to_u64()) } else { den = den.shl((0 - s).to_u64()) }
+    let qr = try { num.div_rem(den)? } catch { _ => fail CErr { line, msg: "bad long double literal" } }
+    let bl = qr.0.bit_len()
+    let drop = bl - 64
+    let unit = std.bigint.BigInt.one().shl(drop)
+    let hl = try { qr.0.div_rem(unit)? } catch { _ => fail CErr { line, msg: "bad long double literal" } }
+    let mant = hl.0.to_u64_wrapping()
+    let low = hl.1.to_u64_wrapping()
+    let half = 1u64 << (drop - 1)
+    let exp = 16383 + 63 + drop.to_i64() - s
+    if low > half || (low == half && (!qr.1.is_zero() || (mant & 1) == 1)) {
+        if mant == std.u64.MAX { mant = 1u64 << 63; exp += 1 } else { mant += 1 }
+    }
+    if exp <= 0 || exp >= 32767 { fail CErr { line, msg: "long double literal out of range" } }
+    (mant, exp.to_u64())
+}
+
+priv fn hex_float(s: [u8], line: u32) -> f64 fails { CErr } {
+    let v: f64 = 0.0
+    let scale: f64 = 1.0
+    let i: u64 = 2
+    let frac = false
+    let sig = 0u64
+    while i < s.len() && s[i] != 'p' && s[i] != 'P' {
+        if s[i] == '.' { frac = true } else {
+            v = v * 16.0 + digit(s[i]).to_f64()
+            if frac { scale = scale * 16.0 }
+            if sig != 0 || s[i] != '0' { sig += 1 }
+        }
+        i += 1
+    }
+    if sig > 13 { fail CErr { line, msg: "hex float literal needs more than 52 bits" } }
+    i += 1
+    let neg = peek(s, i) == '-'
+    if peek(s, i) == '-' || peek(s, i) == '+' { i += 1 }
+    let e = 0u64
+    while i < s.len() && digit(s[i]) < 10 { e = e * 10 + digit(s[i]); i += 1 }
+    v = v / scale
+    for _ in 0..e { v = if neg { v / 2.0 } else { v * 2.0 } }
+    v
+}
+
+@overflow(wrap)
+priv fn number(s: [u8], line: u32) -> Tok fails { CErr } {
+    let hex = s.len() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')
+    let flt = false
+    for ch in s { if ch == '.' || (!hex && (ch == 'e' || ch == 'E')) || (hex && (ch == 'p' || ch == 'P')) { flt = true } }
+    if flt {
+        let n = s.len()
+        let last = s[n - 1]
+        let f32s = (last == 'f' || last == 'F')
+        let f80s = last == 'l' || last == 'L'
+        if f32s || f80s { n -= 1 }
+        if hex {
+            if f80s { fail CErr { line, msg: "hex long double literals are not supported" } }
+            return Tok { k: .Flt, id: if f32s { TY_F32 } else { TY_F64 }, v: hex_float(s[0..n], line)?.to_bits(), line }
+        }
+        if f80s {
+            let digs: str = ""
+            let e: i64 = 0
+            let i: u64 = 0
+            let frac = false
+            while i < n && s[i] != 'e' && s[i] != 'E' {
+                if s[i] == '.' { frac = true } else { digs.push(text(s[i..i + 1], line)?); if frac { e -= 1 } }
+                i += 1
+            }
+            if i < n {
+                let from = if s[i + 1] == '+' { i + 2 } else { i + 1 }
+                e += try { std.num.parse_i64(text(s[from..n], line)?)? } catch { _ => fail CErr { line, msg: "bad exponent" } }
+            }
+            let big = try { std.bigint.BigInt.parse(digs)? } catch { _ => fail CErr { line, msg: "bad long double literal" } }
+            let r = to_x87(big, e, line)?
+            return Tok { k: .Flt, id: TY_F80, v: r.0, w: r.1, line }
+        }
+        // C allows "1." and ".5"; the parser below wants digits on both sides.
+        let t: str = ""
+        if s[0] == '.' { t.push("0") }
+        for i in 0..n {
+            t.push(text(s[i..i + 1], line)?)
+            if s[i] == '.' && digit(peek(s[0..n], i + 1)) > 9 { t.push("0") }
+        }
+        let bits = if f32s {
+            try { std.num.parse_f32(t)?.to_f64().to_bits() } catch { _ => fail CErr { line, msg: "bad float literal" } }
+        } else {
+            try { std.num.parse_f64(t)?.to_bits() } catch { _ => fail CErr { line, msg: "bad float literal" } }
+        }
+        return Tok { k: .Flt, id: if f32s { TY_F32 } else { TY_F64 }, v: bits, line }
+    }
+    let bin = s.len() > 2 && s[0] == '0' && (s[1] == 'b' || s[1] == 'B')
+    let radix: u64 = if hex { 16 } else if bin { 2 } else if s[0] == '0' { 8 } else { 10 }
+    let i: u64 = if hex || bin { 2 } else { 0 }
+    let v: u64 = 0
+    while i < s.len() && digit(s[i]) < radix {
+        if v > (std.u64.MAX - digit(s[i])) / radix { fail CErr { line, msg: "integer literal too large" } }
+        v = v * radix + digit(s[i])
+        i += 1
+    }
+    let uns = false
+    let longs = 0u64
+    while i < s.len() {
+        if s[i] == 'u' || s[i] == 'U' { uns = true } else if s[i] == 'l' || s[i] == 'L' { longs += 1 } else { fail CErr { line, msg: "bad number suffix" } }
+        i += 1
+    }
+    if longs > 2 { fail CErr { line, msg: "bad number suffix" } }
+    let dec = radix == 10
+    let id = if longs == 0 && !uns && v <= 0x7fff_ffff { TY_INT }
+        else if longs == 0 && (uns || !dec) && v <= 0xffff_ffff { TY_UINT }
+        else if longs < 2 && !uns && v <= 0x7fff_ffff_ffff_ffff { TY_LONG }
+        else if longs < 2 && (uns || !dec) { TY_ULONG }
+        else if !uns && v <= 0x7fff_ffff_ffff_ffff { TY_LLONG } else { TY_ULLONG }
+    Tok { k: .Int, id, v, line }
+}
+
+/// A token's `line` packs a file index above a line number.
+pub const LINE_BITS: u32 = 20
+pub const LINE_MASK: u32 = 0xf_ffff
+priv fn Cc.file_id(mut c: Cc, name: str) -> u32 {
+    for i in 0..c.files.len() { if c.files[i] == name { return i.to_u32() } }
+    if c.files.len() >= 4095 { return 0 }
+    c.files.push(name.clone())
+    (c.files.len() - 1).to_u32()
+}
+pub fn Cc.show_err(c: Cc, e: CErr) -> str { "${c.files[(e.line >> LINE_BITS).to_u64()]}:${e.line & LINE_MASK}: error: ${e.msg}" }
+
+pub fn Cc.lex(mut c: Cc, s: [u8]) fails { CErr } {
+    for a in ALIASES { let id = c.ids.lookup(a.1) ?? 0; c.ids.insert(a.0.clone(), id) }
+    let i: u64 = 0
+    let line: u32 = 1
+    let file: u32 = 0
+    let bol = true
+    let n = s.len()
+    while i < n {
+        let ch = s[i]
+        if ch == '\n' { line += 1; i += 1; bol = true; continue }
+        if ch == ' ' || ch == '\t' || ch == '\r' || ch == 12 || ch == 11 { i += 1; continue }
+        if ch == '#' && bol {
+            let j = i + 1
+            while j < n && (s[j] == ' ' || digit(s[j]) > 9) && s[j] != '\n' { j += 1 }
+            let v: u64 = 0
+            while j < n && digit(s[j]) < 10 { v = v * 10 + digit(s[j]); j += 1 }
+            let is_marker = peek(s, i + 1) == ' ' && digit(peek(s, i + 2)) < 10
+            let q = j
+            while j < n && s[j] != '\n' { j += 1 }
+            if is_marker && q + 3 < j {
+                let e = q + 2
+                while e < j && s[e] != '"' { e += 1 }
+                file = c.file_id(text(s[q + 2..e], line)?)
+            }
+            i = j + 1
+            line = (file << LINE_BITS) | (if is_marker { v.to_u32() } else { (line + 1) & LINE_MASK })
+            continue
+        }
+        bol = false
+        if digit(ch) < 10 || (ch == '.' && digit(peek(s, i + 1)) < 10) {
+            let j = i
+            while j < n && (is_id(s[j]) || s[j] == '.' || ((s[j] == '+' || s[j] == '-') && exp_before(s, i, j))) { j += 1 }
+            c.toks.push(number(s[i..j], line)?)
+            i = j
+            continue
+        }
+        if ch == '\'' || (ch == 'L' && peek(s, i + 1) == '\'') {
+            let j = if ch == 'L' { i + 2 } else { i + 1 }
+            if j >= n || s[j] == '\'' { fail CErr { line, msg: "empty character literal" } }
+            let r = escape(s, j, line)?
+            if peek(s, r.1) != '\'' { fail CErr { line, msg: "multi-character literals are not supported" } }
+            let v = if ch != 'L' && r.0 > 127 { r.0 | 0xffff_ffff_ffff_ff00 } else { r.0 }
+            c.toks.push(Tok { k: .Int, id: TY_INT, v, line })
+            i = r.1 + 1
+            continue
+        }
+        if ch == '"' {
+            let j = i + 1
+            let buf: Vec<u8> = []
+            while peek(s, j) != '"' {
+                if j >= n || s[j] == '\n' { fail CErr { line, msg: "unterminated string" } }
+                let r = escape(s, j, line)?
+                buf.push(r.0.to_u8())
+                j = r.1
+            }
+            i = j + 1
+            // Adjacent literals join.
+            let last = c.toks.len()
+            if last > 0 && c.toks[last - 1].k is .Str {
+                let k = c.toks[last - 1].id.to_u64()
+                for b in buf { c.strs[k].push(b) }
+            } else {
+                c.strs.push(buf)
+                c.toks.push(Tok { k: .Str, id: (c.strs.len() - 1).to_u32(), line })
+            }
+            continue
+        }
+        if is_id(ch) {
+            let j = i
+            while j < n && is_id(s[j]) { j += 1 }
+            if peek(s, j) == '"' || peek(s, j) == '\'' { fail CErr { line, msg: "wide and unicode literals are not supported" } }
+            let id = c.intern(text(s[i..j], line)?)
+            i = j
+            if id == K_EXTENSION { continue }
+            c.toks.push(Tok { k: if id < FIRST_IDENT { T.Punct } else { T.Name }, id, line })
+            continue
+        }
+        let took = false
+        for w in 0u64..3 {
+            let len = 3 - w
+            if i + len > n || took { continue }
+            let cand = text(s[i..i + len], line) ?? ""
+            if c.ids.get_view(cand) is .Some(id) {
+                let v = id.to_owned()
+                if v != 0 && v < FIRST_KW { c.toks.push(Tok { k: .Punct, id: v, line }); i += len; took = true }
+            }
+        }
+        if !took { fail CErr { line, msg: "stray character in program" } }
+    }
+    c.toks.push(Tok { k: .Eof, line })
+}
+
+priv fn exp_before(s: [u8], from: u64, j: u64) -> bool {
+    if j == from { return false }
+    let p = s[j - 1]
+    let hex = s[from] == '0' && (peek(s, from + 1) == 'x' || peek(s, from + 1) == 'X')
+    if hex { p == 'p' || p == 'P' } else { p == 'e' || p == 'E' }
+}

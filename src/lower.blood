@@ -1,0 +1,630 @@
+/// AST to BCIR, including the x86-64 SysV rules for passing and returning structs.
+namespace bloodc
+
+pub fn Cc.irt(c: Cc, id: u32) -> bcir.Ty {
+    let t = c.ty(id)
+    match t.k {
+        .Void => .Void, .Bool => .I8, .F32 => .F32, .F64 => .F64, .F80 => .F80
+        .Int => if t.size == 1 { .I8 } else if t.size == 2 { .I16 } else if t.size == 4 { .I32 } else { .I64 }
+        _ => .Ptr
+    }
+}
+
+// ---- calling convention ----
+
+@derive(Copy, Eq)
+priv enum Cls { None, Sse, Int, Mem }
+@derive(Copy)
+priv enum Pass { Mem, One(bcir.Ty), Two(bcir.Ty, bcir.Ty) }
+
+priv fn Cc.flat(c: Cc, ty: u32, off: u64, mut cls: Vec<Cls>) {
+    let t = c.ty(ty)
+    match t.k {
+        .Struct | .Union => for i in t.m0..(t.m0 + t.mn) { let m = c.mems[i.to_u64()]; c.flat(m.ty, off + m.off, mut cls) }
+        .Arr => { let s = c.size(t.base); for i in 0..t.n { if off + i * s < 16 { c.flat(t.base, off + i * s, mut cls) } } }
+        _ => {
+            let i = off / 8
+            if i > 1 { return }
+            if t.k is .F80 || off % t.align != 0 { cls[0] = .Mem; return }
+            if cls[i] is .Mem { return }
+            if t.is_flt() { if cls[i] is .None { cls[i] = .Sse } } else { cls[i] = .Int }
+        }
+    }
+}
+priv fn piece(k: Cls, left: u64) -> bcir.Ty { if !(k is .Sse) { .I64 } else if left == 4 { .F32 } else { .F64 } }
+/// How a struct of type `ty` travels in registers, if it does.
+priv fn Cc.classify(c: Cc, ty: u32) -> Pass {
+    let t = c.ty(ty)
+    if t.size > 16 || t.size == 0 { return .Mem }
+    let cls: Vec<Cls> = [.None, .None]
+    c.flat(ty, 0, mut cls)
+    if cls[0] is .Mem || cls[1] is .Mem { return .Mem }
+    if t.size <= 8 { .One(piece(cls[0], t.size)) } else { .Two(piece(cls[0], 8), piece(cls[1], t.size - 8)) }
+}
+priv fn Cc.ext(c: Cc, ty: u32) -> bcir.Ext {
+    let t = c.ty(ty)
+    if t.is_int() && t.size < 4 { if t.signed { .Sign } else { .Zero } } else { .None }
+}
+priv fn Cc.ret_abi(c: Cc, ty: u32) -> bcir.Ret {
+    let t = c.ty(ty)
+    if t.k is .Void { return .Void }
+    if !t.is_agg() { return .One { ty: c.irt(ty), ext: c.ext(ty) } }
+    match c.classify(ty) { .Mem => .Void, .One(a) => .One { ty: a, ext: .None }, .Two(a, b) => .Two { a, b } }
+}
+priv fn Cc.is_sret(c: Cc, ty: u32) -> bool { c.ty(ty).is_agg() && c.classify(ty) is .Mem }
+
+@derive(Copy)
+priv struct Regs { gp: u64 = 6, xmm: u64 = 8 }
+/// Integer and vector registers used by one register-sized piece.
+priv fn take(p: bcir.Ty) -> (u64, u64) { if p is .F32 | .F64 { (0, 1) } else if p is .F80 { (0, 0) } else { (1, 0) } }
+/// Appends the IR parameters for one C argument, counting the registers they use. A struct that
+/// needs more registers than remain goes on the stack whole.
+priv fn Cc.arg_abi(c: Cc, ty: u32, mut r: Regs, mut out: Vec<bcir.Param>) {
+    let t = c.ty(ty)
+    if !t.is_agg() {
+        let u = take(c.irt(ty))
+        r.gp = r.gp.saturating_sub(u.0)
+        r.xmm = r.xmm.saturating_sub(u.1)
+        out.push(bcir.Param { ty: c.irt(ty), ext: c.ext(ty) })
+        return
+    }
+    let ps: Vec<bcir.Ty> = match c.classify(ty) { .Mem => [], .One(a) => [a], .Two(a, b) => [a, b] }
+    let gp: u64 = 0
+    let xmm: u64 = 0
+    for p in ps { let u = take(p); gp += u.0; xmm += u.1 }
+    if ps.len() == 0 || gp > r.gp || xmm > r.xmm { out.push(bcir.Param { ty: .Ptr, byval: t.size }); return }
+    r.gp -= gp
+    r.xmm -= xmm
+    for p in ps { out.push(bcir.Param { ty: p }) }
+}
+
+/// Records a function's IR prototype on its symbol.
+pub fn Cc.set_sig(mut c: Cc, o: u32) {
+    let ob = c.objs[o.to_u64()]
+    if !(c.k(ob.ty) is .Func) { return }
+    let t = c.ty(ob.ty)
+    if t.noproto || !c.ty(t.base).done { return }
+    for i in t.m0..(t.m0 + t.mn) { if !c.ty(c.prms[i.to_u64()].ty).done { return } }
+    let r = Regs {}
+    let ps: Vec<bcir.Param> = []
+    if c.is_sret(t.base) { ps.push(bcir.Param { ty: .Ptr, sret: true }); r.gp -= 1 }
+    for i in t.m0..(t.m0 + t.mn) { c.arg_abi(c.prms[i.to_u64()].ty, mut r, mut ps) }
+    c.m.syms[ob.sym.to_u64()].sig = .Some(bcir.Sig { params: ps, ret: c.ret_abi(t.base), variadic: t.variadic })
+}
+
+/// Opens the IR function and gives every C parameter a home; `param_loc[i]` is the i-th one's address.
+pub fn Cc.begin(mut c: Cc, sym: u32, fty: u32) {
+    let t = c.ty(fty)
+    let r = Regs {}
+    let ps: Vec<bcir.Param> = []
+    let from: Vec<u64> = []
+    let sret = c.is_sret(t.base)
+    if sret { ps.push(bcir.Param { ty: .Ptr, sret: true }); r.gp -= 1 }
+    for i in t.m0..(t.m0 + t.mn) { from.push(ps.len()); c.arg_abi(c.prms[i.to_u64()].ty, mut r, mut ps) }
+    from.push(ps.len())
+    c.f = bcir.Func.new(sym, ps.clone(), c.ret_abi(t.base), t.variadic)
+    c.sret = if sret { .V(0) } else { .None }
+    c.labels = []
+    c.param_loc = []
+    for i in 0..t.mn.to_u64() {
+        let ty = c.prms[t.m0.to_u64() + i].ty
+        let x = c.ty(ty)
+        let k = from[i]
+        if ps[k].byval != 0 { c.param_loc.push(.V(k.to_u32())); continue }
+        // Register pieces are stored whole, so a struct's home is rounded up to eightbytes.
+        let s = c.f.slot(if x.is_agg() { align_up(x.size, 8) } else { x.size }, if x.is_agg() { 8 } else { x.align })
+        for j in k..from[i + 1] {
+            let p = c.f.padd(s, .I((j - k) * 8))
+            c.f.store(ps[j].ty, p, .V(j.to_u32()), if x.is_agg() { 8 } else { x.align }, false)
+        }
+        c.param_loc.push(s)
+    }
+}
+
+pub fn Cc.finish(mut c: Cc) fails { CErr } {
+    if c.f.open() {
+        let main = c.names[c.fname.to_u64()] == "main"
+        // Falling off the end returns 0 from main; elsewhere the value is indeterminate.
+        let v: bcir.Opd = if main { .I(0) } else { .Undef }
+        c.f.end(match c.f.ret { .Void => .Ret { a: .None, b: .None }, .One { .. } => .Ret { a: v, b: .None }, .Two { .. } => .Ret { a: .Undef, b: .Undef } })
+    }
+    for i in 0..c.f.blocks.len() { if c.f.blocks[i].term is .Missing { c.f.blocks[i].term = .Unreachable } }
+    for l in c.labels { if !l.defined { let n = c.names[l.name.to_u64()].clone(); fail CErr { line: l.line, msg: "label '$n' is not defined" } } }
+    try { bcir.verify(c.m, c.f)? } catch { bcir.Bad { why, block, .. } => { let n = c.names[c.fname.to_u64()].clone(); fail c.err("internal: BCIR check failed in $n block ${block}: $why") } }
+    let f = std.mem.replace(mut c.f, bcir.Func.new(0, [], .Void, false))
+    c.m.funcs.push(move f)
+}
+
+// ---- expressions ----
+
+priv fn bug(x: Nd, m: str) -> CErr { CErr { line: x.line, msg: "internal: $m" } }
+
+/// Address of an lvalue, or of the storage holding a struct value.
+priv fn Cc.addr(mut c: Cc, n: u32) -> bcir.Opd fails { CErr } {
+    let x = c.at(n)
+    match x.k {
+        .Var => { let o = c.objs[x.a.to_u64()]; if o.sym != NOSYM { .G(o.sym) } else { o.loc } }
+        .Deref => c.val(x.a)?
+        .Member => { let a = c.addr(x.a)?; c.f.padd(a, .I(x.v)) }
+        .Comma => { let _ = c.val(x.a)?; c.addr(x.b)? }
+        _ => if c.nty(n).is_agg() { c.val(n)? } else { fail bug(x, "not an lvalue") }
+    }
+}
+
+priv fn Cc.load(mut c: Cc, n: u32, p: bcir.Opd) -> bcir.Opd {
+    let x = c.at(n)
+    let t = c.ty(x.ty)
+    let ty = c.irt(x.ty)
+    let al = c.lv_align(n)
+    if x.k is .Member && c.mems[x.b.to_u64()].is_bf {
+        let m = c.mems[x.b.to_u64()]
+        let v = c.f.load(ty, p, al, t.vol)
+        let w = t.size * 8
+        v = c.f.bin(.Shl, ty, v, .I(w - m.bit - m.width))
+        return c.f.bin(if t.signed { .AShr } else { .LShr }, ty, v, .I(w - m.width))
+    }
+    c.f.load(ty, p, al, t.vol)
+}
+priv fn Cc.store(mut c: Cc, n: u32, p: bcir.Opd, v: bcir.Opd) {
+    let x = c.at(n)
+    c.store_at(x.ty, if x.k is .Member { x.b } else { NOMEM }, p, v, c.lv_align(n))
+}
+@overflow(wrap)
+priv fn Cc.store_at(mut c: Cc, tyid: u32, mem: u32, p: bcir.Opd, v0: bcir.Opd, al: u64) {
+    let t = c.ty(tyid)
+    let ty = c.irt(tyid)
+    let v = v0
+    if mem != NOMEM && c.mems[mem.to_u64()].is_bf {
+        let m = c.mems[mem.to_u64()]
+        let ones = if m.width >= 64 { std.u64.MAX } else { (1u64 << m.width) - 1 }
+        let old = c.f.load(ty, p, al, t.vol)
+        old = c.f.bin(.And, ty, old, .I(~(ones << m.bit)))
+        v = c.f.bin(.And, ty, v, .I(ones))
+        v = c.f.bin(.Shl, ty, v, .I(m.bit))
+        v = c.f.bin(.Or, ty, old, v)
+    }
+    c.f.store(ty, p, v, al, t.vol)
+}
+/// Alignment that is safe to assume for an access: 1 inside structs whose layout was packed.
+priv fn Cc.lv_align(c: Cc, n: u32) -> u64 {
+    let x = c.at(n)
+    let a = c.ty(x.ty).align
+    if !(x.k is .Member) { return a }
+    let s = c.nty(x.a).align
+    if s < a { return s }
+    let outer = c.lv_align(x.a)
+    if outer < a { outer } else { a }
+}
+
+priv fn Cc.convert(mut c: Cc, v: bcir.Opd, from: u32, to: u32) -> bcir.Opd {
+    let f = c.ty(from)
+    let t = c.ty(to)
+    let a = c.irt(from)
+    let b = c.irt(to)
+    if t.k is .Void { return .None }
+    if t.k is .Bool {
+        if f.k is .Bool { return v }
+        let q = c.test(v, from)
+        return c.f.conv(.ZExt, .I1, .I8, q)
+    }
+    if a == b { return v }
+    if f.is_flt() && t.is_flt() { return c.f.conv(if a.bits() > b.bits() { .FpTrunc } else { .FpExt }, a, b, v) }
+    if f.is_flt() { return c.f.conv(if t.signed { .FpToSi } else { .FpToUi }, a, b, v) }
+    if t.is_flt() { return c.f.conv(if f.signed { .SiToFp } else { .UiToFp }, a, b, v) }
+    if a is .Ptr {
+        let i = c.f.conv(.PtrToInt, .Ptr, .I64, v)
+        return if b is .I64 { i } else { c.f.conv(.Trunc, .I64, b, i) }
+    }
+    if b is .Ptr {
+        let i = if a is .I64 { v } else { c.f.conv(if f.signed { .SExt } else { .ZExt }, a, .I64, v) }
+        return c.f.conv(.IntToPtr, .I64, .Ptr, i)
+    }
+    if a.bits() > b.bits() { return c.f.conv(.Trunc, a, b, v) }
+    c.f.conv(if f.signed { .SExt } else { .ZExt }, a, b, v)
+}
+/// `v != 0` as an `I1`.
+priv fn Cc.test(mut c: Cc, v: bcir.Opd, ty: u32) -> bcir.Opd {
+    let t = c.irt(ty)
+    if t is .F80 { return c.f.cmp(.FNe, t, v, .X(0, 0)) }
+    if t.is_float() { return c.f.cmp(.FNe, t, v, .F(0)) }
+    c.f.cmp(.INe, t, v, .I(0))
+}
+
+/// Branches on `n`, short-circuiting `&&`, `||` and `!` without materializing them.
+priv fn Cc.branch(mut c: Cc, n: u32, t: u32, f: u32) fails { CErr } {
+    let x = c.at(n)
+    match x.k {
+        .Num => c.f.end(.Br(if x.v != 0 { t } else { f }))
+        .Not => c.branch(x.a, f, t)?
+        .LAnd => { let m = c.f.block(); c.branch(x.a, m, f)?; c.f.at(m); c.branch(x.b, t, f)? }
+        .LOr => { let m = c.f.block(); c.branch(x.a, t, m)?; c.f.at(m); c.branch(x.b, t, f)? }
+        .Eq | .Ne | .Lt | .Le => { let q = c.compare(x)?; c.f.end(.CondBr { c: q, t, f }) }
+        _ => { let v = c.val(n)?; let q = c.test(v, x.ty); c.f.end(.CondBr { c: q, t, f }) }
+    }
+}
+priv fn Cc.compare(mut c: Cc, x: Nd) -> bcir.Opd fails { CErr } {
+    let a = c.val(x.a)?
+    let b = c.val(x.b)?
+    let t = c.nty(x.a)
+    let ty = c.irt(c.at(x.a).ty)
+    let s = t.signed
+    let op: bcir.Op = if t.is_flt() { match x.k { .Eq => .FEq, .Ne => .FNe, .Lt => .FLt, _ => .FLe } }
+        else { match x.k { .Eq => .IEq, .Ne => .INe, .Lt => if s { .SLt } else { .ULt }, _ => if s { .SLe } else { .ULe } } }
+    c.f.cmp(op, ty, a, b)
+}
+
+/// A single-block jump, merging nothing: ends the current block and continues in `b`.
+priv fn Cc.go(mut c: Cc, b: u32) { c.f.end(.Br(b)); c.f.at(b) }
+
+/// The value of `n`; for structs, the address of storage that holds it.
+pub fn Cc.val(mut c: Cc, n: u32) -> bcir.Opd fails { CErr } {
+    let x = c.at(n)
+    let ty = c.irt(x.ty)
+    let t = c.ty(x.ty)
+    match x.k {
+        .Num => .I(x.v)
+        .Flt => .F(x.v)
+        .X87 => .X(x.v, x.w)
+        .Nil => c.old
+        .Var | .Deref | .Member => {
+            let p = c.addr(n)?
+            if t.is_agg() || t.k is .Arr | .Func { p } else if t.k is .Void { .None } else { c.load(n, p) }
+        }
+        .Addr => c.addr(x.a)?
+        .Neg => { let a = c.val(x.a)?; if t.is_flt() { c.f.put(bcir.Inst { op: .FNeg, ty, a }) } else { c.f.bin(.Sub, ty, .I(0), a) } }
+        .BNot => { let a = c.val(x.a)?; c.f.bin(.Xor, ty, a, .I(std.u64.MAX)) }
+        .Not => { let a = c.val(x.a)?; let q = c.test(a, c.at(x.a).ty); let r = c.f.bin(.Xor, .I1, q, .I(1)); c.f.conv(.ZExt, .I1, ty, r) }
+        .Add | .Sub | .Mul | .Div | .Rem | .And | .Or | .Xor | .Shl | .Shr => {
+            let a = c.val(x.a)?
+            let b = c.val(x.b)?
+            let s = t.signed
+            let op: bcir.Op = if t.is_flt() { match x.k { .Add => .FAdd, .Sub => .FSub, .Mul => .FMul, _ => .FDiv } } else { match x.k {
+                .Add => .Add, .Sub => .Sub, .Mul => .Mul, .Div => if s { .SDiv } else { .UDiv }, .Rem => if s { .SRem } else { .URem }
+                .And => .And, .Or => .Or, .Xor => .Xor, .Shl => .Shl, _ => if s { .AShr } else { .LShr }
+            } }
+            c.f.bin(op, ty, a, b)
+        }
+        .Eq | .Ne | .Lt | .Le => { let q = c.compare(x)?; c.f.conv(.ZExt, .I1, ty, q) }
+        .PtrAdd => {
+            let p = c.val(x.a)?
+            let i = c.val(x.b)?
+            let off: bcir.Opd = if i is .I(k) { .I(k.wrapping_mul(x.v)) } else if x.v == 1 { i } else { c.f.bin(.Mul, .I64, i, .I(x.v)) }
+            c.f.padd(p, off)
+        }
+        .PtrDiff => {
+            let a = c.val(x.a)?
+            let b = c.val(x.b)?
+            let p = c.f.conv(.PtrToInt, .Ptr, .I64, a)
+            let q = c.f.conv(.PtrToInt, .Ptr, .I64, b)
+            let d = c.f.bin(.Sub, .I64, p, q)
+            if x.v <= 1 { d } else { c.f.bin(.SDiv, .I64, d, .I(x.v)) }
+        }
+        .LAnd | .LOr => {
+            let s = c.f.slot(4, 4)
+            let yes = c.f.block()
+            let no = c.f.block()
+            let out = c.f.block()
+            c.branch(n, yes, no)?
+            c.f.at(yes)
+            c.f.store(.I32, s, .I(1), 4, false)
+            c.f.end(.Br(out))
+            c.f.at(no)
+            c.f.store(.I32, s, .I(0), 4, false)
+            c.go(out)
+            c.f.load(.I32, s, 4, false)
+        }
+        .Cond => {
+            let s: bcir.Opd = if t.k is .Void { .None } else if t.is_agg() { c.f.slot(8, 8) } else { c.f.slot(t.size, t.align) }
+            let al = if t.is_agg() { 8 } else { t.align }
+            let yes = c.f.block()
+            let no = c.f.block()
+            let out = c.f.block()
+            c.branch(x.a, yes, no)?
+            c.f.at(yes)
+            let a = c.val(x.b)?
+            if !(t.k is .Void) { c.f.store(ty, s, a, al, false) }
+            c.f.end(.Br(out))
+            c.f.at(no)
+            let b = c.val(x.c)?
+            if !(t.k is .Void) { c.f.store(ty, s, b, al, false) }
+            c.go(out)
+            if t.k is .Void { .None } else { c.f.load(ty, s, al, false) }
+        }
+        .Comma => { let _ = c.val(x.a)?; c.val(x.b)? }
+        .Cast => { let v = c.val(x.a)?; c.convert(v, c.at(x.a).ty, x.ty) }
+        .Assign => {
+            if t.is_agg() {
+                let r = c.val(x.b)?
+                let p = c.addr(x.a)?
+                c.f.memcpy(p, r, t.size)
+                return p
+            }
+            let v = c.val(x.b)?
+            let p = c.addr(x.a)?
+            c.store(x.a, p, v)
+            c.trunc_bf(x.a, v)
+        }
+        .AssignOp => {
+            let p = c.addr(x.a)?
+            let old = c.load(x.a, p)
+            let save = c.old
+            c.old = old
+            let v = c.val(x.c)?
+            c.old = save
+            c.store(x.a, p, v)
+            if x.v == 1 { old } else { c.trunc_bf(x.a, v) }
+        }
+        .InitList => {
+            let p = c.addr(x.a)?
+            c.f.zero(p, c.size(c.at(x.a).ty))
+            for i in x.v..(x.v + x.w) {
+                let it = c.items[i]
+                let q = c.f.padd(p, .I(it.off))
+                if it.str_id != NOSTR {
+                    let o = c.str_obj(it.str_id)
+                    c.f.memcpy(q, .G(c.objs[o.to_u64()].sym), it.len)
+                    continue
+                }
+                let v = c.val(it.nd)?
+                if c.ty(it.ty).is_agg() { c.f.memcpy(q, v, c.size(it.ty)) } else { c.store_at(it.ty, it.mem, q, v, 1) }
+            }
+            .None
+        }
+        .StmtExpr => {
+            // The last expression statement is the value; run the rest first.
+            if x.b == 0 || !(c.at(x.b).k is .SExpr) { c.stmt_ir(x.a)?; return .None }
+            let s = c.at(x.a).a
+            while s != x.b { c.stmt_ir(s)?; s = c.at(s).next }
+            c.val(c.at(x.b).a)?
+        }
+        .Call => c.call_ir(x)?
+        .VaStart | .VaEnd => { let a = c.val(x.a)?; c.f.put(bcir.Inst { op: if x.k is .VaStart { .VaStart } else { .VaEnd }, ty: .Void, a }) }
+        .VaCopy => { let a = c.val(x.a)?; let b = c.val(x.b)?; c.f.put(bcir.Inst { op: .VaCopy, ty: .Void, a, b }) }
+        .VaArg => c.va_arg(x)?
+        .AtomicLoad => { let a = c.val(x.a)?; c.f.put(bcir.Inst { op: .AtomicLoad, ty, a }) }
+        .AtomicStore => { let a = c.val(x.a)?; let b = c.val(x.b)?; c.f.put(bcir.Inst { op: .AtomicStore, ty: c.irt(x.d), a, b }) }
+        .Fence => c.f.put(bcir.Inst { op: .Fence, ty: .Void })
+        .BSwap | .Clz | .Ctz | .Popcount => {
+            let a = c.val(x.a)?
+            c.f.put(bcir.Inst { op: match x.k { .BSwap => .BSwap, .Clz => .Clz, .Ctz => .Ctz, _ => .Popcount }, ty, a })
+        }
+        .Alloca => { let a = c.val(x.a)?; c.f.put(bcir.Inst { op: .Alloca, ty: .Ptr, a }) }
+        .Trap => { c.f.end(.Unreachable); .None }
+        _ => fail bug(x, "statement used as a value")
+    }
+}
+
+/// The value of an assignment to a bit-field is the field's new value, not the operand.
+priv fn Cc.trunc_bf(mut c: Cc, l: u32, v: bcir.Opd) -> bcir.Opd {
+    let x = c.at(l)
+    if !(x.k is .Member) || !c.mems[x.b.to_u64()].is_bf { return v }
+    let t = c.ty(x.ty)
+    let sh = t.size * 8 - c.mems[x.b.to_u64()].width
+    let ty = c.irt(x.ty)
+    let r = c.f.bin(.Shl, ty, v, .I(sh))
+    c.f.bin(if t.signed { .AShr } else { .LShr }, ty, r, .I(sh))
+}
+
+/// SysV `va_arg`: take the next register save slot if one is left, else the overflow area.
+priv fn Cc.va_arg(mut c: Cc, x: Nd) -> bcir.Opd fails { CErr } {
+    let ap = c.val(x.a)?
+    let t = c.ty(x.ty)
+    let ty = c.irt(x.ty)
+    let over = c.f.padd(ap, .I(8))
+    if t.is_agg() || t.k is .F80 {
+        if t.is_agg() && !(c.classify(x.ty) is .Mem) { fail CErr { line: x.line, msg: "va_arg of a register-sized struct is not supported" } }
+        let p = c.f.load(.Ptr, over, 8, false)
+        if t.align > 8 {
+            let i = c.f.conv(.PtrToInt, .Ptr, .I64, p)
+            i = c.f.bin(.Add, .I64, i, .I(15))
+            i = c.f.bin(.And, .I64, i, .I(0xffff_ffff_ffff_fff0))
+            p = c.f.conv(.IntToPtr, .I64, .Ptr, i)
+        }
+        let q = c.f.padd(p, .I(align_up(t.size, 8)))
+        c.f.store(.Ptr, over, q, 8, false)
+        return if t.is_agg() { p } else { c.f.load(ty, p, 16, false) }
+    }
+    let flt = t.is_flt()
+    let cnt = c.f.padd(ap, .I(if flt { 4 } else { 0 }))
+    let where = c.f.slot(8, 8)
+    let reg = c.f.block()
+    let mem = c.f.block()
+    let out = c.f.block()
+    let off = c.f.load(.I32, cnt, 4, false)
+    let room = c.f.cmp(.ULe, .I32, off, .I(if flt { 160 } else { 40 }))
+    c.f.end(.CondBr { c: room, t: reg, f: mem })
+    c.f.at(reg)
+    let savep = c.f.padd(ap, .I(16))
+    let save = c.f.load(.Ptr, savep, 8, false)
+    let wide = c.f.conv(.ZExt, .I32, .I64, off)
+    let r = c.f.padd(save, wide)
+    let next = c.f.bin(.Add, .I32, off, .I(if flt { 16 } else { 8 }))
+    c.f.store(.I32, cnt, next, 4, false)
+    c.f.store(.Ptr, where, r, 8, false)
+    c.f.end(.Br(out))
+    c.f.at(mem)
+    let p = c.f.load(.Ptr, over, 8, false)
+    let q = c.f.padd(p, .I(8))
+    c.f.store(.Ptr, over, q, 8, false)
+    c.f.store(.Ptr, where, p, 8, false)
+    c.go(out)
+    let from = c.f.load(.Ptr, where, 8, false)
+    // Floats arrive promoted to double; narrow integers read the low bytes of their slot.
+    if t.k is .F32 { let v = c.f.load(.F64, from, 8, false); return c.f.conv(.FpTrunc, .F64, .F32, v) }
+    c.f.load(ty, from, t.align, false)
+}
+
+priv fn Cc.call_ir(mut c: Cc, x: Nd) -> bcir.Opd fails { CErr } {
+    let ft = c.ty(c.nty(x.a).base)
+    let callee = c.val(x.a)?
+    let r = Regs {}
+    let args: Vec<bcir.Arg> = []
+    let rt = c.ty(ft.base)
+    let sret = c.is_sret(ft.base)
+    let out: bcir.Opd = if rt.is_agg() { c.f.slot(align_up(rt.size, 8), if rt.align > 8 { rt.align } else { 8 }) } else { .None }
+    if sret { args.push(bcir.Arg { p: bcir.Param { ty: .Ptr, sret: true }, v: out }); r.gp -= 1 }
+    let a = x.b
+    let i: u32 = 0
+    let nfixed = args.len()
+    while a != 0 {
+        let e = c.at(a)
+        let v = c.val(e.a)?
+        let t = c.ty(e.ty)
+        let ps: Vec<bcir.Param> = []
+        c.arg_abi(e.ty, mut r, mut ps)
+        if !t.is_agg() || ps[0].byval != 0 { args.push(bcir.Arg { p: ps[0], v }) } else {
+            // Copy first: the last eightbyte may reach past the end of the struct.
+            let s = c.f.slot(align_up(t.size, 8), 8)
+            c.f.memcpy(s, v, t.size)
+            for j in 0..ps.len() {
+                let q = c.f.padd(s, .I(j * 8))
+                let w = c.f.load(ps[j].ty, q, 8, false)
+                args.push(bcir.Arg { p: ps[j], v: w })
+            }
+        }
+        i += 1
+        if i <= ft.mn { nfixed = args.len() }
+        a = e.next
+    }
+    let twice = false
+    if c.at(x.a).k is .Addr && c.at(c.at(x.a).a).k is .Var {
+        let nm = c.names[c.objs[c.at(c.at(x.a).a).a.to_u64()].name.to_u64()].clone()
+        for s in ["setjmp", "_setjmp", "sigsetjmp", "__sigsetjmp", "vfork"] { if nm == s { twice = true } }
+    }
+    let ret = c.ret_abi(ft.base)
+    c.f.calls.push(bcir.Call { callee, args, ret, variadic: ft.variadic || ft.noproto, nfixed: if ft.noproto { 0 } else { nfixed }, returns_twice: twice, noreturn: false })
+    let ci = c.f.calls.len() - 1
+    match ret {
+        .Void => { let _ = c.f.put(bcir.Inst { op: .Call, ty: .Void, x: ci }); out }
+        .One { ty, .. } => {
+            let v = c.f.put(bcir.Inst { op: .Call, ty, x: ci })
+            if !rt.is_agg() { return v }
+            c.f.store(ty, out, v, 8, false)
+            out
+        }
+        .Two { a: ta, b: tb } => {
+            let v = c.f.put(bcir.Inst { op: .Call, ty: ta, x: ci })
+            let w = c.f.put(bcir.Inst { op: .CallHi, ty: tb, x: ci })
+            c.f.store(ta, out, v, 8, false)
+            let q = c.f.padd(out, .I(8))
+            c.f.store(tb, q, w, 8, false)
+            out
+        }
+    }
+}
+
+// ---- statements ----
+
+priv fn Cc.label_blk(mut c: Cc, name: u32, def: bool, line: u32) -> u32 fails { CErr } {
+    for i in 0..c.labels.len() {
+        if c.labels[i].name == name {
+            if def { if c.labels[i].defined { fail CErr { line, msg: "label defined twice" } }; c.labels[i].defined = true }
+            return c.labels[i].blk
+        }
+    }
+    let blk = c.f.block()
+    c.labels.push(Label { name, blk, defined: def, line })
+    blk
+}
+
+pub fn Cc.stmt_ir(mut c: Cc, n: u32) fails { CErr } {
+    if n == 0 { return }
+    let x = c.at(n)
+    match x.k {
+        .SExpr => { let _ = c.val(x.a)? }
+        .SBlock => { let s = x.a; while s != 0 { c.stmt_ir(s)?; s = c.at(s).next } }
+        .SIf => {
+            let yes = c.f.block()
+            let no = c.f.block()
+            let out = if x.c != 0 { c.f.block() } else { no }
+            c.branch(x.a, yes, no)?
+            c.f.at(yes)
+            c.stmt_ir(x.b)?
+            c.f.end(.Br(out))
+            if x.c != 0 { c.f.at(no); c.stmt_ir(x.c)?; c.f.end(.Br(out)) }
+            c.f.at(out)
+        }
+        .SFor | .SDo => {
+            let (sb, sc) = (c.brk, c.cont)
+            if x.k is .SFor { c.stmt_ir(x.a)? }
+            let head = c.f.block()
+            let body = c.f.block()
+            c.cont = c.f.block()
+            c.brk = c.f.block()
+            let (brk, cont) = (c.brk, c.cont)
+            if x.k is .SFor {
+                c.go(head)
+                if x.b != 0 { c.branch(x.b, body, brk)? } else { c.f.end(.Br(body)) }
+                c.f.at(body)
+                c.stmt_ir(x.d)?
+                c.go(cont)
+                if x.c != 0 { let _ = c.val(x.c)? }
+                c.f.end(.Br(head))
+            } else {
+                c.go(body)
+                c.stmt_ir(x.d)?
+                c.go(cont)
+                c.f.end(.Br(head))
+                c.f.at(head)
+                c.branch(x.a, body, brk)?
+            }
+            c.f.at(brk)
+            c.brk = sb
+            c.cont = sc
+        }
+        .SSwitch => {
+            let v = c.val(x.a)?
+            let sb = c.brk
+            c.brk = c.f.block()
+            let out = c.brk
+            let first = c.f.cases.len().to_u32()
+            let k = x.c
+            while k != 0 {
+                let b = c.f.block()
+                let e = c.at(k)
+                c.nodes[k.to_u64()].b = b
+                for i in 0..(e.w.wrapping_sub(e.v) + 1) { c.f.cases.push(bcir.Case { v: e.v.wrapping_add(i), to: b }) }
+                k = e.c
+            }
+            let def = out
+            if x.d != 0 { def = c.f.block(); c.nodes[x.d.to_u64()].b = def }
+            c.f.end(.Switch { v, ty: c.irt(c.at(x.a).ty), first, n: c.f.cases.len().to_u32() - first, def })
+            let body = c.f.block()
+            c.f.at(body)
+            c.stmt_ir(x.b)?
+            c.go(out)
+            c.brk = sb
+        }
+        .SCase => { c.go(x.b); c.stmt_ir(x.a)? }
+        .SBreak | .SContinue => {
+            let to = if x.k is .SBreak { c.brk } else { c.cont }
+            if to == 0 { fail CErr { line: x.line, msg: "break or continue outside a loop or switch" } }
+            c.f.end(.Br(to))
+            let b = c.f.block()
+            c.f.at(b)
+        }
+        .SGoto => { let b = c.label_blk(x.d, false, x.line)?; c.f.end(.Br(b)); let n2 = c.f.block(); c.f.at(n2) }
+        .SLabel => { let b = c.label_blk(x.d, true, x.line)?; c.go(b); c.stmt_ir(x.a)? }
+        .SRet => {
+            let v: bcir.Opd = if x.a != 0 { c.val(x.a)? } else { .None }
+            let rt = c.ty(c.ret_ty)
+            if rt.is_agg() {
+                match c.f.ret {
+                    .Void => { c.f.memcpy(c.sret, v, rt.size); c.f.end(.Ret { a: .None, b: .None }) }
+                    .One { ty, .. } => { let s = c.f.slot(8, 8); c.f.memcpy(s, v, rt.size); let a = c.f.load(ty, s, 8, false); c.f.end(.Ret { a, b: .None }) }
+                    .Two { a: ta, b: tb } => {
+                        let s = c.f.slot(16, 8)
+                        c.f.memcpy(s, v, rt.size)
+                        let a = c.f.load(ta, s, 8, false)
+                        let q = c.f.padd(s, .I(8))
+                        let b = c.f.load(tb, q, 8, false)
+                        c.f.end(.Ret { a, b })
+                    }
+                }
+            } else if rt.k is .Void { c.f.end(.Ret { a: .None, b: .None }) } else { c.f.end(.Ret { a: v, b: .None }) }
+            let b = c.f.block()
+            c.f.at(b)
+        }
+        _ => fail bug(x, "expression used as a statement")
+    }
+}
