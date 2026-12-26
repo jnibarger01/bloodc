@@ -208,6 +208,73 @@ priv fn Cc.file_id(mut c: Cc, name: str) -> u32 {
 }
 pub fn Cc.show_err(c: Cc, e: CErr) -> str { "${c.files[(e.line >> LINE_BITS).to_u64()]}:${e.line & LINE_MASK}: error: ${e.msg}" }
 
+/// Splits a pragma into names, numbers and single characters.
+priv fn words(s: [u8], line: u32) -> Vec<str> fails { CErr } {
+    let v: Vec<str> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] == ' ' || s[i] == '\t' || s[i] == '\r' { i += 1; continue }
+        let j = i + 1
+        if is_id(s[i]) { while j < s.len() && is_id(s[j]) { j += 1 } }
+        v.push(text(s[i..j], line)?)
+        i = j
+    }
+    v
+}
+
+/// Records a pragma that changes what the program means. One BloodC knows but does not implement is
+/// refused; any other is ignored, as C requires of pragmas an implementation does not recognize.
+priv fn Cc.pragma(mut c: Cc, s: [u8], line: u32) fails { CErr } {
+    let w = words(s, line)?
+    if w.len() < 2 || w[0] != "pragma" { return }
+    let bad = CErr { line, msg: "this form of '#pragma ${w[1]}' is not supported" }
+    let at = c.toks.len()
+    let n = w.len()
+    if w[1] == "pack" {
+        // pack( [push|pop] [, tag] [, n] )
+        if n < 4 || w[2] != "(" || w[n - 1] != ")" { fail bad }
+        let now: u64 = if c.packs.len() == 0 { 0 } else { c.packs[c.packs.len() - 1].v }
+        let op = ""
+        let tag = ""
+        let num: Option<u64> = .None
+        let i: u64 = 3
+        while i < n - 1 {
+            if w[i] == "push" || w[i] == "pop" { if i != 3 { fail bad }; op = w[i].clone() } else if digit(w[i].byte(0)) < 10 {
+                let v = (try w[i].parse_u64()).ok() ?? 99
+                if v > 16 || (v != 0 && (v & (v - 1)) != 0) { fail bad }
+                num = .Some(v)
+            } else if op != "" && tag == "" && is_id(w[i].byte(0)) { tag = w[i].clone() } else { fail bad }
+            i += 1
+            if i < n - 1 { if w[i] != "," { fail bad }; i += 1 }
+        }
+        if op == "push" { c.pack_stack.push((tag.clone(), now)) }
+        if op == "pop" {
+            // With a tag, pops back to the matching push, or does nothing when there is none.
+            let k = c.pack_stack.len()
+            if tag == "" { if k != 0 { k -= 1 } } else { while k > 0 && c.pack_stack[k - 1].0 != tag { k -= 1 }; if k > 0 { k -= 1 } else { k = c.pack_stack.len() } }
+            if k < c.pack_stack.len() { now = c.pack_stack[k].1; while c.pack_stack.len() > k { let _ = try c.pack_stack.pop() } }
+        }
+        if op == "" { now = 0 }
+        if num is .Some(v) { now = v }
+        c.packs.push(Pragma { at, v: now })
+        return
+    }
+    if w[1] == "weak" { if n != 3 { fail bad }; c.weaks.push(w[2].clone()); return }
+    if w[1] == "GCC" && n > 3 && w[2] == "visibility" {
+        let now: u64 = 0
+        if w[3] == "push" && n == 7 {
+            let v = vis_code(w[5]) ?? { fail bad }
+            c.vis_stack.push(v)
+        } else if w[3] == "pop" && n == 4 { if c.vis_stack.len() == 0 { fail bad }; let _ = try c.vis_stack.pop() } else { fail bad }
+        if c.vis_stack.len() != 0 { now = c.vis_stack[c.vis_stack.len() - 1] }
+        c.viss.push(Pragma { at, v: now })
+        return
+    }
+    let two = if n > 2 { "${w[1]} ${w[2]}" } else { w[1].clone() }
+    if n > 3 && w[1] == "STDC" && w[2] == "FENV_ACCESS" && w[3] == "ON" { fail bad }
+    for x in ["redefine_extname", "scalar_storage_order", "ms_struct", "options", "float_control", "fenv_access", "section", "data_seg", "bss_seg", "const_seg", "code_seg", "init_seg", "alloc_text", "GCC scalar_storage_order", "GCC redefine_extname", "GCC pack", "GCC weak", "clang section", "clang force_cuda_host_device", "clang attribute"] { if two == x || w[1] == x { fail bad } }
+}
+
 pub fn Cc.lex(mut c: Cc, s: [u8]) fails { CErr } {
     for a in ALIASES { let id = c.ids.lookup(a.1) ?? 0; c.ids.insert(a.0.clone(), id) }
     let i: u64 = 0
@@ -232,6 +299,7 @@ pub fn Cc.lex(mut c: Cc, s: [u8]) fails { CErr } {
                 while e < j && s[e] != '"' { e += 1 }
                 file = c.file_id(text(s[q + 2..e], line)?)
             }
+            if !is_marker { c.pragma(s[i + 1..j], line)? }
             i = j + 1
             line = (file << LINE_BITS) | (if is_marker { v.to_u32() } else { (line + 1) & LINE_MASK })
             continue

@@ -14,3 +14,19 @@ S7 f7(S7 a, S0 e, long k) { a.x += k; return a; }
 #include <stdarg.h>
 long vs(int n, ...) { va_list p; long t = n; va_start(p, n); for (int i = 0; i < 6; i++) { S1 a = va_arg(p, S1); S5 b = va_arg(p, S5); t = t * 3 + a.a - a.b + b.c[1]; } va_end(p); return t; }
 double vmix(int n, ...) { va_list p; double t = n; va_start(p, n); for (int i = 0; i < 7; i++) { S3 a = va_arg(p, S3); S2 b = va_arg(p, S2); t = t * 2 + a.d - a.i + b.x * b.y; } S6 c = va_arg(p, S6); S4 d = va_arg(p, S4); t += c.x + c.y * c.z + d.v[4]; va_end(p); return t; }
+
+#include "abi2.h"
+struct half t_half(int k, struct half x, int z) { x.i += k * z + x.c + (int)((unsigned long)&x % 16); return x; }
+struct fhalf t_fhalf(double k, struct fhalf x, double z) { x.f += k * z; return x; }
+int t_ldi(long a, long b, long c, long d, long e, long f, long g, struct ldi x, struct half y, int z) { return (int)(a + b + c + d + e + f + g * 10 + x.x * 100 + x.y * 1000 + y.i * 7 + z); }
+struct odd t_odd(int k, struct odd x, int z) { x.m.s.b += k + z + x.m.s.a + x.c; return x; }
+struct nine t_nine(int k, struct nine x, int z) { x.l += k * z + x.c; return x; }
+long t_i128(long a, long b, long c, long d, long e, __int128 x, struct half y, int z) { return a + b + c + d + e + (long)(x >> 64) + (long)x + y.i + z; }
+long t_va(int n, ...) {
+  va_list ap; va_start(ap, n); long r = 0;
+  for (int i = 0; i < n; i++) {
+    r = r * 3 + va_arg(ap, struct half).i; __int128 v = va_arg(ap, __int128); r += (long)(v >> 64) * 2 + (long)v;
+    r += (long)va_arg(ap, struct ldi).x; r = r * 5 + (long)va_arg(ap, struct fhalf).f; r += va_arg(ap, struct nine).l + va_arg(ap, struct odd).m.s.b + va_arg(ap, int);
+  }
+  va_end(ap); return r;
+}

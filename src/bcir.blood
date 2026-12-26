@@ -55,7 +55,7 @@ pub enum Term { Missing, Br(u32), CondBr { c: Opd, t: u32, f: u32 }, Switch { v:
 @derive(Copy, Eq)
 pub enum Ext { None, Sign, Zero }
 @derive(Copy)
-pub struct Param { ty: Ty, ext: Ext = .None, byval: u64 = 0, sret: bool = false }
+pub struct Param { ty: Ty, ext: Ext = .None, byval: u64 = 0, align: u64 = 8, sret: bool = false }
 @derive(Copy)
 pub enum Ret { Void, One { ty: Ty, ext: Ext }, Two { a: Ty, b: Ty } }
 
@@ -85,7 +85,10 @@ pub struct Sig { params: Vec<Param>, ret: Ret, variadic: bool }
 /// `sig` is a function's prototype, when the frontend knows it.
 /// `ctor` and `dtor` give the priority of a function that runs at program start or exit.
 /// `keep` stops the linker and optimizer from dropping the symbol; `section` is empty by default.
-pub struct Sym { name: str, linkage: Linkage, is_func: bool, defined: bool, used: bool, weak: bool, tls: bool, keep: bool, section: str, ctor: Option<u64>, dtor: Option<u64>, sig: Option<Sig> }
+/// Whether other shared objects can see or replace a symbol. `Unset` takes the command line default.
+@derive(Copy)
+pub enum Vis { Unset, Default, Hidden, Protected }
+pub struct Sym { name: str, linkage: Linkage, is_func: bool, defined: bool, used: bool, weak: bool, vis: Vis, tls: bool, keep: bool, section: str, ctor: Option<u64>, dtor: Option<u64>, sig: Option<Sig> }
 pub struct Module { syms: Vec<Sym>, globals: Vec<Global>, funcs: Vec<Func> }
 
 pub fn Module.new() -> Module { Module { syms: [], globals: [], funcs: [] } }

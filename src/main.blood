@@ -38,16 +38,16 @@ pub fn translate(src: [u8], opt: bcir.llvm.Options) -> std.bytes.Bytes fails { D
 }
 pub struct Diag { text: str }
 
-priv struct Opts { out: str, inputs: Vec<str>, pp: Vec<str>, ld: Vec<str>, opt: str, std: str, c: bool, s: bool, e: bool, v: bool, version: bool, fp: bool, pic: bool, dep: Vec<str> }
+priv struct Opts { out: str, inputs: Vec<str>, pp: Vec<str>, ld: Vec<str>, opt: str, std: str, c: bool, s: bool, e: bool, v: bool, version: bool, fp: bool, pic: bool, hidden: bool }
 
 /// Flags that ask for what BloodC already does, or that only tune optimization or debugging.
 priv fn ignorable(x: str) -> bool {
-    for f in ["-fwrapv", "-fno-strict-overflow", "-fno-strict-aliasing", "-mno-omit-leaf-frame-pointer", "-fno-semantic-interposition", "-fvisibility=hidden", "-fvisibility=default", "-fPIE", "-fpie", "-fno-common", "-fno-plt", "-fno-lto", "-fdiagnostics-color=always", "-m64", "-ffp-contract=off"] { if x == f { return true } }
+    for f in ["-fwrapv", "-fno-strict-overflow", "-fno-strict-aliasing", "-mno-omit-leaf-frame-pointer", "-fno-semantic-interposition", "-fPIE", "-fpie", "-fno-common", "-fno-plt", "-fno-lto", "-fdiagnostics-color=always", "-m64", "-ffp-contract=off"] { if x == f { return true } }
     false
 }
 
 priv fn parse_args(a: Vec<str>) -> Opts fails { Fail } {
-    let o = Opts { out: "", inputs: [], pp: [], ld: [], opt: "-O0", std: "-std=gnu11", c: false, s: false, e: false, v: false, version: false, fp: false, pic: false, dep: [] }
+    let o = Opts { out: "", inputs: [], pp: [], ld: [], opt: "-O0", std: "-std=gnu11", c: false, s: false, e: false, v: false, version: false, fp: false, pic: false, hidden: false }
     let i: u64 = 0
     while i < a.len() {
         let x = a[i].clone()
@@ -69,6 +69,8 @@ priv fn parse_args(a: Vec<str>) -> Opts fails { Fail } {
         else if x == "-fno-omit-frame-pointer" { o.fp = true }
         else if x == "-fomit-frame-pointer" { o.fp = false }
         else if x == "-fPIC" || x == "-fpic" { o.pic = true; o.pp.push(x) }
+        else if x == "-fvisibility=hidden" { o.hidden = true }
+        else if x == "-fvisibility=default" { o.hidden = false }
         else if ignorable(x) { continue }
         else if x == "--version" { o.version = true }
         else if x.ends_with(".c") || x.ends_with(".i") || x.ends_with(".S") || x.ends_with(".s") { o.inputs.push(x) }
@@ -116,7 +118,7 @@ priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } f
             src = run(argv, o.v)?
         }
         if o.e { std.sys.Stdio.write_out(src)?; continue }
-        let ll = try { translate(src, bcir.llvm.Options { pic: o.pic, frame_pointer: o.fp })? } catch { Diag { text } => fail Fail.Msg(text.clone()) }
+        let ll = try { translate(src, bcir.llvm.Options { pic: o.pic, frame_pointer: o.fp, hidden: o.hidden })? } catch { Diag { text } => fail Fail.Msg(text.clone()) }
         let base = if o.out.len() != 0 && (o.s || o.c) { o.out.clone() } else if o.out.len() != 0 { "${o.out}.${stem(f)}.o" } else { "${stem(f)}.${if o.s { "ll" } else { "o" }}" }
         if o.s { if base == "-" { std.sys.Stdio.write_out(ll.view_of())? } else { std.sys.Fs.write_atomic(base, ll.view_of())? }; continue }
         let tmp = "$base.tmp.ll"

@@ -1,9 +1,9 @@
 /// Prints a BCIR module as textual LLVM IR for x86-64 Linux. Depends only on `bcir`.
 namespace bcir.llvm
 
-pub struct Out { b: std.bytes.Bytes, local: str }
+pub struct Out { b: std.bytes.Bytes, local: str, hidden: bool }
 @derive(Copy)
-pub struct Options { pic: bool = false, frame_pointer: bool = false }
+pub struct Options { pic: bool = false, frame_pointer: bool = false, hidden: bool = false }
 
 priv fn ty(t: bcir.Ty) -> str {
     match t { .Void => "void", .I1 => "i1", .I8 => "i8", .I16 => "i16", .I32 => "i32", .I64 => "i64", .I128 => "i128", .F32 => "float", .F64 => "double", .F80 => "x86_fp80", .Ptr => "ptr" }
@@ -52,7 +52,7 @@ priv fn param(mut o: Out, p: bcir.Param) {
     o.s(" ")
     o.s(ext(p.ext))
     if p.sret { o.s("noalias ") }
-    if p.byval != 0 { o.s("byval(["); o.n(p.byval); o.s(" x i8]) align 8 ") }
+    if p.byval != 0 { o.s("byval(["); o.n(p.byval); o.s(" x i8]) align "); o.n(p.align); o.s(" ") }
 }
 priv fn ret_ty(mut o: Out, r: bcir.Ret) {
     match r {
@@ -224,7 +224,7 @@ priv fn term(mut o: Out, m: bcir.Module, f: bcir.Func, t: bcir.Term, at: u64) {
 }
 priv fn func(mut o: Out, m: bcir.Module, f: bcir.Func) {
     o.s(match m.syms[f.sym.to_u64()].linkage { .External => if m.syms[f.sym.to_u64()].weak { "define weak " } else { "define " }, .Internal => "define internal ", .Inline => "define available_externally " })
-    if m.syms[f.sym.to_u64()].linkage is .External { o.s(o.local.clone()) }
+    if m.syms[f.sym.to_u64()].linkage is .External { o.s(o.local.clone()); visibility(mut o, m.syms[f.sym.to_u64()], true) }
     ret_ty(mut o, f.ret)
     o.s(" ")
     name(mut o, m, f.sym)
@@ -272,7 +272,7 @@ priv fn bytes(mut o: Out, b: [u8]) {
 priv fn global(mut o: Out, m: bcir.Module, g: bcir.Global) {
     name(mut o, m, g.sym)
     o.s(match m.syms[g.sym.to_u64()].linkage { .External => if m.syms[g.sym.to_u64()].weak { " = weak " } else { " = " }, .Internal => " = internal ", .Inline => " = private unnamed_addr " })
-    if m.syms[g.sym.to_u64()].linkage is .External { o.s(o.local.clone()) }
+    if m.syms[g.sym.to_u64()].linkage is .External { o.s(o.local.clone()); visibility(mut o, m.syms[g.sym.to_u64()], true) }
     if m.syms[g.sym.to_u64()].tls { o.s("thread_local ") }
     o.s(if g.constant { "constant " } else { "global " })
     if g.bytes.len() == 0 {
@@ -308,12 +308,18 @@ priv fn global(mut o: Out, m: bcir.Module, g: bcir.Global) {
     o.s(", align "); o.n(g.align); o.s("\n")
 }
 
+/// `-fvisibility=hidden` covers definitions only, as in GCC and Clang.
+priv fn visibility(mut o: Out, s: bcir.Sym, defined: bool) {
+    match s.vis { .Hidden => o.s("hidden "), .Protected => o.s("protected "), .Default => (), .Unset => if defined && o.hidden { o.s("hidden ") } }
+}
+
 /// Symbols that are referenced but not defined here.
 priv fn externs(mut o: Out, m: bcir.Module) {
     for i in 0..m.syms.len() {
         if m.syms[i].defined || !m.syms[i].used { continue }
-        if !m.syms[i].is_func { name(mut o, m, i.to_u32()); o.s(if m.syms[i].weak { " = extern_weak " } else { " = external " }); if m.syms[i].tls { o.s("thread_local ") }; o.s("global i8\n"); continue }
+        if !m.syms[i].is_func { name(mut o, m, i.to_u32()); o.s(if m.syms[i].weak { " = extern_weak " } else { " = external " }); visibility(mut o, m.syms[i], false); if m.syms[i].tls { o.s("thread_local ") }; o.s("global i8\n"); continue }
         o.s(if m.syms[i].weak { "declare extern_weak " } else { "declare " })
+        visibility(mut o, m.syms[i], false)
         match m.syms[i].sig {
             .None => { o.s("void "); name(mut o, m, i.to_u32()); o.s("(...)\n") }
             .Some(sig) => {
@@ -348,7 +354,7 @@ priv fn ctors(mut o: Out, m: bcir.Module, dtor: bool) {
 
 /// `pic` leaves external definitions preemptible, as a shared library needs.
 pub fn emit(m: bcir.Module, opt: Options) -> std.bytes.Bytes {
-    let o = Out { b: std.bytes.Bytes.with_capacity(1 << 20), local: if opt.pic { "" } else { "dso_local " } }
+    let o = Out { b: std.bytes.Bytes.with_capacity(1 << 20), local: if opt.pic { "" } else { "dso_local " }, hidden: opt.hidden }
     o.s("target datalayout = \"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128\"\ntarget triple = \"x86_64-unknown-linux-gnu\"\n\n")
     for g in m.globals { global(mut o, m, g) }
     externs(mut o, m)

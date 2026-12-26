@@ -15,17 +15,21 @@ pub fn Cc.irt(c: Cc, id: u32) -> bcir.Ty {
 @derive(Copy, Eq)
 priv enum Cls { None, Sse, Int, Mem }
 @derive(Copy)
-priv enum Pass { Mem, One(bcir.Ty), Two(bcir.Ty, bcir.Ty) }
+priv enum Pass { Mem, Nothing, One(bcir.Ty), High(bcir.Ty), Two(bcir.Ty, bcir.Ty) }
+/// The register pieces and the offset of the first.
+priv fn pieces(p: Pass) -> (u64, Vec<bcir.Ty>) { match p { .Mem | .Nothing => (0, []), .One(a) => (0, [a]), .High(a) => (8, [a]), .Two(a, b) => (0, [a, b]) } }
 
 priv fn Cc.flat(c: Cc, ty: u32, off: u64, mut cls: Vec<Cls>) {
     let t = c.ty(ty)
+    // One misaligned field of any kind sends the whole struct to memory.
+    if off % t.align != 0 { cls[0] = .Mem; return }
     match t.k {
         .Struct | .Union => for i in t.m0..(t.m0 + t.mn) { let m = c.mems[i.to_u64()]; c.flat(m.ty, off + m.off, mut cls) }
         .Arr => { let s = c.size(t.base); for i in 0..t.n { if off + i * s < 16 { c.flat(t.base, off + i * s, mut cls) } } }
         _ => {
             let i = off / 8
             if i > 1 { return }
-            if t.k is .F80 || off % t.align != 0 { cls[0] = .Mem; return }
+            if t.k is .F80 { cls[0] = .Mem; return }
             if cls[i] is .Mem { return }
             if t.size == 16 { cls[1] = .Int }
             if t.is_flt() { if cls[i] is .None { cls[i] = .Sse } } else { cls[i] = .Int }
@@ -40,7 +44,10 @@ priv fn Cc.classify(c: Cc, ty: u32) -> Pass {
     let cls: Vec<Cls> = [.None, .None]
     c.flat(ty, 0, mut cls)
     if cls[0] is .Mem || cls[1] is .Mem { return .Mem }
-    if t.size <= 8 { .One(piece(cls[0], t.size)) } else { .Two(piece(cls[0], 8), piece(cls[1], t.size - 8)) }
+    // An eightbyte that holds only padding takes no register.
+    let hi = piece(cls[1], t.size.saturating_sub(8))
+    if cls[1] is .None { return if cls[0] is .None { .Nothing } else { .One(piece(cls[0], t.size)) } }
+    if cls[0] is .None { .High(hi) } else { .Two(piece(cls[0], 8), hi) }
 }
 priv fn Cc.ext(c: Cc, ty: u32) -> bcir.Ext {
     let t = c.ty(ty)
@@ -50,7 +57,7 @@ priv fn Cc.ret_abi(c: Cc, ty: u32) -> bcir.Ret {
     let t = c.ty(ty)
     if t.k is .Void { return .Void }
     if !t.is_agg() { return .One { ty: c.irt(ty), ext: c.ext(ty) } }
-    match c.classify(ty) { .Mem => .Void, .One(a) => .One { ty: a, ext: .None }, .Two(a, b) => .Two { a, b } }
+    match c.classify(ty) { .Mem | .Nothing => .Void, .One(a) | .High(a) => .One { ty: a, ext: .None }, .Two(a, b) => .Two { a, b } }
 }
 priv fn Cc.is_sret(c: Cc, ty: u32) -> bool { c.ty(ty).is_agg() && c.size(ty) != 0 && c.classify(ty) is .Mem }
 
@@ -64,18 +71,21 @@ priv fn Cc.arg_abi(c: Cc, ty: u32, mut r: Regs, mut out: Vec<bcir.Param>) {
     let t = c.ty(ty)
     if !t.is_agg() {
         let u = take(c.irt(ty))
-        r.gp = r.gp.saturating_sub(u.0)
-        r.xmm = r.xmm.saturating_sub(u.1)
+        // An __int128 that does not fit goes on the stack and leaves the last register free.
+        if u.0 <= r.gp { r.gp -= u.0 }
+        if u.1 <= r.xmm { r.xmm -= u.1 }
         out.push(bcir.Param { ty: c.irt(ty), ext: c.ext(ty) })
         return
     }
     // An empty struct takes no space in a call.
     if t.size == 0 { return }
-    let ps: Vec<bcir.Ty> = match c.classify(ty) { .Mem => [], .One(a) => [a], .Two(a, b) => [a, b] }
+    let how = c.classify(ty)
+    if how is .Nothing { return }
+    let ps = pieces(how).1
     let gp: u64 = 0
     let xmm: u64 = 0
     for p in ps { let u = take(p); gp += u.0; xmm += u.1 }
-    if ps.len() == 0 || gp > r.gp || xmm > r.xmm { out.push(bcir.Param { ty: .Ptr, byval: t.size }); return }
+    if ps.len() == 0 || gp > r.gp || xmm > r.xmm { out.push(bcir.Param { ty: .Ptr, byval: t.size, align: if t.align > 8 { t.align } else { 8 } }); return }
     r.gp -= gp
     r.xmm -= xmm
     for p in ps { out.push(bcir.Param { ty: p }) }
@@ -115,9 +125,10 @@ pub fn Cc.begin(mut c: Cc, sym: u32, fty: u32) {
         let k = from[i]
         if k < from[i + 1] && ps[k].byval != 0 { c.param_loc.push(.V(k.to_u32())); continue }
         // Register pieces are stored whole, so a struct's home is rounded up to eightbytes.
-        let s = c.f.slot(if x.is_agg() { align_up(x.size, 8) } else { x.size }, if x.is_agg() { 8 } else { x.align })
+        let s = c.f.slot(if x.is_agg() { align_up(x.size, 8) } else { x.size }, if x.is_agg() && x.align < 8 { 8 } else { x.align })
+        let first: u64 = if x.is_agg() { pieces(c.classify(ty)).0 } else { 0 }
         for j in k..from[i + 1] {
-            let p = c.f.padd(s, .I((j - k) * 8))
+            let p = c.f.padd(s, .I(first + (j - k) * 8))
             c.f.store(ps[j].ty, p, .V(j.to_u32()), if x.is_agg() { 8 } else { x.align }, false)
         }
         c.param_loc.push(s)
@@ -507,11 +518,11 @@ priv fn Cc.trunc_bf(mut c: Cc, l: u32, v: bcir.Opd) -> bcir.Opd {
 
 /// `va_arg` of a struct that travels in registers. It is taken from the save area only if every
 /// piece is there, and is reassembled in a temporary because the pieces are not adjacent.
-priv fn Cc.va_struct(mut c: Cc, ap: bcir.Opd, ps: Vec<bcir.Ty>, size: u64) -> bcir.Opd {
+priv fn Cc.va_struct(mut c: Cc, ap: bcir.Opd, ps: Vec<bcir.Ty>, first: u64, size: u64, align: u64) -> bcir.Opd {
     let gp: u64 = 0
     let xmm: u64 = 0
     for p in ps { let u = take(p); gp += u.0; xmm += u.1 }
-    let tmp = c.f.slot(align_up(size, 8), 8)
+    let tmp = c.f.slot(align_up(size, 8), if align > 8 { align } else { 8 })
     let where = c.f.slot(8, 8)
     let xp = c.f.padd(ap, .I(4))
     let g = c.f.load(.I32, ap, 4, false)
@@ -536,7 +547,7 @@ priv fn Cc.va_struct(mut c: Cc, ap: bcir.Opd, ps: Vec<bcir.Ty>, size: u64) -> bc
         r = c.f.padd(r, .I(if fp { xn * 16 } else { gn * 8 }))
         if fp { xn += 1 } else { gn += 1 }
         let v = c.f.load(.I64, r, 8, false)
-        let d = c.f.padd(tmp, .I(i * 8))
+        let d = c.f.padd(tmp, .I(first + i * 8))
         c.f.store(.I64, d, v, 8, false)
     }
     let g2 = c.f.bin(.Add, .I32, g, .I(gp * 8))
@@ -547,12 +558,22 @@ priv fn Cc.va_struct(mut c: Cc, ap: bcir.Opd, ps: Vec<bcir.Ty>, size: u64) -> bc
     c.f.end(.Br(out))
     c.f.at(mem)
     let over = c.f.padd(ap, .I(8))
-    let p = c.f.load(.Ptr, over, 8, false)
+    let p = c.overflow(over, align)
     let n = c.f.padd(p, .I(align_up(size, 8)))
     c.f.store(.Ptr, over, n, 8, false)
     c.f.store(.Ptr, where, p, 8, false)
     c.go(out)
     c.f.load(.Ptr, where, 8, false)
+}
+
+/// The next stack argument, for a type aligned to `align`.
+priv fn Cc.overflow(mut c: Cc, over: bcir.Opd, align: u64) -> bcir.Opd {
+    let p = c.f.load(.Ptr, over, 8, false)
+    if align <= 8 { return p }
+    let i = c.f.conv(.PtrToInt, .Ptr, .I64, p)
+    i = c.f.bin(.Add, .I64, i, .I(align - 1))
+    i = c.f.bin(.And, .I64, i, .I((align - 1) ^ 0xffff_ffff_ffff_ffff))
+    c.f.conv(.IntToPtr, .I64, .Ptr, i)
 }
 
 /// SysV `va_arg`: take the next register save slot if one is left, else the overflow area.
@@ -564,20 +585,16 @@ priv fn Cc.va_arg(mut c: Cc, x: Nd) -> bcir.Opd fails { CErr } {
     if t.is_agg() || t.k is .F80 {
         if t.size == 0 { return c.f.slot(0, 1) }
         if t.is_agg() {
-            match c.classify(x.ty) { .Mem => (), .One(a) => return c.va_struct(ap, [a], t.size), .Two(a, b) => return c.va_struct(ap, [a, b], t.size) }
+            let how = c.classify(x.ty)
+            if how is .Nothing { return c.f.slot(t.size, t.align) }
+            if !(how is .Mem) { let ps = pieces(how); return c.va_struct(ap, ps.1, ps.0, t.size, t.align) }
         }
-        let p = c.f.load(.Ptr, over, 8, false)
-        if t.align > 8 {
-            let i = c.f.conv(.PtrToInt, .Ptr, .I64, p)
-            i = c.f.bin(.Add, .I64, i, .I(15))
-            i = c.f.bin(.And, .I64, i, .I(0xffff_ffff_ffff_fff0))
-            p = c.f.conv(.IntToPtr, .I64, .Ptr, i)
-        }
+        let p = c.overflow(over, t.align)
         let q = c.f.padd(p, .I(align_up(t.size, 8)))
         c.f.store(.Ptr, over, q, 8, false)
         return if t.is_agg() { p } else { c.f.load(ty, p, 16, false) }
     }
-    if t.size == 16 { fail CErr { line: x.line, msg: "va_arg of __int128 is not supported" } }
+    if t.size == 16 { let p = c.va_struct(ap, [.I64, .I64], 0, 16, 16); return c.f.load(ty, p, 16, false) }
     let flt = t.is_flt()
     let cnt = c.f.padd(ap, .I(if flt { 4 } else { 0 }))
     let where = c.f.slot(8, 8)
@@ -626,13 +643,14 @@ priv fn Cc.call_ir(mut c: Cc, x: Nd) -> bcir.Opd fails { CErr } {
         let t = c.ty(e.ty)
         let ps: Vec<bcir.Param> = []
         c.arg_abi(e.ty, mut r, mut ps)
-        if ps.len() == 0 { i += 1; a = e.next; continue }
+        if ps.len() == 0 { i += 1; if i <= ft.mn { nfixed = args.len() }; a = e.next; continue }
         if !t.is_agg() || ps[0].byval != 0 { args.push(bcir.Arg { p: ps[0], v }) } else {
             // Copy first: the last eightbyte may reach past the end of the struct.
             let s = c.f.slot(align_up(t.size, 8), 8)
             c.f.memcpy(s, v, t.size)
+            let first = pieces(c.classify(e.ty)).0
             for j in 0..ps.len() {
-                let q = c.f.padd(s, .I(j * 8))
+                let q = c.f.padd(s, .I(first + j * 8))
                 let w = c.f.load(ps[j].ty, q, 8, false)
                 args.push(bcir.Arg { p: ps[j], v: w })
             }
@@ -654,7 +672,8 @@ priv fn Cc.call_ir(mut c: Cc, x: Nd) -> bcir.Opd fails { CErr } {
         .One { ty, .. } => {
             let v = c.f.put(bcir.Inst { op: .Call, ty, x: ci })
             if !rt.is_agg() { return v }
-            c.f.store(ty, out, v, 8, false)
+            let q = c.f.padd(out, .I(pieces(c.classify(ft.base)).0))
+            c.f.store(ty, q, v, 8, false)
             out
         }
         .Two { a: ta, b: tb } => {
@@ -790,8 +809,8 @@ pub fn Cc.stmt_ir(mut c: Cc, n: u32) fails { CErr } {
             let rt = c.ty(c.ret_ty)
             if rt.is_agg() {
                 match c.f.ret {
-                    .Void => { c.f.memcpy(c.sret, v, rt.size); c.f.end(.Ret { a: .None, b: .None }) }
-                    .One { ty, .. } => { let s = c.f.slot(8, 8); c.f.memcpy(s, v, rt.size); let a = c.f.load(ty, s, 8, false); c.f.end(.Ret { a, b: .None }) }
+                    .Void => { if !(c.sret is .None) { c.f.memcpy(c.sret, v, rt.size) }; c.f.end(.Ret { a: .None, b: .None }) }
+                    .One { ty, .. } => { let s = c.f.slot(16, 8); c.f.memcpy(s, v, rt.size); let q = c.f.padd(s, .I(pieces(c.classify(c.ret_ty)).0)); let a = c.f.load(ty, q, 8, false); c.f.end(.Ret { a, b: .None }) }
                     .Two { a: ta, b: tb } => {
                         let s = c.f.slot(16, 8)
                         c.f.memcpy(s, v, rt.size)

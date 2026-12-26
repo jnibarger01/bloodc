@@ -2,7 +2,7 @@
 namespace bloodc
 
 pub fn Cc.new_sym(mut c: Cc, name: str, linkage: bcir.Linkage, is_func: bool) -> u32 {
-    c.m.syms.push(bcir.Sym { name: name.clone(), linkage, is_func, defined: false, used: false, weak: false, tls: false, keep: false, section: "", ctor: .None, dtor: .None, sig: .None })
+    c.m.syms.push(bcir.Sym { name: name.clone(), linkage, is_func, defined: false, used: false, weak: false, vis: .Unset, tls: false, keep: false, section: "", ctor: .None, dtor: .None, sig: .None })
     (c.m.syms.len() - 1).to_u32()
 }
 pub fn Cc.new_obj(mut c: Cc, o: Obj) -> u32 { c.objs.push(o); (c.objs.len() - 1).to_u32() }
@@ -114,6 +114,7 @@ pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
     c.at_align = 0
     c.at_noreturn = false
     c.at_weak = false
+    c.at_vis = .Unset
     c.at_keep = false
     c.at_section = ""
     c.at_gnu_inline = false
@@ -142,6 +143,8 @@ pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
         let align = c.at_align
         let weak = c.at_weak
         c.at_weak = false
+        let vis = c.at_vis
+        if vis is .Unset { vis = c.vis_here() }
         if d.name == 0 { fail c.err("declaration has no name") }
         let (keep, section) = (c.at_keep, c.at_section.clone())
         let (ctor, dtor) = (c.at_ctor, c.at_dtor)
@@ -156,7 +159,7 @@ pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
         if c.k(d.ty) is .Func {
             let o = c.linked(d.name, d.ty, st, label)?
             if weak { c.m.syms[c.objs[o.to_u64()].sym.to_u64()].weak = true }
-            c.place(o, keep, section)
+            c.place(o, keep, section, vis)
             let sy = c.objs[o.to_u64()].sym.to_u64()
             if ctor is .Some(_) { c.m.syms[sy].ctor = ctor }
             if dtor is .Some(_) { c.m.syms[sy].dtor = dtor }
@@ -173,7 +176,7 @@ pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
         if c.depth == 0 || st.is_extern {
             let o = c.linked(d.name, d.ty, st, label)?
             if weak { c.m.syms[c.objs[o.to_u64()].sym.to_u64()].weak = true }
-            c.place(o, keep, section)
+            c.place(o, keep, section, vis)
             if align > c.objs[o.to_u64()].align { c.objs[o.to_u64()].align = align }
             c.bind(d.name, .Obj, o, 0)
             if c.eat(P_ASSIGN) {
@@ -189,7 +192,7 @@ pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
             let sym = c.new_sym("${c.names[c.fname.to_u64()]}.${c.names[d.name.to_u64()]}.${k}", .Internal, false)
             let o = c.new_obj(Obj { name: d.name, ty: d.ty, sym, is_static: true, align })
             if st.is_tls { c.m.syms[sym.to_u64()].tls = true }
-            c.place(o, keep, section)
+            c.place(o, keep, section, .Unset)
             c.bind(d.name, .Obj, o, 0)
             if c.eat(P_ASSIGN) { c.define_static(o)? } else { c.zero_static(o)? }
             continue
@@ -224,10 +227,13 @@ pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
     if first == 0 { 0 } else { c.nd(Nd { k: .SBlock, a: first }) }
 }
 
-priv fn Cc.place(mut c: Cc, o: u32, keep: bool, section: str) {
+priv fn Cc.place(mut c: Cc, o: u32, keep: bool, section: str, vis: bcir.Vis) {
     let s = c.objs[o.to_u64()].sym.to_u64()
     if keep { c.m.syms[s].keep = true }
     if section.len() != 0 { c.m.syms[s].section = section.clone() }
+    let old = c.m.syms[s].vis
+    // The first visibility given wins in GCC and is an error in Clang if a later one differs.
+    if !(vis is .Unset) && old is .Unset { c.m.syms[s].vis = vis }
 }
 
 priv fn Cc.define_static(mut c: Cc, o: u32) fails { CErr } {
@@ -447,6 +453,10 @@ pub fn Cc.unit(mut c: Cc) fails { CErr } {
     while !(c.tk().k is .Eof) {
         if c.eat(P_SEMI) { continue }
         let _ = c.declaration()?
+    }
+    for w in c.weaks {
+        let id = c.ids.lookup(w) ?? 0
+        if c.glob.lookup(id) is .Some(o) { c.m.syms[c.objs[o.to_u64()].sym.to_u64()].weak = true }
     }
     for i in 0..c.tentative.len() {
         let o = c.tentative[i]

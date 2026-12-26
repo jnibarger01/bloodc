@@ -22,6 +22,14 @@ for o in -O0 -O2; do
   clang "$T/lib.ref.o" "$T/main.ref.o" -o "$T/rr"; clang "$T/lib.o" "$T/main.ref.o" -o "$T/br"; clang "$T/lib.ref.o" "$T/main.o" -o "$T/rb"
   check "abi: bloodc callee $o" "$T/rr" "$T/br"; check "abi: bloodc caller $o" "$T/rr" "$T/rb"
 done
+# Symbol visibility: same exports as clang, and the same symbols can be replaced by the program.
+for v in hidden default; do
+  clang -w -fPIC -fvisibility=$v -shared "$D/vis/lib.c" -o "$T/libref.so"; clang -w "$D/vis/main.c" "$T/libref.so" -Wl,-rpath,"$T" -rdynamic -o "$T/vref"
+  "$B" -fPIC -fvisibility=$v -shared "$D/vis/lib.c" -o "$T/libgot.so" && clang -w "$D/vis/main.c" "$T/libgot.so" -Wl,-rpath,"$T" -rdynamic -o "$T/vgot"
+  check "visibility $v: behavior" "$T/vref" "$T/vgot"
+  for l in ref got; do printf '#!/bin/sh\nnm -D --defined-only "%s" | cut -d" " -f2- | sort\n' "$T/lib$l.so" >"$T/nm$l"; chmod +x "$T/nm$l"; done
+  check "visibility $v: exports" "$T/nmref" "$T/nmgot"
+done
 # Unsupported or invalid code must be refused with a diagnostic, never miscompiled.
 for f in "$D"/bad_*.c; do
   n=$(basename "$f" .c); want=$(sed -n '1s,^// expect: ,,p' "$f")

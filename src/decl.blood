@@ -36,11 +36,13 @@ pub fn Cc.is_type(c: Cc) -> bool {
 
 /// Attributes that BloodC implements, or that cannot change what a correct program does. Anything
 /// else is refused: ignoring an attribute that alters layout, linkage or calls would miscompile.
-priv const ATTRS: [str; 64] = [
+priv const ATTRS: [str; 69] = [
+    // Calling conventions that x86-64 ignores.
+    "cdecl", "stdcall", "fastcall", "thiscall", "regparm", "sysv_abi",
     "packed", "weak", "noreturn", "mode", "transparent_union", "ms_struct", "gcc_struct", "gnu_inline", "used", "retain", "aligned",
     "nonnull", "nothrow", "leaf", "pure", "const", "format", "format_arg", "malloc", "alloc_size", "alloc_align", "assume_aligned", "returns_nonnull",
     "warn_unused_result", "nodiscard", "deprecated", "unavailable", "unused", "maybe_unused", "noinline", "noclone", "noipa", "always_inline", "flatten", "artificial",
-    "hot", "cold", "visibility", "externally_visible", "sentinel", "fallthrough", "may_alias", "access", "nonstring", "optimize", "common", "nocommon",
+    "hot", "cold", "externally_visible", "sentinel", "fallthrough", "may_alias", "access", "nonstring", "optimize", "common", "nocommon",
     "no_sanitize", "no_sanitize_address", "no_sanitize_thread", "no_sanitize_memory", "no_sanitize_undefined", "no_address_safety_analysis", "no_instrument_function",
     "no_profile_instrument_function", "no_stack_protector", "no_split_stack", "nocf_check", "tls_model", "error", "warning", "simd", "designated_init", "null_terminated_string_arg",
 ]
@@ -49,6 +51,15 @@ priv fn attr_known(s: str) -> bool {
     for a in ATTRS { if a == t { return true } }
     false
 }
+
+/// The value a positional pragma has at the current token.
+priv fn in_force(ps: Vec<Pragma>, pos: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = ps.len()
+    while lo < hi { let m = (lo + hi) / 2; if ps[m].at <= pos { lo = m + 1 } else { hi = m } }
+    if lo == 0 { 0 } else { ps[lo - 1].v }
+}
+pub fn Cc.vis_here(c: Cc) -> bcir.Vis { vis_of(in_force(c.viss, c.pos)) }
 
 /// Reads `__attribute__((..))` groups.
 pub fn Cc.attrs(mut c: Cc) fails { CErr } {
@@ -61,6 +72,15 @@ pub fn Cc.attrs(mut c: Cc) fails { CErr } {
             c.pos += 1
             if s == "packed" || s == "__packed__" { c.at_packed = true }
             if s == "weak" || s == "__weak__" { c.at_weak = true }
+            if s == "visibility" || s == "__visibility__" {
+                c.want(P_LPAREN)?
+                let t = c.tk()
+                if !(t.k is .Str) { fail c.err("expected a visibility") }
+                c.at_vis = vis_of(vis_code(c.strs[t.id.to_u64()].view_of().to_str() ?? "") ?? { fail c.err("unknown visibility") })
+                c.pos += 1
+                c.want(P_RPAREN)?
+                continue
+            }
             if s == "noreturn" || s == "__noreturn__" { c.at_noreturn = true }
             if s == "vector_size" || s == "__vector_size__" {
                 c.want(P_LPAREN)?
@@ -233,28 +253,45 @@ pub fn Cc.declspec(mut c: Cc, mut st: Stor) -> u32 fails { CErr } {
 }
 
 priv fn Cc.enum_spec(mut c: Cc) -> u32 fails { CErr } {
+    let (packed, align) = (c.at_packed, c.at_align)
+    c.at_packed = false
+    c.at_align = 0
     c.attrs()?
     let tag: u32 = if c.tk().k is .Name { c.name()? } else { 0 }
     if !c.eat(P_LBRACE) {
         let h = c.tags[tag.to_u64()]
+        c.at_packed = packed
+        c.at_align = align
         // GCC and Clang make an enum unsigned until a negative enumerator appears.
         return if h == 0 { TY_UINT } else { c.binds[h.to_u64()].id }
     }
     let v: u64 = 0
     let neg = false
+    let (lead_packed, lead_align) = (c.at_packed, c.at_align)
+    let bits: u64 = 0
     while !c.is(P_RBRACE) {
         let n = c.name()?
         c.attrs()?
         if c.eat(P_ASSIGN) { v = c.const_int()? }
         if v.cast_signed() < 0 { neg = true }
+        bits |= if v.cast_signed() < 0 { v ^ 0xffff_ffff_ffff_ffff } else { v }
         if v.cast_signed() > 0xffff_ffff || v.cast_signed() < -0x8000_0000 { fail c.err("enumerator does not fit in 32 bits") }
         c.bind(n, .Const, if v.cast_signed() > 0x7fff_ffff { TY_UINT } else { TY_INT }, v)
         v = v.wrapping_add(1)
         if !c.eat(P_COMMA) { break }
     }
     c.want(P_RBRACE)?
+    if neg && bits > 0x7fff_ffff { fail c.err("an enum wider than 32 bits is not supported") }
+    c.at_packed = lead_packed
+    c.at_align = lead_align
     c.attrs()?
+    if c.at_align != 0 { fail c.err("an over-aligned enum is not supported") }
     let ty = if neg { TY_INT } else { TY_UINT }
+    // `packed` picks the smallest type that holds every enumerator.
+    if c.at_packed && neg { ty = if bits < 128 { TY_SCHAR } else if bits < 32768 { TY_SHORT } else { TY_INT } }
+    if c.at_packed && !neg { ty = if bits < 256 { TY_UCHAR } else if bits < 65536 { TY_USHORT } else { TY_UINT } }
+    c.at_packed = packed
+    c.at_align = align
     if tag != 0 { c.bind_tag(tag, ty) }
     ty
 }
@@ -283,24 +320,30 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
     }
     if !c.eat(P_LBRACE) { c.at_packed = sp; c.at_align = sa; return id }
     if c.types[id.to_u64()].done { fail c.err("struct redefined") }
-    let lead_ms = c.at_ms
+    let (lead_ms, lead_packed, lead_align) = (c.at_ms, c.at_packed, c.at_align)
+    c.at_packed = false
+    let pack = in_force(c.packs, c.pos)
 
     let ms: Vec<Mem> = []
     let outer = c.in_struct
     c.in_struct = true
     let aligns: Vec<u64> = []
+    let packs: Vec<bool> = []
     while !c.is(P_RBRACE) {
         if c.eat(K_STATIC_ASSERT) { c.static_assert()?; continue }
         let st = Stor {}
         c.at_align = 0
+        c.at_packed = false
         let base = c.declspec(mut st)?
         let base_align = c.at_align
+        let base_packed = c.at_packed
         if c.eat(P_SEMI) {
-            if c.ty(base).is_agg() { ms.push(Mem { name: 0, ty: base, off: 0 }); aligns.push(base_align) }
+            if c.ty(base).is_agg() { ms.push(Mem { name: 0, ty: base, off: 0 }); aligns.push(base_align); packs.push(base_packed) }
             continue
         }
         loop {
             c.at_align = base_align
+            c.at_packed = base_packed
             let d = if c.is(P_COLON) { Dcl { ty: base, name: 0 } } else { c.declarator(base)? }
             let m = Mem { name: d.name, ty: d.ty, off: 0 }
             if c.eat(P_COLON) {
@@ -312,7 +355,9 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
             c.attrs()?
             if !c.ty(m.ty).done && !(c.k(m.ty) is .Arr) { fail c.err("member has incomplete type") }
             ms.push(m)
+            if m.is_bf && c.at_align > c.ty(m.ty).align { fail c.err("over-aligned bit-fields are not supported") }
             aligns.push(c.at_align)
+            packs.push(c.at_packed)
             if !c.eat(P_COMMA) { break }
         }
         c.want(P_SEMI)?
@@ -320,8 +365,8 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
     c.want(P_RBRACE)?
     c.in_struct = outer
     c.at_ms = lead_ms
-    c.at_packed = false
-    c.at_align = 0
+    c.at_packed = lead_packed
+    c.at_align = lead_align
     c.attrs()?
     if c.at_tu { c.at_tu = false; c.types[id.to_u64()].tu = is_union }
     let packed = c.at_packed
@@ -334,8 +379,13 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
     let size: u64 = 0
     for i in 0..ms.len() {
         let t = c.ty(ms[i].ty)
-        let al = if packed { 1 } else { t.align }
+        let al = if packed || packs[i] { 1 } else { t.align }
         if aligns[i] > al { al = aligns[i] }
+        if pack != 0 && pack < al {
+            // `#pragma pack` caps every member, even an explicitly aligned one.
+            if ms[i].is_bf || ms_layout { fail c.err("bit-fields under '#pragma pack' are not supported") }
+            al = pack
+        }
         let unit = t.size * 8
         if ms_layout && !is_union {
             // Microsoft rules: a bit-field joins the previous one only if their types have the same
@@ -358,10 +408,14 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
             continue
         }
         if ms[i].is_bf {
-            if packed { fail c.err("bit-fields in packed structs are not supported") }
+            if packed || packs[i] { fail c.err("bit-fields in packed structs are not supported") }
             if ms_layout && ms[i].width != 0 && al > align { align = al }
             if is_union { bits = 0 }
-            if ms[i].width == 0 { bits = align_up(bits, unit); continue }
+            if ms[i].width == 0 {
+                bits = align_up(bits, unit)
+                if bits / 8 > size { size = bits / 8 }
+                continue
+            }
             if bits / unit != (bits + ms[i].width - 1) / unit { bits = align_up(bits, unit) }
             ms[i].off = bits / unit * t.size
             ms[i].bit = bits % unit
