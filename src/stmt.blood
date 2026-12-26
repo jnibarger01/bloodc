@@ -2,30 +2,32 @@
 namespace bloodc
 
 pub fn Cc.new_sym(mut c: Cc, name: str, linkage: bcir.Linkage, is_func: bool) -> u32 {
-    c.m.syms.push(bcir.Sym { name: name.clone(), linkage, is_func, defined: false, used: false, weak: false, sig: .None })
+    c.m.syms.push(bcir.Sym { name: name.clone(), linkage, is_func, defined: false, used: false, weak: false, tls: false, keep: false, section: "", ctor: .None, dtor: .None, sig: .None })
     (c.m.syms.len() - 1).to_u32()
 }
-priv fn Cc.new_obj(mut c: Cc, o: Obj) -> u32 { c.objs.push(o); (c.objs.len() - 1).to_u32() }
+pub fn Cc.new_obj(mut c: Cc, o: Obj) -> u32 { c.objs.push(o); (c.objs.len() - 1).to_u32() }
 
 /// The anonymous read-only array behind a string literal.
 pub fn Cc.str_obj(mut c: Cc, id: u32) -> u32 {
-    let n = c.strs[id.to_u64()].len() + 1
-    let ty = c.array(TY_CHAR, n)
+    let el = c.str_ty[id.to_u64()]
+    let w = c.size(el)
+    let n = c.strs[id.to_u64()].len() + w
+    let ty = c.array(el, n / w)
     let k = c.nanon
     c.nanon += 1
     let sym = c.new_sym(".str.${k}", .Inline, false)
     let b: Vec<u8> = []
     for x in c.strs[id.to_u64()] { b.push(x) }
-    b.push(0)
+    for _ in 0..w { b.push(0) }
     c.m.syms[sym.to_u64()].defined = true
-    c.m.globals.push(bcir.Global { sym, size: n, align: 1, bytes: b, relocs: [], constant: true })
+    c.m.globals.push(bcir.Global { sym, size: n, align: w, bytes: b, relocs: [], constant: true })
     c.new_obj(Obj { name: 0, ty, sym, defined: true, is_static: true })
 }
 
-priv fn Cc.auto_obj(mut c: Cc, name: u32, ty: u32, align: u64) -> u32 {
+pub fn Cc.auto_obj(mut c: Cc, name: u32, ty: u32, align: u64) -> u32 {
     let t = c.ty(ty)
     let loc = c.f.slot(t.size, if align > t.align { align } else { t.align })
-    c.new_obj(Obj { name, ty, sym: NOSYM, loc, defined: true })
+    c.new_obj(Obj { name, ty, sym: NOSYM, loc, defined: true, align })
 }
 
 /// Parses an initializer for automatic object `o` and returns the node that performs it.
@@ -52,7 +54,7 @@ priv fn Cc.auto_init(mut c: Cc, o: u32) -> u32 fails { CErr } {
 
 pub fn Cc.compound_literal(mut c: Cc, ty0: u32) -> u32 fails { CErr } {
     let ty = ty0
-    if c.depth == 0 {
+    if c.depth == 0 || c.in_static {
         let its: Vec<Item> = []
         let n = c.init(ty, 0, NOMEM, mut its)?
         if c.k(ty) is .Arr && c.ty(ty).n == OPEN { ty = c.array(c.ty(ty).base, n) }
@@ -66,10 +68,11 @@ pub fn Cc.compound_literal(mut c: Cc, ty0: u32) -> u32 fails { CErr } {
     let o = c.auto_obj(0, ty, 0)
     let i = c.auto_init(o)?
     let v = c.use_obj(o)
-    c.nd(Nd { k: .Comma, a: i, b: v, ty: c.at(v).ty })
+    // `w` marks a compound literal, which unlike other comma expressions is an lvalue.
+    c.nd(Nd { k: .Comma, a: i, b: v, w: 1, ty: c.at(v).ty })
 }
 
-priv fn Cc.static_assert(mut c: Cc) fails { CErr } {
+pub fn Cc.static_assert(mut c: Cc) fails { CErr } {
     c.want(P_LPAREN)?
     let v = c.const_int()?
     if c.eat(P_COMMA) { c.pos += 1 }
@@ -85,6 +88,7 @@ priv fn Cc.linked(mut c: Cc, name: u32, ty: u32, st: Stor, label: str) -> u32 fa
         let o = c.objs[id.to_u64()]
         let old = c.ty(o.ty)
         let new = c.ty(ty)
+        if c.m.syms[o.sym.to_u64()].tls != st.is_tls { fail c.err("thread-local and ordinary declarations of the same name") }
         if !(old.k == new.k) { fail c.err("conflicting types in redeclaration") }
         if (old.k is .Arr && !old.done) || (old.k is .Func && old.noproto && !new.noproto) { c.objs[id.to_u64()].ty = ty }
         if st.is_extern || !st.is_inline {
@@ -97,6 +101,7 @@ priv fn Cc.linked(mut c: Cc, name: u32, ty: u32, st: Stor, label: str) -> u32 fa
     let nm = if label.len() != 0 { label.clone() } else { c.names[name.to_u64()].clone() }
     let linkage: bcir.Linkage = if st.is_static { .Internal } else if is_func && st.is_inline && !st.is_extern { .Inline } else { .External }
     let sym = c.new_sym(nm, linkage, is_func)
+    if st.is_tls { if is_func { fail c.err("a function cannot be thread-local") }; c.m.syms[sym.to_u64()].tls = true }
     let id = c.new_obj(Obj { name, ty, sym, is_static: st.is_static })
     c.glob.insert(name, id)
     c.set_sig(id)
@@ -109,6 +114,8 @@ pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
     c.at_align = 0
     c.at_noreturn = false
     c.at_weak = false
+    c.at_keep = false
+    c.at_section = ""
     let base = c.declspec(mut st)?
     let base_align = c.at_align
     let first: u32 = 0
@@ -120,6 +127,14 @@ pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
         c.at_align = base_align
         let d = c.declarator(base)?
         c.attrs()?
+        // Array sizes are evaluated where the declaration stands.
+        if c.vla_code.len() != 0 {
+            let z = c.num(0, TY_INT)
+            let run = c.sized(z)
+            let s = c.nd(Nd { k: .SExpr, a: run })
+            if last == 0 { first = s } else { c.nodes[last.to_u64()].next = s }
+            last = s
+        }
         let label = c.asm_label()?
         c.attrs()?
         d.ty = c.moded(d.ty)?
@@ -127,10 +142,23 @@ pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
         let weak = c.at_weak
         c.at_weak = false
         if d.name == 0 { fail c.err("declaration has no name") }
-        if st.is_typedef { c.bind(d.name, .Typedef, d.ty, 0); continue }
+        let (keep, section) = (c.at_keep, c.at_section.clone())
+        let (ctor, dtor) = (c.at_ctor, c.at_dtor)
+        c.at_ctor = .None
+        c.at_dtor = .None
+        if c.at_tu { c.at_tu = false; let u = c.unvol(d.ty).to_u64(); if c.types[u].k is .Union { c.types[u].tu = true } }
+        if st.is_typedef {
+            if align != 0 { d.ty = c.make_variant(d.ty, false, false, false, align) }
+            c.bind(d.name, .Typedef, d.ty, 0)
+            continue
+        }
         if c.k(d.ty) is .Func {
             let o = c.linked(d.name, d.ty, st, label)?
             if weak { c.m.syms[c.objs[o.to_u64()].sym.to_u64()].weak = true }
+            c.place(o, keep, section)
+            let sy = c.objs[o.to_u64()].sym.to_u64()
+            if ctor is .Some(_) { c.m.syms[sy].ctor = ctor }
+            if dtor is .Some(_) { c.m.syms[sy].dtor = dtor }
             c.bind(d.name, .Obj, o, 0)
             if n == 1 && c.is(P_LBRACE) {
                 if c.depth != 0 { fail c.err("nested functions are not supported") }
@@ -140,9 +168,11 @@ pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
             continue
         }
         if c.k(d.ty) is .Void { fail c.err("variable has type void") }
+        if c.ty(d.ty).vsize != 0 && (c.depth == 0 || st.is_extern || st.is_static || st.is_tls) { fail c.err("variable-length array cannot have static storage") }
         if c.depth == 0 || st.is_extern {
             let o = c.linked(d.name, d.ty, st, label)?
             if weak { c.m.syms[c.objs[o.to_u64()].sym.to_u64()].weak = true }
+            c.place(o, keep, section)
             if align > c.objs[o.to_u64()].align { c.objs[o.to_u64()].align = align }
             c.bind(d.name, .Obj, o, 0)
             if c.eat(P_ASSIGN) {
@@ -157,11 +187,29 @@ pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
             c.nanon += 1
             let sym = c.new_sym("${c.names[c.fname.to_u64()]}.${c.names[d.name.to_u64()]}.${k}", .Internal, false)
             let o = c.new_obj(Obj { name: d.name, ty: d.ty, sym, is_static: true, align })
+            if st.is_tls { c.m.syms[sym.to_u64()].tls = true }
+            c.place(o, keep, section)
             c.bind(d.name, .Obj, o, 0)
             if c.eat(P_ASSIGN) { c.define_static(o)? } else { c.zero_static(o)? }
             continue
         }
         if !c.ty(d.ty).done && !(c.k(d.ty) is .Arr && c.is(P_ASSIGN)) { fail c.err("variable has incomplete type") }
+        if label.len() != 0 { fail c.err("variables bound to a register are not supported") }
+        if st.is_tls { fail c.err("a thread-local variable needs static storage") }
+        if c.ty(d.ty).vsize != 0 {
+            if c.is(P_ASSIGN) { fail c.err("variable-length array has an initializer") }
+            if align > 16 { fail c.err("over-aligned variable-length array is not supported") }
+            // The object's slot holds the address of storage allocated here.
+            let o = c.new_obj(Obj { name: d.name, ty: d.ty, sym: NOSYM, loc: c.f.slot(8, 8), defined: true, vla: true })
+            c.bind(d.name, .Obj, o, 0)
+            c.nvla += 1
+            let n = c.size_node(d.ty)
+            let mk = c.nd(Nd { k: .VlaNew, a: n, b: o, ty: TY_VOID })
+            let s = c.nd(Nd { k: .SExpr, a: mk })
+            if last == 0 { first = s } else { c.nodes[last.to_u64()].next = s }
+            last = s
+            continue
+        }
         let o = c.auto_obj(d.name, d.ty, align)
         c.bind(d.name, .Obj, o, 0)
         if c.eat(P_ASSIGN) {
@@ -175,10 +223,18 @@ pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
     if first == 0 { 0 } else { c.nd(Nd { k: .SBlock, a: first }) }
 }
 
+priv fn Cc.place(mut c: Cc, o: u32, keep: bool, section: str) {
+    let s = c.objs[o.to_u64()].sym.to_u64()
+    if keep { c.m.syms[s].keep = true }
+    if section.len() != 0 { c.m.syms[s].section = section.clone() }
+}
+
 priv fn Cc.define_static(mut c: Cc, o: u32) fails { CErr } {
     let its: Vec<Item> = []
     let i = o.to_u64()
+    c.in_static = true
     let n = c.init(c.objs[i].ty, 0, NOMEM, mut its)?
+    c.in_static = false
     if c.k(c.objs[i].ty) is .Arr && !c.ty(c.objs[i].ty).done { let e = c.ty(c.objs[i].ty).base; c.objs[i].ty = c.array(e, n) }
     let t = c.ty(c.objs[i].ty)
     c.objs[i].defined = true
@@ -196,6 +252,7 @@ priv fn Cc.zero_static(mut c: Cc, o: u32) fails { CErr } {
 pub fn Cc.block(mut c: Cc) -> u32 fails { CErr } {
     c.want(P_LBRACE)?
     c.enter()
+    let nvla = c.nvla
     let first: u32 = 0
     let last: u32 = 0
     while !c.eat(P_RBRACE) {
@@ -207,7 +264,8 @@ pub fn Cc.block(mut c: Cc) -> u32 fails { CErr } {
         last = s
     }
     c.leave()
-    c.nd(Nd { k: .SBlock, a: first })
+    // `v` marks a scope that allocates, so its storage can be released at the end.
+    c.nd(Nd { k: .SBlock, a: first, v: if c.nvla != nvla { 1 } else { 0 } })
 }
 
 priv fn Cc.paren_cond(mut c: Cc) -> u32 fails { CErr } {
@@ -228,6 +286,13 @@ priv fn Cc.attr_stmt(mut c: Cc) -> bool fails { CErr } {
 }
 
 priv fn Cc.stmt(mut c: Cc) -> u32 fails { CErr } {
+    let nvla = c.nvla
+    let n = c.stmt_body()?
+    if c.vla_code.len() != 0 { fail c.err("variably-modified type is not supported here") }
+    if c.nvla != nvla && c.at(n).k is .SFor | .SDo { c.nodes[n.to_u64()].v = 1 }
+    n
+}
+priv fn Cc.stmt_body(mut c: Cc) -> u32 fails { CErr } {
     if c.attr_stmt()? { return c.nd(Nd { k: .SBlock }) }
     let t = c.tk()
     if t.k is .Name && c.is_next(P_COLON) {
@@ -323,7 +388,7 @@ priv fn Cc.stmt(mut c: Cc) -> u32 fails { CErr } {
         c.want(P_SEMI)?
         return c.nd(Nd { k: .SRet, a: e })
     }
-    if t.id == K_ASM { fail c.err("inline assembly is not supported") }
+    if c.eat(K_ASM) { let n = c.asm_stmt()?; c.want(P_SEMI)?; return n }
     c.expr_stmt()?
 }
 priv fn Cc.expr_stmt(mut c: Cc) -> u32 fails { CErr } {
@@ -350,9 +415,18 @@ priv fn Cc.function(mut c: Cc, o: u32, ty: u32) fails { CErr } {
     for i in t.m0..(t.m0 + t.mn) {
         let p = c.prms[i.to_u64()]
         if p.name == 0 { fail c.err("parameter has no name") }
-        let po = c.new_obj(Obj { name: p.name, ty: p.ty, sym: NOSYM, loc: c.param_loc[(i - t.m0).to_u64()], defined: true })
-        c.bind(p.name, .Obj, po, 0)
+        if c.ty(p.ty).opaque { fail c.err("vector types are not supported in calls") }
+        c.objs[p.obj.to_u64()].loc = c.param_loc[(i - t.m0).to_u64()]
+        c.bind(p.name, .Obj, p.obj, 0)
     }
+    if c.ty(t.base).opaque { fail c.err("vector types are not supported in calls") }
+    for k in 0..c.vsets[t.vset.to_u64()].len() {
+        // Each entry assigns a size object; give the object storage in this function, then run it.
+        let set = c.vsets[t.vset.to_u64()][k]
+        c.objs[c.at(c.at(set).a).a.to_u64()].loc = c.f.slot(8, 8)
+        let _ = c.val(set)?
+    }
+    c.vla_code = []
     let b = c.block()?
     c.leave()
     c.stmt_ir(b)?
@@ -365,6 +439,10 @@ priv fn Cc.function(mut c: Cc, o: u32, ty: u32) fails { CErr } {
 pub fn Cc.unit(mut c: Cc) fails { CErr } {
     let va = c.intern("__builtin_va_list")
     c.bind(va, .Typedef, c.va_list, 0)
+    let i128 = c.intern("__int128_t")
+    c.bind(i128, .Typedef, TY_I128, 0)
+    let u128 = c.intern("__uint128_t")
+    c.bind(u128, .Typedef, TY_U128, 0)
     while !(c.tk().k is .Eof) {
         if c.eat(P_SEMI) { continue }
         let _ = c.declaration()?

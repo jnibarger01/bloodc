@@ -160,7 +160,7 @@ test	clang	gcc	bloodc	class	reason
 00159	pass	pass	pass		
 00160	pass	pass	pass		
 00161	pass	pass	pass		
-00162	pass	pass	refused	defect	array parameter qualifiers and static, [const 5] and [*] (C99 6.7.5.3)
+00162	pass	pass	pass		
 00163	pass	pass	pass		
 00164	pass	pass	pass		
 00165	pass	pass	pass		
@@ -202,20 +202,20 @@ test	clang	gcc	bloodc	class	reason
 00201	pass	pass	pass		
 00202	pass	pass	pass		
 00203	pass	pass	pass		
-00204	pass	pass	refused	defect	long double static data initialized from a double constant
+00204	pass	pass	pass		
 00205	pass	pass	pass		
 00206	pass	pass	pass		
-00207	pass	pass	refused	unsupported	variable-length arrays
+00207	pass	pass	pass		
 00208	pass	pass	pass		
 00209	pass	pass	pass		
-00210	pass	pass	refused	defect	attribute inside a parenthesized declarator
+00210	pass	pass	pass		
 00211	pass	pass	pass		
 00212	pass	pass	pass		
 00213	pass	pass	pass		
 00214	pass	pass	pass		
 00215	pass	pass	pass		
-00216	pass	pass	refused	defect	static aggregate initialized from a constant compound literal; range designators
+00216	pass	pass	pass		
 00217	pass	pass	pass		
 00218	pass	pass	pass		
 00219	pass	pass	pass		
-00220	pass	pass	refused	unsupported	wide string literals
+00220	pass	pass	pass		

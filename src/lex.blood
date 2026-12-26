@@ -11,26 +11,68 @@ priv fn text(s: [u8], line: u32) -> str fails { CErr } {
     try { std.bytes.to_str(s)? } catch { _ => fail CErr { line, msg: "source is not valid UTF-8" } }
 }
 
-/// Decodes one character of a string or character literal starting at `i`; returns it and the next index.
+/// One element of a literal: a code point (from source text or `\u`), or a raw value from an octal
+/// or hex escape that goes into the string unchanged.
+@derive(Copy)
+priv struct Unit { v: u64, raw: bool, next: u64 }
+
 @overflow(wrap)
-priv fn escape(s: [u8], i: u64, line: u32) -> (u64, u64) fails { CErr } {
-    if s[i] != '\\' { return (s[i].to_u64(), i + 1) }
+priv fn unit(s: [u8], i: u64, line: u32) -> Unit fails { CErr } {
+    let c0 = s[i].to_u64()
+    if c0 >= 128 {
+        let n: u64 = if c0 >= 0xf0 { 4 } else if c0 >= 0xe0 { 3 } else if c0 >= 0xc0 { 2 } else { fail CErr { line, msg: "invalid UTF-8 in literal" } }
+        let v = c0 & (0x7fu64 >> n)
+        for k in 1..n {
+            let x = peek(s, i + k).to_u64()
+            if (x & 0xc0) != 0x80 { fail CErr { line, msg: "invalid UTF-8 in literal" } }
+            v = (v << 6) | (x & 63)
+        }
+        return Unit { v, raw: false, next: i + n }
+    }
+    if c0 != 92 { return Unit { v: c0, raw: false, next: i + 1 } }
     let ch = peek(s, i + 1)
     if ch >= '0' && ch <= '7' {
         let v: u64 = 0
         let j = i + 1
         while j < i + 4 && digit(peek(s, j)) < 8 { v = v * 8 + digit(s[j]); j += 1 }
-        return (v & 255, j)
+        return Unit { v, raw: true, next: j }
     }
-    if ch == 'x' {
+    if ch == 'x' || ch == 'u' || ch == 'U' {
         let v: u64 = 0
         let j = i + 2
-        while digit(peek(s, j)) < 16 { v = v * 16 + digit(s[j]); j += 1 }
-        return (v & 255, j)
+        let end = if ch == 'x' { std.u64.MAX } else if ch == 'u' { i + 6 } else { i + 10 }
+        while j < end && digit(peek(s, j)) < 16 { v = v * 16 + digit(s[j]); j += 1 }
+        if (ch == 'x' && j == i + 2) || (ch != 'x' && j != end) { fail CErr { line, msg: "bad escape sequence" } }
+        if ch != 'x' && (v > 0x10ffff || (v >= 0xd800 && v < 0xe000)) { fail CErr { line, msg: "invalid universal character name" } }
+        return Unit { v, raw: ch == 'x', next: j }
     }
     let v: u64 = match ch { 'n' => 10, 't' => 9, 'r' => 13, 'a' => 7, 'b' => 8, 'f' => 12, 'v' => 11, 'e' => 27, '\\' | '\'' | '"' | '?' => ch.to_u64(), _ => 999 }
     if v == 999 { fail CErr { line, msg: "unsupported escape sequence" } }
-    (v, i + 2)
+    Unit { v, raw: false, next: i + 2 }
+}
+
+priv fn put_le(mut out: Vec<u8>, v: u64, w: u64) { for k in 0..w { out.push(((v >> (k * 8)) & 255).to_u8()) } }
+/// Appends `u` in the encoding of a `w`-byte character type: UTF-8, UTF-16 or UTF-32.
+priv fn encode(mut out: Vec<u8>, u: Unit, w: u64, line: u32) fails { CErr } {
+    let v = u.v
+    if u.raw {
+        if w < 8 && (v >> (w * 8)) != 0 { fail CErr { line, msg: "escape sequence out of range" } }
+        put_le(mut out, v, w)
+    } else if w == 4 { put_le(mut out, v, 4) }
+    else if w == 2 {
+        if v < 0x10000 { put_le(mut out, v, 2) } else { put_le(mut out, 0xd800 + ((v - 0x10000) >> 10), 2); put_le(mut out, 0xdc00 + ((v - 0x10000) & 1023), 2) }
+    }
+    else if v < 0x80 { out.push(v.to_u8()) }
+    else if v < 0x800 { out.push((0xc0 | (v >> 6)).to_u8()); out.push((0x80 | (v & 63)).to_u8()) }
+    else if v < 0x10000 { out.push((0xe0 | (v >> 12)).to_u8()); out.push((0x80 | ((v >> 6) & 63)).to_u8()); out.push((0x80 | (v & 63)).to_u8()) }
+    else { out.push((0xf0 | (v >> 18)).to_u8()); out.push((0x80 | ((v >> 12) & 63)).to_u8()); out.push((0x80 | ((v >> 6) & 63)).to_u8()); out.push((0x80 | (v & 63)).to_u8()) }
+}
+
+/// Encoding prefix at `i`: the character type and how many bytes the prefix takes.
+priv fn prefix(s: [u8], i: u64) -> (u32, u64) {
+    let a = s[i]
+    let b = peek(s, i + 1)
+    if a == 'L' { (TY_INT, 1) } else if a == 'u' && b == '8' { (TY_CHAR, 2) } else if a == 'u' { (TY_USHORT, 1) } else if a == 'U' { (TY_UINT, 1) } else { (TY_CHAR, 0) }
 }
 
 /// `m * 10^e` rounded to nearest-even as an x87 mantissa and biased exponent.
@@ -202,33 +244,62 @@ pub fn Cc.lex(mut c: Cc, s: [u8]) fails { CErr } {
             i = j
             continue
         }
-        if ch == '\'' || (ch == 'L' && peek(s, i + 1) == '\'') {
-            let j = if ch == 'L' { i + 2 } else { i + 1 }
-            if j >= n || s[j] == '\'' { fail CErr { line, msg: "empty character literal" } }
-            let r = escape(s, j, line)?
-            if peek(s, r.1) != '\'' { fail CErr { line, msg: "multi-character literals are not supported" } }
-            let v = if ch != 'L' && r.0 > 127 { r.0 | 0xffff_ffff_ffff_ff00 } else { r.0 }
-            c.toks.push(Tok { k: .Int, id: TY_INT, v, line })
-            i = r.1 + 1
+        let pre = prefix(s, i)
+        let quote = peek(s, i + pre.1)
+        if quote == '\'' {
+            let j = i + pre.1 + 1
+            let w = c.size(pre.0)
+            let bytes: Vec<u8> = []
+            let count: u64 = 0
+            while peek(s, j) != '\'' {
+                if j >= n || s[j] == '\n' { fail CErr { line, msg: "unterminated character literal" } }
+                let u = unit(s, j, line)?
+                encode(mut bytes, u, w, line)?
+                count += 1
+                j = u.next
+            }
+            if count == 0 { fail CErr { line, msg: "empty character literal" } }
+            let v: u64 = 0
+            if w > 1 {
+                if bytes.len() != w { fail CErr { line, msg: "wide character literal needs exactly one character" } }
+                for k in 0..w { v = v | (bytes[k].to_u64() << (k * 8)) }
+                v = norm(v, c.ty(pre.0))
+            } else if bytes.len() == 1 { v = norm(bytes[0].to_u64(), c.ty(TY_CHAR)) } else {
+                // Several characters pack big-endian into an int, as Clang and GCC do.
+                if bytes.len() > 4 { fail CErr { line, msg: "character literal is too long" } }
+                for b in bytes { v = (v << 8) | b.to_u64() }
+                v = norm(v, c.ty(TY_INT))
+            }
+            c.toks.push(Tok { k: .Int, id: if w > 1 { pre.0 } else { TY_INT }, v, line })
+            i = j + 1
             continue
         }
-        if ch == '"' {
-            let j = i + 1
+        if quote == '"' {
+            let el = pre.0
+            let last = c.toks.len()
+            let join = last > 0 && c.toks[last - 1].k is .Str
+            // Adjacent literals join; a plain one takes the other's encoding.
+            if join {
+                let k = c.toks[last - 1].id.to_u64()
+                if el == TY_CHAR { el = c.str_ty[k] }
+                if c.str_ty[k] == TY_CHAR && el != TY_CHAR { c.widen(k, el, line)? }
+                if c.str_ty[k] != el { fail CErr { line, msg: "adjacent strings have different encodings" } }
+            }
+            let w = c.size(el)
+            let j = i + pre.1 + 1
             let buf: Vec<u8> = []
             while peek(s, j) != '"' {
                 if j >= n || s[j] == '\n' { fail CErr { line, msg: "unterminated string" } }
-                let r = escape(s, j, line)?
-                buf.push(r.0.to_u8())
-                j = r.1
+                let u = unit(s, j, line)?
+                encode(mut buf, u, w, line)?
+                j = u.next
             }
             i = j + 1
-            // Adjacent literals join.
-            let last = c.toks.len()
-            if last > 0 && c.toks[last - 1].k is .Str {
+            if join {
                 let k = c.toks[last - 1].id.to_u64()
                 for b in buf { c.strs[k].push(b) }
             } else {
-                c.strs.push(buf)
+                c.add_str(buf, el)
                 c.toks.push(Tok { k: .Str, id: (c.strs.len() - 1).to_u32(), line })
             }
             continue
@@ -236,7 +307,6 @@ pub fn Cc.lex(mut c: Cc, s: [u8]) fails { CErr } {
         if is_id(ch) {
             let j = i
             while j < n && is_id(s[j]) { j += 1 }
-            if peek(s, j) == '"' || peek(s, j) == '\'' { fail CErr { line, msg: "wide and unicode literals are not supported" } }
             let id = c.intern(text(s[i..j], line)?)
             i = j
             if id == K_EXTENSION { continue }
@@ -256,6 +326,22 @@ pub fn Cc.lex(mut c: Cc, s: [u8]) fails { CErr } {
         if !took { fail CErr { line, msg: "stray character in program" } }
     }
     c.toks.push(Tok { k: .Eof, line })
+}
+
+pub fn Cc.add_str(mut c: Cc, move b: Vec<u8>, el: u32) { c.strs.push(b); c.str_ty.push(el) }
+/// Re-encodes narrow string `k` for a wide neighbour.
+priv fn Cc.widen(mut c: Cc, k: u64, el: u32, line: u32) fails { CErr } {
+    let old = std.mem.take(mut c.strs[k])
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < old.len() {
+        // Escapes were already decoded, so a backslash here is an ordinary character.
+        let u = if old[i] == 92 { Unit { v: 92, raw: false, next: i + 1 } } else { unit(old.view_of(), i, line)? }
+        encode(mut out, u, c.size(el), line)?
+        i = u.next
+    }
+    c.strs[k] = out
+    c.str_ty[k] = el
 }
 
 priv fn exp_before(s: [u8], from: u64, j: u64) -> bool {

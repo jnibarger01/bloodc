@@ -2,7 +2,7 @@
 namespace bloodc
 
 @derive(Copy)
-pub struct Stor { is_typedef: bool = false, is_static: bool = false, is_extern: bool = false, is_inline: bool = false }
+pub struct Stor { is_typedef: bool = false, is_static: bool = false, is_extern: bool = false, is_inline: bool = false, is_tls: bool = false }
 @derive(Copy)
 pub struct Dcl { ty: u32, name: u32 }
 
@@ -31,7 +31,7 @@ pub fn Cc.name(mut c: Cc) -> u32 fails { CErr } {
 pub fn Cc.is_type(c: Cc) -> bool {
     let t = c.tk()
     if t.k is .Name { let h = c.head[t.id.to_u64()]; return h != 0 && c.binds[h.to_u64()].k is .Typedef }
-    t.k is .Punct && ((t.id >= K_VOID && t.id <= K_NORETURN) || t.id == K_TYPEOF || t.id == K_ATTRIBUTE)
+    t.k is .Punct && ((t.id >= K_VOID && t.id <= K_NORETURN) || (t.id >= K_ALIGNAS && t.id <= K_TYPEOF) || t.id == K_ATTRIBUTE)
 }
 
 /// Reads `__attribute__((..))` groups. Layout-changing attributes are honoured or refused; the
@@ -47,8 +47,31 @@ pub fn Cc.attrs(mut c: Cc) fails { CErr } {
             if s == "packed" || s == "__packed__" { c.at_packed = true }
             if s == "weak" || s == "__weak__" { c.at_weak = true }
             if s == "noreturn" || s == "__noreturn__" { c.at_noreturn = true }
-            for bad in ["vector_size", "__vector_size__", "alias", "__alias__", "cleanup", "__cleanup__", "constructor", "__constructor__", "destructor", "ms_abi", "section", "__section__"] {
+            if s == "vector_size" || s == "__vector_size__" {
+                c.want(P_LPAREN)?
+                c.at_vector = c.const_int()?
+                c.want(P_RPAREN)?
+                continue
+            }
+            for bad in ["alias", "__alias__", "cleanup", "__cleanup__", "ms_abi", "ifunc", "__ifunc__"] {
                 if s == bad { fail c.err("attribute '$s' is not supported") }
+            }
+            if s == "transparent_union" || s == "__transparent_union__" { c.at_tu = true }
+            if s == "constructor" || s == "__constructor__" || s == "destructor" || s == "__destructor__" {
+                let p: u64 = 65535
+                if c.eat(P_LPAREN) { p = c.const_int()?; c.want(P_RPAREN)? }
+                if s == "constructor" || s == "__constructor__" { c.at_ctor = .Some(p) } else { c.at_dtor = .Some(p) }
+                continue
+            }
+            if s == "used" || s == "__used__" || s == "retain" { c.at_keep = true }
+            if s == "section" || s == "__section__" {
+                c.want(P_LPAREN)?
+                let t = c.tk()
+                if !(t.k is .Str) { fail c.err("expected a section name") }
+                c.pos += 1
+                c.want(P_RPAREN)?
+                c.at_section = c.strs[t.id.to_u64()].view_of().to_str() ?? ""
+                continue
             }
             if s == "mode" || s == "__mode__" {
                 c.want(P_LPAREN)?
@@ -62,7 +85,8 @@ pub fn Cc.attrs(mut c: Cc) fails { CErr } {
             if c.is(P_LPAREN) {
                 if s == "aligned" || s == "__aligned__" {
                     c.pos += 1
-                    c.at_align = c.const_int()?
+                    let v = c.const_int()?
+                    c.set_align(v)?
                     c.want(P_RPAREN)?
                 } else {
                     let d: u64 = 0
@@ -81,8 +105,36 @@ pub fn Cc.attrs(mut c: Cc) fails { CErr } {
     }
 }
 
+priv fn Cc.set_align(mut c: Cc, v: u64) fails { CErr } {
+    if v != 0 && ((v & (v - 1)) != 0 || v > 65536) { fail c.err("alignment must be a small power of two") }
+    if v > c.at_align { c.at_align = v }
+}
+/// `_Alignas(N)` or `_Alignas(type)`.
+priv fn Cc.alignas(mut c: Cc) fails { CErr } {
+    c.want(P_LPAREN)?
+    let v: u64 = 0
+    if c.is_type() { let t = c.type_name()?; v = c.ty(t).align } else { v = c.const_int()? }
+    c.want(P_RPAREN)?
+    c.set_align(v)?
+}
+/// Whether BCIR has atomic operations for `ty`.
+pub fn Cc.lock_free(c: Cc, ty: u32) -> bool { let t = c.ty(ty); (t.is_int() || t.k is .Ptr) && t.size <= 8 }
+/// Floats can be loaded and stored atomically, but not updated.
+pub fn Cc.atomic_word(c: Cc, ty: u32) -> bool { c.lock_free(ty) || c.k(ty) is .F32 | .F64 }
+pub fn Cc.atomic(mut c: Cc, ty: u32) -> u32 fails { CErr } {
+    if !c.atomic_word(ty) { fail c.err("_Atomic is only supported for scalars of at most 8 bytes") }
+    c.make_variant(ty, false, false, true, 0)
+}
+
 /// Applies a pending `mode(..)` attribute, which resizes an integer type but keeps its sign.
 pub fn Cc.moded(mut c: Cc, ty: u32) -> u32 fails { CErr } {
+    if c.at_vector != 0 {
+        // Enough to declare a vector and take its size; computing with one is refused.
+        let n = c.at_vector
+        c.at_vector = 0
+        c.types.push(Ty { k: .Struct, size: n, align: n, opaque: true })
+        return (c.types.len() - 1).to_u32()
+    }
     if c.at_mode == 0 { return ty }
     let t = c.ty(ty)
     if !t.is_int() { fail c.err("mode attribute on a non-integer type") }
@@ -106,6 +158,7 @@ pub fn Cc.declspec(mut c: Cc, mut st: Stor) -> u32 fails { CErr } {
     let ty: u32 = NOSYM
     let vol = false
     let cst = false
+    let atm = false
     let signed = false
     let uns = false
     let longs = 0u64
@@ -128,6 +181,11 @@ pub fn Cc.declspec(mut c: Cc, mut st: Stor) -> u32 fails { CErr } {
         else if t.id == K_NORETURN { c.at_noreturn = true }
         else if t.id == K_VOLATILE { vol = true }
         else if t.id == K_CONST { cst = true }
+        else if t.id == K_THREAD_LOCAL { st.is_tls = true }
+        else if t.id == K_ALIGNAS { c.alignas()? }
+        else if t.id == K_ATOMIC {
+            if c.eat(P_LPAREN) { let b = c.type_name()?; ty = c.atomic(b)?; c.want(P_RPAREN)? } else { atm = true }
+        }
         else if t.id == K_REGISTER || t.id == K_AUTO || t.id == K_RESTRICT { continue }
         else if t.id == K_STRUCT || t.id == K_UNION { ty = c.struct_spec(t.id == K_UNION)? }
         else if t.id == K_ENUM { ty = c.enum_spec()? }
@@ -147,12 +205,14 @@ pub fn Cc.declspec(mut c: Cc, mut st: Stor) -> u32 fails { CErr } {
         ty = if base == K_VOID { TY_VOID } else if base == K_BOOL { TY_BOOL } else if base == K_FLOAT { TY_F32 }
             else if base == K_DOUBLE { if longs == 0 { TY_F64 } else { TY_F80 } }
             else if base == K_CHAR { if uns { TY_UCHAR } else if signed { TY_SCHAR } else { TY_CHAR } }
+            else if base == K_INT128 { if uns { TY_U128 } else { TY_I128 } }
             else if short { if uns { TY_USHORT } else { TY_SHORT } }
             else if longs == 1 { if uns { TY_ULONG } else { TY_LONG } }
             else if longs == 2 { if uns { TY_ULLONG } else { TY_LLONG } }
             else if longs == 0 { if uns { TY_UINT } else { TY_INT } }
             else { fail c.err("invalid combination of type specifiers") }
     }
+    if atm { ty = c.atomic(ty)? }
     c.qualify(ty, vol, cst)
 }
 
@@ -207,8 +267,11 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
     if c.types[id.to_u64()].done { fail c.err("struct redefined") }
 
     let ms: Vec<Mem> = []
+    let outer = c.in_struct
+    c.in_struct = true
     let aligns: Vec<u64> = []
     while !c.is(P_RBRACE) {
+        if c.eat(K_STATIC_ASSERT) { c.static_assert()?; continue }
         let st = Stor {}
         c.at_align = 0
         let base = c.declspec(mut st)?
@@ -224,6 +287,7 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
             if c.eat(P_COLON) {
                 m.width = c.const_int()?
                 m.is_bf = true
+                if c.size(m.ty) > 8 { fail c.err("__int128 bit-fields are not supported") }
                 if !c.ty(m.ty).is_int() || m.width > c.size(m.ty) * 8 { fail c.err("invalid bit-field") }
             }
             c.attrs()?
@@ -235,9 +299,11 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
         c.want(P_SEMI)?
     }
     c.want(P_RBRACE)?
+    c.in_struct = outer
     c.at_packed = false
     c.at_align = 0
     c.attrs()?
+    if c.at_tu { c.at_tu = false; c.types[id.to_u64()].tu = is_union }
     let packed = c.at_packed
     let align: u64 = if c.at_align > 1 { c.at_align } else { 1 }
     let bits: u64 = 0
@@ -297,6 +363,8 @@ pub fn Cc.find_mem(c: Cc, ty: u32, name: u32) -> Option<Found> {
 /// Parses a declarator. A nested one is read twice: once to find its end, then with its real type.
 pub fn Cc.declarator(mut c: Cc, from: u32) -> Dcl fails { CErr } {
     let ty = from
+    let param = c.param_arr
+    c.param_arr = false
     c.attrs()?
     while c.eat(P_STAR) {
         ty = c.ptr(ty)
@@ -304,6 +372,7 @@ pub fn Cc.declarator(mut c: Cc, from: u32) -> Dcl fails { CErr } {
             if c.eat(K_RESTRICT) { continue }
             if c.eat(K_CONST) { ty = c.qualify(ty, false, true); continue }
             if c.eat(K_VOLATILE) { ty = c.qualify(ty, true, false); continue }
+            if c.is(K_ATOMIC) && !c.is_next(P_LPAREN) { c.pos += 1; ty = c.atomic(ty)?; continue }
             if c.is(K_ATTRIBUTE) { c.attrs()?; continue }
             break
         }
@@ -311,33 +380,78 @@ pub fn Cc.declarator(mut c: Cc, from: u32) -> Dcl fails { CErr } {
     if c.is(P_LPAREN) {
         let start = c.pos
         c.pos += 1
+        // Attributes may open either a nested declarator or a parameter list.
+        let (packed, align) = (c.at_packed, c.at_align)
+        c.attrs()?
         let nested = !c.is_type() && !c.is(P_RPAREN)
         c.pos = start
+        c.at_packed = packed
+        c.at_align = align
         if nested {
             c.pos += 1
+            c.param_arr = param
+            let mark = c.vla_code.len()
             let _ = c.declarator(TY_INT)?
+            c.vla_code.truncate(mark)
             c.want(P_RPAREN)?
-            ty = c.suffix(ty)?
+            ty = c.suffix(ty, false)?
             let end = c.pos
             c.pos = start + 1
+            c.param_arr = param
             let d = c.declarator(ty)?
             c.pos = end
             return d
         }
     }
     let name: u32 = if c.tk().k is .Name { c.name()? } else { 0 }
-    ty = c.suffix(ty)?
+    ty = c.suffix(ty, param)?
     Dcl { ty, name }
 }
 
-priv fn Cc.suffix(mut c: Cc, ty: u32) -> u32 fails { CErr } {
+/// `param` marks the outermost array of a parameter, which becomes a pointer: it alone may carry
+/// qualifiers, and its bound does not matter.
+priv fn Cc.suffix(mut c: Cc, ty: u32, param: bool) -> u32 fails { CErr } {
     if c.eat(P_LBRACK) {
-        while c.eat(K_STATIC) || c.eat(K_CONST) || c.eat(K_RESTRICT) || c.eat(K_VOLATILE) {}
+        if param {
+            loop {
+                if c.eat(K_STATIC) || c.eat(K_RESTRICT) { continue }
+                if c.eat(K_CONST) { c.arr_cst = true; continue }
+                if c.eat(K_VOLATILE) { c.arr_vol = true; continue }
+                break
+            }
+        }
         let n = OPEN
-        if !c.is(P_RBRACK) { n = c.const_int()? }
+        let bound: u32 = 0
+        if param && c.is(P_STAR) && c.is_next(P_RBRACK) { c.pos += 1 }
+        else if param && !c.is(P_RBRACK) {
+            let e = c.assign_expr()?
+            if c.has_effects(e) { fail c.err("side effects in a parameter's array bound are not supported") }
+            if c.at(e).k is .Num { n = c.at(e).v }
+        }
+        else if c.is(P_STAR) && c.is_next(P_RBRACK) { c.pos += 1; bound = c.num(0, TY_ULONG) }
+        else if !c.is(P_RBRACK) {
+            let e = c.assign_expr()?
+            let v = c.rv(e)
+            if c.at(v).k is .Num { n = c.at(v).v } else if c.addr_const(v) is .Some(a) && a.sym == NOSYM { n = a.off }
+            else if c.depth == 0 || c.in_static || c.in_struct { fail c.err("expected an integer constant expression") }
+            else { if !c.nty(v).is_int() { fail c.err("array size is not an integer") }; bound = v }
+            if bound == 0 && n.cast_signed() < 0 { fail c.err("array size is negative") }
+        }
         c.want(P_RBRACK)?
-        let el = c.suffix(ty)?
+        let el = c.suffix(ty, false)?
         if !c.ty(el).done { fail c.err("array of incomplete type") }
+        if bound != 0 || (c.ty(el).vsize != 0 && n != OPEN) {
+            // The byte size is computed once, where the declarator is reached.
+            let so = c.new_obj(Obj { name: 0, ty: TY_ULONG, sym: NOSYM, defined: true })
+            if !c.in_params { c.objs[so.to_u64()].loc = c.f.slot(8, 8) }
+            let cnt = if bound != 0 { c.cast(bound, TY_ULONG) } else { c.num(n, TY_ULONG) }
+            let es = c.size_node(el)
+            let total = c.bin(.Mul, cnt, es)?
+            let l = c.use_obj(so)
+            let set = c.assign_init(l, total)?
+            c.vla_code.push(set)
+            return c.vla(el, so)
+        }
         return c.array(el, n)
     }
     if !c.eat(P_LPAREN) { return ty }
@@ -345,29 +459,58 @@ priv fn Cc.suffix(mut c: Cc, ty: u32) -> u32 fails { CErr } {
     let ps: Vec<Prm> = []
     let variadic = false
     let noproto = false
+    let vset: u32 = 0
     if c.eat(P_RPAREN) { noproto = true }
     else if c.is(K_VOID) && c.is_next(P_RPAREN) { c.pos += 2 }
     else {
         c.enter()
+        let outer = c.in_params
+        let code = std.mem.take(mut c.vla_code)
+        c.in_params = true
         loop {
             if c.eat(P_ELLIPSIS) { variadic = true; break }
             if !c.is_type() { fail c.err("K&R parameter lists are not supported") }
             let st = Stor {}
             let b = c.declspec(mut st)?
+            c.param_arr = true
+            c.arr_vol = false
+            c.arr_cst = false
             let d = c.declarator(b)?
+            c.param_arr = false
             c.attrs()?
             let pt = c.ty(d.ty)
-            let t = if pt.k is .Arr { c.ptr(pt.base) } else if pt.k is .Func { c.ptr(d.ty) } else { d.ty }
-            ps.push(Prm { name: d.name, ty: t })
+            let t = if pt.k is .Arr { let q = c.ptr(pt.base); c.qualify(q, c.arr_vol, c.arr_cst) } else if pt.k is .Func { c.ptr(d.ty) } else { d.ty }
+            let p = Prm { name: d.name, ty: t }
+            // Later parameters may name this one, as in `int n, int a[n]`.
+            if d.name != 0 { p.obj = c.new_obj(Obj { name: d.name, ty: t, sym: NOSYM, defined: true }); c.bind(d.name, .Obj, p.obj, 0) }
+            ps.push(p)
             if !c.eat(P_COMMA) { break }
         }
         c.leave()
+        c.in_params = outer
+        let mine = std.mem.replace(mut c.vla_code, move code)
+        if mine.len() != 0 { c.vsets.push(mine); vset = (c.vsets.len() - 1).to_u32() }
         c.want(P_RPAREN)?
     }
     let m0 = c.prms.len().to_u32()
     for p in ps { c.prms.push(p) }
-    c.types.push(Ty { k: .Func, size: 1, align: 1, base: ty, m0, mn: ps.len().to_u32(), variadic, noproto })
+    c.types.push(Ty { k: .Func, size: 1, align: 1, base: ty, m0, mn: ps.len().to_u32(), variadic, noproto, vset })
     (c.types.len() - 1).to_u32()
+}
+
+/// The size of `ty` as an expression: a constant unless it is a variable-length array.
+pub fn Cc.size_node(mut c: Cc, ty: u32) -> u32 {
+    let t = c.ty(ty)
+    if t.vsize == 0 { return c.num(t.size, TY_ULONG) }
+    c.use_obj(t.vsize - 1)
+}
+/// Wraps `n` so that pending array-size computations run first.
+pub fn Cc.sized(mut c: Cc, n: u32) -> u32 {
+    let r = n
+    let code = std.mem.take(mut c.vla_code)
+    let i = code.len()
+    while i > 0 { i -= 1; r = c.nd(Nd { k: .Comma, a: code[i], b: r, ty: c.at(r).ty }) }
+    r
 }
 
 pub fn Cc.type_name(mut c: Cc) -> u32 fails { CErr } {

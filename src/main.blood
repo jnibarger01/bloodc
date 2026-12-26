@@ -2,6 +2,8 @@
 /// everything between those two steps happens here.
 namespace bloodc
 
+/// Kept in step with package.blood.
+priv const VERSION: str = "0.2.0"
 priv const USAGE: str = """
     usage: bloodc [options] file...
       -o FILE          output path
@@ -29,37 +31,50 @@ priv fn run(argv: Vec<str>, verbose: bool) -> str needs { std.sys.Process, std.s
 }
 
 /// Compiles preprocessed C to LLVM IR.
-pub fn translate(src: [u8]) -> std.bytes.Bytes fails { Diag } {
+pub fn translate(src: [u8], opt: bcir.llvm.Options) -> std.bytes.Bytes fails { Diag } {
     let c = Cc.new()
     try { c.lex(src)?; c.unit()? } catch { e => { let m = c.show_err(e); fail Diag { text: m } } }
-    bcir.llvm.emit(c.m)
+    bcir.llvm.emit(c.m, opt)
 }
 pub struct Diag { text: str }
 
-priv struct Opts { out: str, inputs: Vec<str>, pp: Vec<str>, ld: Vec<str>, opt: str, std: str, c: bool, s: bool, e: bool, v: bool }
+priv struct Opts { out: str, inputs: Vec<str>, pp: Vec<str>, ld: Vec<str>, opt: str, std: str, c: bool, s: bool, e: bool, v: bool, version: bool, fp: bool, pic: bool, dep: Vec<str> }
+
+/// Flags that ask for what BloodC already does, or that only tune optimization or debugging.
+priv fn ignorable(x: str) -> bool {
+    for f in ["-fwrapv", "-fno-strict-overflow", "-fno-strict-aliasing", "-mno-omit-leaf-frame-pointer", "-fno-semantic-interposition", "-fvisibility=hidden", "-fvisibility=default", "-fPIE", "-fpie", "-fno-common", "-fno-plt", "-fno-lto", "-fdiagnostics-color=always", "-m64", "-ffp-contract=off"] { if x == f { return true } }
+    false
+}
 
 priv fn parse_args(a: Vec<str>) -> Opts fails { Fail } {
-    let o = Opts { out: "", inputs: [], pp: [], ld: [], opt: "-O0", std: "-std=gnu11", c: false, s: false, e: false, v: false }
+    let o = Opts { out: "", inputs: [], pp: [], ld: [], opt: "-O0", std: "-std=gnu11", c: false, s: false, e: false, v: false, version: false, fp: false, pic: false, dep: [] }
     let i: u64 = 0
     while i < a.len() {
         let x = a[i].clone()
         i += 1
         if x == "-c" { o.c = true } else if x == "-S" { o.s = true } else if x == "-E" { o.e = true } else if x == "-v" { o.v = true }
-        else if x == "-o" || x == "-include" || x == "-isystem" || x == "-D" || x == "-U" || x == "-I" || x == "-L" {
+        else if x == "-o" || x == "-include" || x == "-isystem" || x == "-D" || x == "-U" || x == "-I" || x == "-L" || x == "-Xlinker" || x == "-MF" || x == "-MT" || x == "-MQ" || x == "-iquote" || x == "-idirafter" {
             if i >= a.len() { fail Fail.Msg("bloodc: $x needs an argument") }
             let y = a[i].clone()
             i += 1
-            if x == "-o" { o.out = y } else if x == "-L" { o.ld.push(x); o.ld.push(y) } else { o.pp.push(x); o.pp.push(y) }
+            if x == "-o" { o.out = y } else if x == "-L" || x == "-Xlinker" { o.ld.push(x); o.ld.push(y) } else { o.pp.push(x); o.pp.push(y) }
         }
         else if x == "-O" { o.opt = "-O1" }
         else if x.starts_with("-O") { o.opt = x }
         else if x.starts_with("-std=") { o.std = x }
         else if x.starts_with("-D") || x.starts_with("-U") || x.starts_with("-I") { o.pp.push(x) }
-        else if x.starts_with("-l") || x.starts_with("-L") || x.starts_with("-Wl,") || x == "-pthread" || x == "-static" || x.ends_with(".o") || x.ends_with(".a") || x.ends_with(".so") { o.ld.push(x) }
-        else if x.starts_with("-W") || x == "-w" || x == "-g" || x == "-fPIC" || x == "-fno-strict-aliasing" || x == "-fwrapv" { continue }
-        else if x.ends_with(".c") || x.ends_with(".i") { o.inputs.push(x) }
+        else if x.starts_with("-l") || x.starts_with("-L") || x.starts_with("-Wl,") || x == "-pthread" || x == "-static" || x == "-rdynamic" || x == "-pie" || x == "-no-pie" || x == "-s" || x == "-shared" || x.starts_with("-fuse-ld=") || x.ends_with(".o") || x.ends_with(".a") || x.ends_with(".so") { o.ld.push(x) }
+        else if x.starts_with("-W") || x == "-w" || x.starts_with("-g") || x == "-pipe" || x == "-pedantic" { continue }
+        else if x == "-MD" || x == "-MMD" || x == "-MP" || x == "-nostdinc" || x == "-undef" { o.pp.push(x) }
+        else if x == "-fno-omit-frame-pointer" { o.fp = true }
+        else if x == "-fomit-frame-pointer" { o.fp = false }
+        else if x == "-fPIC" || x == "-fpic" { o.pic = true; o.pp.push(x) }
+        else if ignorable(x) { continue }
+        else if x == "--version" { o.version = true }
+        else if x.ends_with(".c") || x.ends_with(".i") || x.ends_with(".S") || x.ends_with(".s") { o.inputs.push(x) }
         else { fail Fail.Msg("bloodc: unknown option or file type '$x'") }
     }
+    if o.version { return o }
     if o.inputs.len() == 0 && o.ld.len() == 0 { fail Fail.Msg(USAGE) }
     if o.out.len() != 0 && (o.c || o.s || o.e) && o.inputs.len() > 1 { fail Fail.Msg("bloodc: -o with several inputs needs a link step") }
     o
@@ -73,25 +88,43 @@ priv fn stem(p: str) -> str {
 
 priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { Fail, std.sys.IoError } {
     let o = parse_args(std.os.args())?
+    if o.version { std.sys.Stdio.write_out("bloodc $VERSION (C11 subset, x86_64-unknown-linux-gnu, LLVM backend via clang)\n")?; return }
     let objs: Vec<str> = []
     let temps: Vec<str> = []
     for f in o.inputs {
         let src: str = ""
+        if f.ends_with(".S") || f.ends_with(".s") {
+            // Assembler input is not C; the host assembler takes it as is.
+            if o.s || o.e { fail Fail.Msg("bloodc: $f is already assembly") }
+            let obj = if o.c && o.out.len() != 0 { o.out.clone() } else if o.out.len() != 0 { "${o.out}.${stem(f)}.o" } else { "${stem(f)}.o" }
+            let cc: Vec<str> = ["clang", "-c"]
+            for x in o.pp { cc.push(x.clone()) }
+            cc.push(f.clone())
+            cc.push("-o")
+            cc.push(obj.clone())
+            let _ = run(cc, o.v)?
+            if !o.c { temps.push(obj.clone()) }
+            objs.push(obj)
+            continue
+        }
         if f.ends_with(".i") { src = try { std.sys.Fs.read_text(f)? } catch { _ => fail Fail.Msg("bloodc: cannot read $f") } } else {
             // Only advertise what this compiler implements. Claiming to be Clang makes glibc use
-            // _Float128, and 128-bit integers are not supported either.
-            let argv: Vec<str> = ["clang", "-E", o.std.clone(), "-U__SIZEOF_INT128__", "-U__SIZEOF_FLOAT128__", "-U__FLOAT128__", "-U__clang__", "-U__clang_major__", "-U__clang_minor__", "-U__clang_patchlevel__", "-U__clang_version__", "-D__BLOODC__=1"]
+            // _Float128, and vector types are not supported either.
+            let argv: Vec<str> = ["clang", "-E", o.std.clone(), "-U__SIZEOF_FLOAT128__", "-U__FLOAT128__", "-U__clang__", "-U__clang_major__", "-U__clang_minor__", "-U__clang_patchlevel__", "-U__clang_version__", "-U__MMX__", "-U__SSE__", "-U__SSE2__", "-U__SSE_MATH__", "-U__SSE2_MATH__", "-D__BLOODC__=1"]
             for x in o.pp { argv.push(x.clone()) }
             argv.push(f.clone())
             src = run(argv, o.v)?
         }
         if o.e { std.sys.Stdio.write_out(src)?; continue }
-        let ll = try { translate(src)? } catch { Diag { text } => fail Fail.Msg(text.clone()) }
+        let ll = try { translate(src, bcir.llvm.Options { pic: o.pic, frame_pointer: o.fp })? } catch { Diag { text } => fail Fail.Msg(text.clone()) }
         let base = if o.out.len() != 0 && (o.s || o.c) { o.out.clone() } else if o.out.len() != 0 { "${o.out}.${stem(f)}.o" } else { "${stem(f)}.${if o.s { "ll" } else { "o" }}" }
         if o.s { if base == "-" { std.sys.Stdio.write_out(ll.view_of())? } else { std.sys.Fs.write_atomic(base, ll.view_of())? }; continue }
         let tmp = "$base.tmp.ll"
         std.sys.Fs.write_atomic(tmp, ll.view_of())?
-        let r = try run(["clang", "-c", "-Wno-override-module", o.opt.clone(), tmp.clone(), "-o", base.clone()], o.v)
+        let cc: Vec<str> = ["clang", "-c", "-Wno-override-module", o.opt.clone(), tmp.clone(), "-o", base.clone()]
+        if o.pic { cc.push("-fPIC") }
+        if o.fp { cc.push("-fno-omit-frame-pointer"); cc.push("-mno-omit-leaf-frame-pointer") }
+        let r = try run(cc, o.v)
         std.sys.Fs.remove(tmp)?
         match r { .Err(e) => match e { Fail.Msg(m) => fail Fail.Msg(m.clone()) }, .Ok(_) => () }
         if !o.c { temps.push(base.clone()) }

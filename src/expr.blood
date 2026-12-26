@@ -75,10 +75,20 @@ pub fn Cc.cast(mut c: Cc, n: u32, to: u32) -> u32 {
     let x = c.at(n)
     if c.unvol(x.ty) == ty { return n }
     let t = c.ty(ty)
-    if x.k is .Num && (t.is_int() || t.k is .Ptr) { return c.num(norm(x.v, t), ty) }
+    // 128-bit values are never folded: a node holds 64 bits.
+    if x.k is .Num && (t.is_int() || t.k is .Ptr) && t.size <= 8 { return c.num(norm(x.v, t), ty) }
     if x.k is .Num && t.k is .F64 {
         let f = if c.ty(x.ty).signed { x.v.cast_signed().to_f64() } else { x.v.to_f64() }
         return c.nd(Nd { k: .Flt, ty, v: f.to_bits() })
+    }
+    if x.k is .Flt && t.is_int() && t.size <= 8 {
+        let f = std.f64.from_bits(x.v)
+        if t.k is .Bool { return c.num(if f != 0.0 { 1 } else { 0 }, ty) }
+        // Out-of-range conversions are undefined; leave those to run time.
+        if f > -9223372036854775808.0 && f < 9223372036854775807.0 {
+            let v = f.to_i64().cast_unsigned()
+            if norm(v, t) == v && (t.signed || v.cast_signed() >= 0) { return c.num(v, ty) }
+        }
     }
     c.nd(Nd { k: .Cast, a: n, ty })
 }
@@ -132,15 +142,18 @@ priv fn fold(k: N, a: u64, b: u64, t: Ty) -> Option<u64> {
 }
 
 priv fn Cc.is_null(c: Cc, n: u32) -> bool { let x = c.at(n); x.k is .Num && x.v == 0 }
-priv fn Cc.elem_size(c: Cc, p: u32) -> u64 fails { CErr } {
-    let e = c.ty(c.nty(p).base)
-    if !e.done { fail c.err("arithmetic on a pointer to an incomplete type") }
-    e.size
+/// Size of what `p` points to, as an expression.
+priv fn Cc.elem_size(mut c: Cc, p: u32) -> u32 fails { CErr } {
+    let b = c.nty(p).base
+    if !c.ty(b).done { fail c.err("arithmetic on a pointer to an incomplete type") }
+    c.size_node(b)
 }
 priv fn Cc.padd(mut c: Cc, p: u32, i: u32, neg: bool) -> u32 fails { CErr } {
     if !c.nty(i).is_int() { fail c.err("pointer arithmetic needs an integer") }
-    let sz = c.elem_size(p)?
+    let sn = c.elem_size(p)?
+    let sz: u64 = if c.at(sn).k is .Num { c.at(sn).v } else { 1 }
     let idx = c.cast(i, if c.nty(i).signed || c.nty(i).size < 8 { TY_LONG } else { TY_ULONG })
+    if !(c.at(sn).k is .Num) { let s = c.cast(sn, TY_LONG); let k = c.cast(idx, TY_LONG); idx = c.bin(.Mul, k, s)? }
     if neg { idx = c.bin(.Sub, c.num(0, TY_LONG), idx)? }
     c.nd(Nd { k: .PtrAdd, a: p, b: idx, v: sz, ty: c.unvol(c.at(p).ty) })
 }
@@ -155,7 +168,13 @@ pub fn Cc.bin(mut c: Cc, k: N, l: u32, r: u32) -> u32 fails { CErr } {
         if tb.k is .Ptr { return c.padd(b, a, false)? }
     }
     if k is .Sub && ta.k is .Ptr {
-        if tb.k is .Ptr { let sz = c.elem_size(a)?; return c.nd(Nd { k: .PtrDiff, a, b, v: sz, ty: TY_LONG }) }
+        if tb.k is .Ptr {
+            let sz = c.elem_size(a)?
+            if c.at(sz).k is .Num { return c.nd(Nd { k: .PtrDiff, a, b, v: c.at(sz).v, ty: TY_LONG }) }
+            let d = c.nd(Nd { k: .PtrDiff, a, b, v: 1, ty: TY_LONG })
+            let s = c.cast(sz, TY_LONG)
+            return c.bin(.Div, d, s)?
+        }
         return c.padd(a, b, true)?
     }
     let is_cmp = k is .Eq | .Ne | .Lt | .Le
@@ -174,15 +193,20 @@ pub fn Cc.bin(mut c: Cc, k: N, l: u32, r: u32) -> u32 fails { CErr } {
     let t = c.ty(ty)
     if t.is_flt() && (shift || k is .Rem | .And | .Or | .Xor) { fail c.err("invalid operands to binary operator") }
     let res = if is_cmp { TY_INT } else { ty }
-    if c.at(a).k is .Num && c.at(b).k is .Num && t.is_int() {
+    if c.at(a).k is .Num && c.at(b).k is .Num && t.is_int() && t.size <= 8 {
         if fold(k, c.at(a).v, c.at(b).v, t) is .Some(v) { return c.num(norm(v, c.ty(res)), res) }
+    }
+    if is_cmp && t.k is .F32 | .F64 {
+        if c.flt_const(a) is .Some(x) {
+            if c.flt_const(b) is .Some(y) { return c.num(one(match k { .Eq => x == y, .Ne => x != y, .Lt => x < y, _ => x <= y }), TY_INT) }
+        }
     }
     c.nd(Nd { k, a, b, ty: res })
 }
 
 priv fn Cc.is_lval(c: Cc, n: u32) -> bool {
     let x = c.at(n)
-    match x.k { .Var | .Deref => true, .Member => c.is_lval(x.a) || c.at(x.a).k is .Call | .Cond | .Comma | .Assign | .StmtExpr, .Comma => c.is_lval(x.b) && c.nty(n).k is .Arr | .Struct | .Union, _ => false }
+    match x.k { .Var | .Deref => true, .Member => c.is_lval(x.a) || c.at(x.a).k is .Call | .Cond | .Comma | .Assign | .StmtExpr, .Comma => c.is_lval(x.b) && (x.w == 1 || c.nty(n).k is .Arr | .Struct | .Union), _ => false }
 }
 pub fn Cc.assign(mut c: Cc, l: u32, r0: u32) -> u32 fails { CErr } {
     if c.is_lval(l) && c.nty(l).cst { fail c.err("assignment to a const object") }
@@ -264,9 +288,19 @@ pub fn Cc.cond(mut c: Cc) -> u32 fails { CErr } {
     if !c.eat(P_QUEST) { return q }
     q = c.truth(q)?
     let a: u32 = 0
-    let elvis = c.is(P_COLON)
-    if elvis { fail c.err("'?:' with an omitted operand is not supported") }
-    a = c.expr()?
+    let first: u32 = 0
+    if c.is(P_COLON) {
+        // GNU `a ?: b` evaluates `a` once, so it goes through a temporary.
+        a = q
+        if !(c.at(q).k is .Num) {
+            if c.depth == 0 || c.in_static { fail c.err("initializer is not constant") }
+            let t = c.auto_obj(0, c.unvol(c.at(q).ty), 0)
+            let l = c.use_obj(t)
+            first = c.assign_init(l, q)?
+            a = c.use_obj(t)
+            q = a
+        }
+    } else { a = c.expr()? }
     c.want(P_COLON)?
     let b = c.cond()?
     a = c.rv(a)
@@ -292,7 +326,8 @@ pub fn Cc.cond(mut c: Cc) -> u32 fails { CErr } {
     ty = c.unvol(ty)
     if ty != TY_VOID && !ta.is_agg() { a = c.cast(a, ty); b = c.cast(b, ty) }
     if c.at(q).k is .Num { return if c.at(q).v != 0 { a } else { b } }
-    c.nd(Nd { k: .Cond, a: q, b: a, c: b, ty })
+    let n = c.nd(Nd { k: .Cond, a: q, b: a, c: b, ty })
+    if first != 0 { c.nd(Nd { k: .Comma, a: first, b: n, ty }) } else { n }
 }
 
 @derive(Copy)
@@ -353,7 +388,8 @@ priv fn Cc.cast_expr(mut c: Cc) -> u32 fails { CErr } {
     if c.k(ty) is .Void { return c.nd(Nd { k: .Cast, a: n, ty: TY_VOID }) }
     if c.ty(ty).is_agg() && c.unvol(c.at(n).ty) == c.unvol(ty) { return n }
     c.convertible(n, ty)?
-    c.cast(n, ty)
+    let r = c.cast(n, ty)
+    c.sized(r)
 }
 
 priv fn Cc.unary(mut c: Cc) -> u32 fails { CErr } {
@@ -398,21 +434,31 @@ priv fn Cc.unary(mut c: Cc) -> u32 fails { CErr } {
         let e = c.cast_expr()?
         let n = c.truth(e)?
         if c.at(n).k is .Num { return c.num(if c.at(n).v == 0 { 1 } else { 0 }, TY_INT) }
+        if c.at(n).k is .Flt { return c.num(one(std.f64.from_bits(c.at(n).v) == 0.0), TY_INT) }
         return c.nd(Nd { k: .Not, a: n, ty: TY_INT })
     }
     if t.id == K_SIZEOF || t.id == K_ALIGNOF {
         c.pos += 1
         let ty: u32 = 0
+        let own: u64 = 0
         if c.paren_type() {
             let start = c.pos
             c.pos += 1
             ty = c.type_name()?
             c.want(P_RPAREN)?
             if c.is(P_LBRACE) { c.pos = start; let e = c.unary()?; ty = c.at(e).ty }
-        } else { let e = c.unary()?; ty = c.at(e).ty }
+        } else {
+            let e = c.unary()?
+            ty = c.at(e).ty
+            let r = c.at(e)
+            if r.k is .Var { own = c.objs[r.a.to_u64()].align }
+        }
         let x = c.ty(ty)
+        if own > x.align { x.align = own }
         if !x.done { fail c.err("sizeof an incomplete type") }
-        return c.num(if t.id == K_SIZEOF { x.size } else { x.align }, TY_ULONG)
+        if x.k is .Void | .Func || t.id == K_ALIGNOF { return c.num(if t.id == K_SIZEOF { 1 } else { x.align }, TY_ULONG) }
+        let n = c.size_node(ty)
+        return c.sized(n)
     }
     c.postfix()?
 }
@@ -458,19 +504,40 @@ priv fn Cc.postfix(mut c: Cc) -> u32 fails { CErr } {
     n
 }
 
+/// Passes scalar `a` where a `transparent_union` is expected, through the first member it fits.
+priv fn Cc.to_transparent(mut c: Cc, a: u32, u: u32) -> u32 fails { CErr } {
+    let t = c.ty(u)
+    let f = c.nty(a)
+    for i in t.m0..(t.m0 + t.mn) {
+        let m = c.mems[i.to_u64()]
+        let mt = c.ty(m.ty)
+        if !mt.is_scalar() || (mt.k is .Ptr) != (f.k is .Ptr || c.is_null(a)) { continue }
+        if mt.k is .Ptr && f.k is .Ptr && !(c.k(f.base) is .Void) && !(c.k(mt.base) is .Void) && c.unvol(mt.base) != c.unvol(f.base) { continue }
+        let o = c.auto_obj(0, u, 0)
+        let v = c.use_obj(o)
+        let l = c.nd(Nd { k: .Member, a: v, b: i, v: 0, ty: m.ty })
+        let s = c.assign_init(l, a)?
+        return c.nd(Nd { k: .Comma, a: s, b: v, ty: c.unvol(u) })
+    }
+    fail c.err("argument does not match any member of the transparent union")
+}
+
 priv fn Cc.call(mut c: Cc, f0: u32) -> u32 fails { CErr } {
     c.want(P_LPAREN)?
     let f = c.rv(f0)
     if !(c.nty(f).k is .Ptr) || !(c.k(c.nty(f).base) is .Func) { fail c.err("called object is not a function") }
     let ft = c.ty(c.nty(f).base)
+    if c.ty(ft.base).opaque { fail c.err("vector types are not supported in calls") }
     let first: u32 = 0
     let last: u32 = 0
     let i: u32 = 0
     while !c.is(P_RPAREN) {
         let a0 = c.assign_expr()?
         let a = c.rv(a0)
+        if c.nty(a).opaque { fail c.err("vector types are not supported in calls") }
         if i < ft.mn {
             let pt = c.prms[(ft.m0 + i).to_u64()].ty
+            if c.ty(pt).tu && c.nty(a).is_scalar() { a = c.to_transparent(a, pt)? }
             c.convertible(a, pt)?
             a = c.cast(a, pt)
         } else {
@@ -507,10 +574,10 @@ priv fn Cc.primary(mut c: Cc) -> u32 fails { CErr } {
             let h = c.head[t.id.to_u64()]
             let nm = c.names[t.id.to_u64()].clone()
             if h == 0 {
-                if nm.starts_with("__builtin_") || nm.starts_with("__atomic_") || nm.starts_with("__sync_") { return c.builtin(nm)? }
+                if nm.starts_with("__builtin_") || nm.starts_with("__atomic_") || nm.starts_with("__c11_atomic_") || nm.starts_with("__sync_") { return c.builtin(nm)? }
                 if nm == "_Generic" { return c.generic()? }
                 if nm == "__func__" || nm == "__FUNCTION__" || nm == "__PRETTY_FUNCTION__" {
-                    c.strs.push(std.bytes.of_str(c.names[c.fname.to_u64()]))
+                    c.add_str(std.bytes.of_str(c.names[c.fname.to_u64()]), TY_CHAR)
                     let o = c.str_obj((c.strs.len() - 1).to_u32())
                     return c.use_obj(o)
                 }
@@ -569,7 +636,7 @@ priv fn Cc.generic(mut c: Cc) -> u32 fails { CErr } {
 }
 
 /// A `next`-linked argument list of exactly `n` expressions, decayed.
-priv fn Cc.bargs(mut c: Cc, n: u64) -> Vec<u32> fails { CErr } {
+pub fn Cc.bargs(mut c: Cc, n: u64) -> Vec<u32> fails { CErr } {
     let out: Vec<u32> = []
     for i in 0..n {
         if i != 0 { c.want(P_COMMA)? }
@@ -632,15 +699,53 @@ priv fn Cc.builtin(mut c: Cc, nm: str) -> u32 fails { CErr } {
             return if r.1 is .BSwap { n } else { c.cast(n, TY_INT) }
         }
     }
-    if nm == "__atomic_load_n" || nm == "__atomic_store_n" {
-        let store = nm == "__atomic_store_n"
-        let a = c.bargs(if store { 3 } else { 2 })?
-        let t = c.nty(a[0])
-        if !(t.k is .Ptr) || !c.ty(t.base).is_scalar() || c.ty(t.base).is_flt() { fail c.err("unsupported atomic operand") }
-        let ty = c.unvol(t.base)
-        if store { let v = c.cast(a[1], ty); return c.nd(Nd { k: .AtomicStore, a: a[0], b: v, d: ty, ty: TY_VOID }) }
-        return c.nd(Nd { k: .AtomicLoad, a: a[0], ty })
+    if nm == "__builtin_frame_address" {
+        if c.const_int()? != 0 { fail c.err("only frame address 0 is supported") }
+        c.want(P_RPAREN)?
+        let p = c.ptr(TY_VOID)
+        return c.nd(Nd { k: .FrameAddr, ty: p })
     }
+    if nm == "__builtin_flt_rounds" { let _ = c.bargs(0)?; return c.nd(Nd { k: .FltRounds, ty: TY_INT }) }
+    if nm == "__builtin_signbit" || nm == "__builtin_signbitf" || nm == "__builtin_signbitl" {
+        let a = c.bargs(1)?
+        if !c.nty(a[0]).is_flt() { fail c.err("signbit needs a floating-point value") }
+        let v = c.cast(a[0], if nm == "__builtin_signbit" { c.unvol(c.at(a[0]).ty) } else if nm == "__builtin_signbitf" { TY_F32 } else { TY_F80 })
+        return c.nd(Nd { k: .SignBit, a: v, ty: TY_INT })
+    }
+    if nm == "__builtin_prefetch" {
+        // A hint: evaluate the address and drop it.
+        let e = c.assign_expr()?
+        while c.eat(P_COMMA) { let _ = c.assign_expr()? }
+        c.want(P_RPAREN)?
+        let v = c.rv(e)
+        return c.cast_void(v)
+    }
+    if nm == "__builtin_assume_aligned" {
+        let e = c.assign_expr()?
+        while c.eat(P_COMMA) { let _ = c.assign_expr()? }
+        c.want(P_RPAREN)?
+        let p = c.ptr(TY_VOID)
+        let v = c.rv(e)
+        return c.cast(v, p)
+    }
+    if nm == "__builtin_types_compatible_p" {
+        let a = c.type_name()?
+        c.want(P_COMMA)?
+        let b = c.type_name()?
+        c.want(P_RPAREN)?
+        return c.num(if c.same(c.unvol(a), c.unvol(b)) { 1 } else { 0 }, TY_INT)
+    }
+    if nm == "__builtin_choose_expr" {
+        let q = c.const_int()?
+        c.want(P_COMMA)?
+        let a = c.assign_expr()?
+        c.want(P_COMMA)?
+        let b = c.assign_expr()?
+        c.want(P_RPAREN)?
+        return if q != 0 { a } else { b }
+    }
+    if c.atomic_builtin(nm)? is .Some(n) { return n }
+    if c.overflow_builtin(nm)? is .Some(n) { return n }
     if nm.starts_with("__builtin_") {
         // `__builtin_memcpy` and friends mean the library function when it is declared.
         let plain = c.intern(nm[10..nm.len()].clone())

@@ -2,11 +2,11 @@
 namespace bloodc
 
 /// Spellings in token-id order; id 0 is reserved for "no name".
-pub const FIXED: [str; 89] = ["", "(", ")", "{", "}", "[", "]", ";", ",", ":", "?", "~", ".", "...", "->", "++", "--", "+", "-", "*", "/", "%", "&", "|", "^", "!", "=", "==", "!=", "<", ">", "<=", ">=", "<<", ">>", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "void", "_Bool", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "struct", "union", "enum", "typedef", "static", "extern", "register", "auto", "inline", "const", "volatile", "restrict", "_Noreturn", "if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "return", "goto", "sizeof", "_Alignof", "_Static_assert", "typeof", "__attribute__", "__asm__", "__extension__"]
+pub const FIXED: [str; 93] = ["", "(", ")", "{", "}", "[", "]", ";", ",", ":", "?", "~", ".", "...", "->", "++", "--", "+", "-", "*", "/", "%", "&", "|", "^", "!", "=", "==", "!=", "<", ">", "<=", ">=", "<<", ">>", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "void", "_Bool", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "struct", "union", "enum", "typedef", "static", "extern", "register", "auto", "inline", "const", "volatile", "restrict", "_Noreturn", "if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "return", "goto", "sizeof", "_Alignof", "_Static_assert", "_Alignas", "_Thread_local", "_Atomic", "__int128", "typeof", "__attribute__", "__asm__", "__extension__"]
 /// First id that is a keyword rather than punctuation.
 pub const FIRST_KW: u32 = 47
 /// First id available to ordinary identifiers.
-pub const FIRST_IDENT: u32 = 89
+pub const FIRST_IDENT: u32 = 93
 pub const P_LPAREN: u32 = 1
 pub const P_RPAREN: u32 = 2
 pub const P_LBRACE: u32 = 3
@@ -91,8 +91,12 @@ pub const K_GOTO: u32 = 81
 pub const K_SIZEOF: u32 = 82
 pub const K_ALIGNOF: u32 = 83
 pub const K_STATIC_ASSERT: u32 = 84
-pub const K_TYPEOF: u32 = 85
-pub const K_ATTRIBUTE: u32 = 86
-pub const K_ASM: u32 = 87
-pub const K_EXTENSION: u32 = 88
-pub const ALIASES: [(str, str); 17] = [("__signed__", "signed"), ("__signed", "signed"), ("__inline", "inline"), ("__inline__", "inline"), ("__const", "const"), ("__const__", "const"), ("__volatile__", "volatile"), ("__volatile", "volatile"), ("__restrict", "restrict"), ("__restrict__", "restrict"), ("__attribute", "__attribute__"), ("__asm", "__asm__"), ("asm", "__asm__"), ("__alignof__", "_Alignof"), ("__alignof", "_Alignof"), ("__typeof__", "typeof"), ("__typeof", "typeof")]
+pub const K_ALIGNAS: u32 = 85
+pub const K_THREAD_LOCAL: u32 = 86
+pub const K_ATOMIC: u32 = 87
+pub const K_INT128: u32 = 88
+pub const K_TYPEOF: u32 = 89
+pub const K_ATTRIBUTE: u32 = 90
+pub const K_ASM: u32 = 91
+pub const K_EXTENSION: u32 = 92
+pub const ALIASES: [(str, str); 19] = [("__signed__", "signed"), ("__signed", "signed"), ("__inline", "inline"), ("__inline__", "inline"), ("__const", "const"), ("__const__", "const"), ("__volatile__", "volatile"), ("__volatile", "volatile"), ("__restrict", "restrict"), ("__restrict__", "restrict"), ("__attribute", "__attribute__"), ("__asm", "__asm__"), ("asm", "__asm__"), ("__alignof__", "_Alignof"), ("__alignof", "_Alignof"), ("__typeof__", "typeof"), ("__typeof", "typeof"), ("__thread", "_Thread_local"), ("__int128__", "__int128")]

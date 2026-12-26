@@ -10,7 +10,7 @@ record cannot go stale. Every BloodC failure needs a class and a reason in that 
 import argparse, concurrent.futures as cf, os, pathlib, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SUITE = ROOT / "build/ext/c-testsuite/tests/single-exec"
+SUITE = ROOT / ".ext/c-testsuite/tests/single-exec"
 RECORD = ROOT / "tests/conformance/c-testsuite.tsv"
 CLASSES = {"defect", "unsupported", "undefined-behavior", "platform", "infrastructure"}
 

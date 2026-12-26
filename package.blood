@@ -1,7 +1,7 @@
 /// BloodC: a C compiler written in Blood.
 Package {
     name: "bloodc"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "bloodc.main"
     toolchain: "0.0.23"
     caps: [.Fs, .Process, .Env, .Stdio]

@@ -6,9 +6,9 @@
 namespace bcir
 
 @derive(Copy, Eq)
-pub enum Ty { Void, I1, I8, I16, I32, I64, F32, F64, F80, Ptr }
+pub enum Ty { Void, I1, I8, I16, I32, I64, I128, F32, F64, F80, Ptr }
 
-/// An operand. `F` holds IEEE binary64 bits; `X` holds an x87 mantissa and sign/exponent word.
+/// An operand. `I` is zero-extended to the type it is used at. `F` holds IEEE binary64 bits; `X` holds an x87 mantissa and sign/exponent word.
 @derive(Copy, Eq)
 pub enum Opd { None, V(u32), I(u64), F(u64), X(u64, u64), G(u32), S(u32), Undef }
 
@@ -20,14 +20,33 @@ pub enum Op {
     IEq, INe, SLt, SLe, ULt, ULe, FEq, FNe, FLt, FLe
     Trunc, ZExt, SExt, FpTrunc, FpExt, FpToSi, FpToUi, SiToFp, UiToFp, PtrToInt, IntToPtr
     Call, CallHi, VaStart, VaEnd, VaCopy
-    AtomicLoad, AtomicStore, Fence, BSwap, Clz, Ctz, Popcount, Alloca
+    AtomicLoad, AtomicStore, AtomicRmw, CmpXchg, Fence, BSwap, Clz, Ctz, Popcount, Alloca
+    AddOvf, SubOvf, MulOvf, Asm, AsmOut, StackSave, StackRestore, FrameAddr, FltRounds
 }
 
 /// `ty` is the result type, or the stored/compared type for ops without a natural result type.
 /// `x` is op-specific: byte count for memory ops, call index for `Call`. `CallHi` reads the second
 /// half of a two-part (`Ret.Two`) result of call `x`.
+///
+/// Atomics: `x` is an `Order`. `AtomicRmw` applies `rmw` and yields the old value; `CmpXchg` compares
+/// with `b`, stores `c` and yields the old value; both are sequentially consistent. `AddOvf` and
+/// friends yield only the overflow flag, signed when `vol` is set. `AsmOut` reads output `align` of
+/// the `Asm` with index `x`.
 @derive(Copy)
-pub struct Inst { op: Op, ty: Ty, dst: u32 = 0, a: Opd = .None, b: Opd = .None, from: Ty = .Void, x: u64 = 0, align: u64 = 1, vol: bool = false }
+pub struct Inst { op: Op, ty: Ty, dst: u32 = 0, a: Opd = .None, b: Opd = .None, c: Opd = .None, from: Ty = .Void, x: u64 = 0, align: u64 = 1, vol: bool = false, rmw: Rmw = .Xchg }
+
+@derive(Copy, Eq)
+pub enum Rmw { Xchg, Add, Sub, And, Or, Xor }
+pub const RELAXED: u64 = 0
+pub const ACQUIRE: u64 = 2
+pub const RELEASE: u64 = 3
+pub const SEQ_CST: u64 = 5
+
+/// An inline-assembly statement in LLVM's template and constraint syntax. A `mem` argument is the
+/// address of a memory operand of type `ty`.
+@derive(Copy)
+pub struct AsmArg { ty: Ty, v: Opd, mem: bool }
+pub struct AsmStmt { text: str, cons: str, outs: Vec<Ty>, args: Vec<AsmArg>, effects: bool }
 
 @derive(Copy)
 pub enum Term { Missing, Br(u32), CondBr { c: Opd, t: u32, f: u32 }, Switch { v: Opd, ty: Ty, first: u32, n: u32, def: u32 }, Ret { a: Opd, b: Opd }, Unreachable }
@@ -52,7 +71,7 @@ pub struct Block { insts: Vec<Inst>, term: Term }
 
 pub struct Func {
     sym: u32, params: Vec<Param>, ret: Ret, variadic: bool,
-    slots: Vec<Slot>, blocks: Vec<Block>, cases: Vec<Case>, calls: Vec<Call>,
+    slots: Vec<Slot>, blocks: Vec<Block>, cases: Vec<Case>, calls: Vec<Call>, asms: Vec<AsmStmt>,
     /// Type of every temporary; the first `params.len()` are the parameters.
     vals: Vec<Ty>, cur: u32,
 }
@@ -64,7 +83,9 @@ pub struct Reloc { off: u64, sym: u32, add: u64 }
 pub struct Global { sym: u32, size: u64, align: u64, bytes: Vec<u8>, relocs: Vec<Reloc>, constant: bool }
 pub struct Sig { params: Vec<Param>, ret: Ret, variadic: bool }
 /// `sig` is a function's prototype, when the frontend knows it.
-pub struct Sym { name: str, linkage: Linkage, is_func: bool, defined: bool, used: bool, weak: bool, sig: Option<Sig> }
+/// `ctor` and `dtor` give the priority of a function that runs at program start or exit.
+/// `keep` stops the linker and optimizer from dropping the symbol; `section` is empty by default.
+pub struct Sym { name: str, linkage: Linkage, is_func: bool, defined: bool, used: bool, weak: bool, tls: bool, keep: bool, section: str, ctor: Option<u64>, dtor: Option<u64>, sig: Option<Sig> }
 pub struct Module { syms: Vec<Sym>, globals: Vec<Global>, funcs: Vec<Func> }
 
 pub fn Module.new() -> Module { Module { syms: [], globals: [], funcs: [] } }
@@ -72,7 +93,7 @@ pub fn Module.new() -> Module { Module { syms: [], globals: [], funcs: [] } }
 pub fn Func.new(sym: u32, move params: Vec<Param>, ret: Ret, variadic: bool) -> Func {
     let vals: Vec<Ty> = []
     for p in params { vals.push(p.ty) }
-    let f = Func { sym, params: move params, ret, variadic, slots: [], blocks: [], cases: [], calls: [], vals, cur: 0 }
+    let f = Func { sym, params: move params, ret, variadic, slots: [], blocks: [], cases: [], calls: [], asms: [], vals, cur: 0 }
     f.block()
     f
 }
@@ -125,10 +146,10 @@ pub fn Func.padd(mut f: Func, p: Opd, off: Opd) -> Opd {
 }
 
 pub fn Ty.bits(t: Ty) -> u64 {
-    match t { .Void => 0, .I1 => 1, .I8 => 8, .I16 => 16, .I32 | .F32 => 32, .I64 | .F64 | .Ptr => 64, .F80 => 80 }
+    match t { .Void => 0, .I1 => 1, .I8 => 8, .I16 => 16, .I32 | .F32 => 32, .I64 | .F64 | .Ptr => 64, .F80 => 80, .I128 => 128 }
 }
 pub fn Ty.is_float(t: Ty) -> bool { t is .F32 | .F64 | .F80 }
-pub fn Ty.is_int(t: Ty) -> bool { t is .I1 | .I8 | .I16 | .I32 | .I64 }
+pub fn Ty.is_int(t: Ty) -> bool { t is .I1 | .I8 | .I16 | .I32 | .I64 | .I128 }
 
 pub struct Bad { func: u32, block: u64, why: str }
 
@@ -167,7 +188,19 @@ priv fn inst_ok(f: Func, m: Module, i: Inst) -> bool {
         .IntToPtr => i.ty is .Ptr && fits(f, m, i.a, .I64)
         .BSwap | .Clz | .Ctz | .Popcount => i.ty.is_int() && fits(f, m, i.a, i.ty)
         .Alloca => fits(f, m, i.a, .I64)
+        .AtomicRmw => i.ty.is_int() && fits(f, m, i.a, .Ptr) && fits(f, m, i.b, i.ty)
+        .CmpXchg => i.ty.is_int() && fits(f, m, i.a, .Ptr) && fits(f, m, i.b, i.ty) && fits(f, m, i.c, i.ty)
+        .AddOvf | .SubOvf | .MulOvf => i.ty is .I1 && i.from.is_int() && fits(f, m, i.a, i.from) && fits(f, m, i.b, i.from)
+        .AsmOut => i.x < f.asms.len() && i.align < f.asms[i.x].outs.len() && f.asms[i.x].outs[i.align] == i.ty
+        .Asm => {
+            if i.x >= f.asms.len() || !(i.ty is .Void) { return false }
+            for a in f.asms[i.x].args { if !fits(f, m, a.v, if a.mem { .Ptr } else { a.ty }) { return false } }
+            true
+        }
         .Fence => true
+        .StackSave | .FrameAddr => i.ty is .Ptr
+        .FltRounds => i.ty is .I32
+        .StackRestore => fits(f, m, i.a, .Ptr)
         .CallHi => i.x < f.calls.len() && f.calls[i.x].ret is .Two { .. }
         .Call => {
             if i.x >= f.calls.len() { return false }

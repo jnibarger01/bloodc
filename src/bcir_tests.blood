@@ -3,7 +3,7 @@ namespace bcir
 
 priv fn add_one(ret_val: Opd) -> Module {
     let m = Module.new()
-    m.syms.push(Sym { name: "inc", linkage: .External, is_func: true, defined: true, used: false, weak: false, sig: .None })
+    m.syms.push(Sym { name: "inc", linkage: .External, is_func: true, defined: true, used: false, weak: false, tls: false, keep: false, section: "", ctor: .None, dtor: .None, sig: .None })
     let f = Func.new(0, [Param { ty: .I32 }], .One { ty: .I32, ext: .None }, false)
     let v = f.bin(.Add, .I32, .V(0), .I(1))
     f.end(.Ret { a: if ret_val is .None { v } else { ret_val }, b: .None })
@@ -14,7 +14,7 @@ priv fn add_one(ret_val: Opd) -> Module {
 test "a hand-built function verifies and prints as LLVM IR" {
     let m = add_one(.None)
     verify(m, m.funcs[0])?
-    let text = bcir.llvm.emit(m).to_str()?
+    let text = bcir.llvm.emit(m, bcir.llvm.Options {}).to_str()?
     assert text.contains("define dso_local i32 @\"inc\"(i32 %v0)")
     assert text.contains("%v1 = add i32 %v0, 1")
     assert text.contains("ret i32 %v1")

@@ -16,17 +16,31 @@ priv fn Cc.more(mut c: Cc) -> bool {
 pub fn Cc.init(mut c: Cc, ty: u32, off: u64, mem: u32, mut out: Vec<Item>) -> u64 fails { CErr } {
     let t = c.ty(ty)
     if t.k is .Arr {
-        let char_like = c.ty(t.base).k is .Int && c.size(t.base) == 1
+        // `("text")` means the same as `"text"`.
+        let open: u64 = 0
+        while c.pos + open < c.toks.len() && c.toks[c.pos + open].k is .Punct && c.toks[c.pos + open].id == P_LPAREN { open += 1 }
+        if open != 0 && c.pending == 0 && c.toks[c.pos + open].k is .Str && c.str_fits(c.toks[c.pos + open].id, t.base) {
+            let close = true
+            for k in 1..=open { if !(c.toks[c.pos + open + k].k is .Punct) || c.toks[c.pos + open + k].id != P_RPAREN { close = false } }
+            if close {
+                c.pos += open
+                let n = c.init(ty, off, mem, mut out)?
+                c.pos += open
+                return n
+            }
+        }
         let braced = c.is(P_LBRACE) && c.pos + 1 < c.toks.len() && c.toks[c.pos + 1].k is .Str
-        if char_like && c.pending == 0 && (c.tk().k is .Str || braced) {
+        let lit: u32 = if c.pending != 0 { NOSTR } else if braced { c.toks[c.pos + 1].id } else if c.tk().k is .Str { c.tk().id } else { NOSTR }
+        if lit != NOSTR && c.str_fits(lit, t.base) {
             if braced { c.pos += 1 }
-            let id = c.tk().id
+            let id = lit
             c.pos += 1
-            let len = c.strs[id.to_u64()].len() + 1
+            let w = c.size(t.base)
+            let len = c.strs[id.to_u64()].len() + w
             if braced { let _ = c.eat(P_COMMA); c.want(P_RBRACE)? }
-            let n = if t.n != OPEN && len > t.n { t.n } else { len }
+            let n = if t.n != OPEN && len > t.n * w { t.n * w } else { len }
             out.push(Item { off, ty, mem: NOMEM, nd: 0, str_id: id, len: n })
-            return len
+            return len / w
         }
         return c.init_array(t, off, mut out)?
     }
@@ -45,6 +59,27 @@ pub fn Cc.init(mut c: Cc, ty: u32, off: u64, mem: u32, mut out: Vec<Item>) -> u6
     0
 }
 
+/// Whether string `id` can initialize an array of `el`: same width, and any flavour of `char`.
+priv fn Cc.str_fits(c: Cc, id: u32, el: u32) -> bool {
+    let a = c.ty(c.str_ty[id.to_u64()])
+    let b = c.ty(el)
+    b.k is .Int && a.size == b.size && (a.size == 1 || a.signed == b.signed)
+}
+
+/// Whether evaluating `n` more than once could be observed.
+pub fn Cc.has_effects(c: Cc, n: u32) -> bool {
+    if n == 0 { return false }
+    let x = c.at(n)
+    match x.k {
+        .Num | .Flt | .X87 | .Nil => false
+        .Var => c.nty(n).vol
+        .Neg | .Not | .BNot | .Addr | .Member | .Cast | .Deref => c.nty(n).vol || c.has_effects(x.a)
+        .Add | .Sub | .Mul | .Div | .Rem | .And | .Or | .Xor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .PtrAdd | .PtrDiff | .LAnd | .LOr | .Comma => c.has_effects(x.a) || c.has_effects(x.b)
+        .Cond => c.has_effects(x.a) || c.has_effects(x.b) || c.has_effects(x.c)
+        _ => true
+    }
+}
+
 priv fn Cc.init_array(mut c: Cc, t: Ty, off: u64, mut out: Vec<Item>) -> u64 fails { CErr } {
     let sz = c.size(t.base)
     let i: u64 = 0
@@ -61,10 +96,18 @@ priv fn Cc.init_array(mut c: Cc, t: Ty, off: u64, mut out: Vec<Item>) -> u64 fai
     while !c.is(P_RBRACE) {
         if c.eat(P_LBRACK) {
             i = c.const_int()?
-            if c.is(P_ELLIPSIS) { fail c.err("range designators are not supported") }
+            let hi = i
+            if c.eat(P_ELLIPSIS) { hi = c.const_int()? }
             c.want(P_RBRACK)?
-            if i >= t.n { fail c.err("designator is past the end of the array") }
+            if hi >= t.n || hi < i { fail c.err("designator is past the end of the array") }
+            let from = out.len()
             c.designated(t.base, off + i * sz, NOMEM, mut out)?
+            let to = out.len()
+            if hi != i {
+                for k in from..to { if c.has_effects(out[k].nd) { fail c.err("side effects in a range designator are not supported") } }
+                for j in (i + 1)..=hi { for k in from..to { let it = out[k]; it.off += (j - i) * sz; out.push(it) } }
+                i = hi
+            }
         } else {
             if i >= t.n { fail c.err("too many initializers") }
             let _ = c.init(t.base, off + i * sz, NOMEM, mut out)?
@@ -152,7 +195,16 @@ pub fn Cc.static_data(mut c: Cc, sym: u32, size0: u64, align: u64, items: Vec<It
     }
     let b: Vec<u8> = Vec.filled(size, 0)
     let rel: Vec<bcir.Reloc> = []
+    let done: u64 = 0
     for it in items {
+        // A later item replaces everything an earlier one put in the same bytes.
+        let len = if it.str_id != NOSTR { it.len } else { c.size(it.ty) }
+        if it.off < done {
+            let keep: Vec<bcir.Reloc> = []
+            for r in rel { if r.off + 8 <= it.off || r.off >= it.off + len { keep.push(r) } }
+            rel = keep
+        }
+        if it.off + len > done { done = it.off + len }
         if it.str_id != NOSTR {
             for i in 0..it.len { b[it.off + i] = if i < c.strs[it.str_id.to_u64()].len() { c.strs[it.str_id.to_u64()][i] } else { 0 } }
             continue
@@ -160,13 +212,16 @@ pub fn Cc.static_data(mut c: Cc, sym: u32, size0: u64, align: u64, items: Vec<It
         let x = c.at(it.nd)
         let t = c.ty(it.ty)
         if t.is_agg() {
-            // Only a file-scope compound literal is constant here; its own data was just emitted.
-            fail CErr { line: x.line, msg: "struct-valued static initializer is not supported" }
+            // A compound literal's own data was emitted when it was parsed; copy it in.
+            let src = c.m.globals.len()
+            if x.k is .Var && c.objs[x.a.to_u64()].name == 0 {
+                for g in 0..c.m.globals.len() { if c.m.globals[g].sym == c.objs[x.a.to_u64()].sym { src = g } }
+            }
+            if src == c.m.globals.len() { fail CErr { line: x.line, msg: "initializer is not constant" } }
+            for i in 0..t.size { b[it.off + i] = if i < c.m.globals[src].bytes.len() { c.m.globals[src].bytes[i] } else { 0 } }
+            for r in c.m.globals[src].relocs { rel.push(bcir.Reloc { off: it.off + r.off, sym: r.sym, add: r.add }) }
+            continue
         }
-        // A later item replaces an earlier one at the same place.
-        let keep: Vec<bcir.Reloc> = []
-        for r in rel { if r.off != it.off { keep.push(r) } }
-        rel = keep
         if it.mem != NOMEM && c.mems[it.mem.to_u64()].is_bf {
             if !(x.k is .Num) { fail CErr { line: x.line, msg: "initializer is not constant" } }
             let m = c.mems[it.mem.to_u64()]
@@ -180,8 +235,16 @@ pub fn Cc.static_data(mut c: Cc, sym: u32, size0: u64, align: u64, items: Vec<It
             continue
         }
         if t.is_flt() { c.static_float(mut b, it.off, it.nd, t)?; continue }
+        if t.size == 16 {
+            // Only a widened 64-bit constant can be folded.
+            let w = if x.k is .Cast { c.at(x.a) } else { x }
+            if !(w.k is .Num) { fail CErr { line: x.line, msg: "initializer is not constant" } }
+            put_bytes(mut b, it.off, w.v, 8)
+            put_bytes(mut b, it.off + 8, if c.ty(w.ty).signed && w.v.cast_signed() < 0 { std.u64.MAX } else { 0 }, 8)
+            continue
+        }
         let .Some(a) = c.addr_const(it.nd) else { fail CErr { line: x.line, msg: "initializer is not constant" } }
-        if a.sym == NOSYM { put_bytes(mut b, it.off, norm(a.off, t), t.size) } else {
+        if a.sym == NOSYM { put_bytes(mut b, it.off, norm(a.off, t), if t.size > 8 { 8 } else { t.size }) } else {
             if t.size != 8 { fail CErr { line: x.line, msg: "address does not fit in initializer" } }
             c.m.syms[a.sym.to_u64()].used = true
             rel.push(bcir.Reloc { off: it.off, sym: a.sym, add: a.off })
@@ -197,13 +260,17 @@ pub fn Cc.static_data(mut c: Cc, sym: u32, size0: u64, align: u64, items: Vec<It
 
 /// Folds a float or double constant expression. `long double` arithmetic is left alone, because
 /// binary64 would lose precision.
-priv fn Cc.flt_const(c: Cc, n: u32) -> Option<f64> {
+pub fn Cc.flt_const(c: Cc, n: u32) -> Option<f64> {
     let x = c.at(n)
     let t = c.ty(x.ty)
     let v: f64 = match x.k {
         .Flt => std.f64.from_bits(x.v)
         .Num => if t.signed { x.v.cast_signed().to_f64() } else { x.v.to_f64() }
-        .Cast => { let .Some(a) = c.flt_const(x.a) else { return .None }; if !t.is_flt() { return .None }; a }
+        .Cast => {
+            if !t.is_flt() || c.nty(x.a).k is .F80 { return .None }
+            let .Some(a) = c.flt_const(x.a) else { return .None }
+            a
+        }
         .Neg => { let .Some(a) = c.flt_const(x.a) else { return .None }; -a }
         .Add | .Sub | .Mul | .Div => {
             if !(t.k is .F32 | .F64) { return .None }
@@ -216,13 +283,42 @@ priv fn Cc.flt_const(c: Cc, n: u32) -> Option<f64> {
     .Some(if t.k is .F32 { v.to_f32().to_f64() } else { v })
 }
 
+/// Exact conversions to an x87 mantissa and sign/exponent word.
+pub fn int_to_x87(v: u64, signed: bool) -> (u64, u64) {
+    if v == 0 { return (0, 0) }
+    let neg = signed && v.cast_signed() < 0
+    let m = if neg { v.wrapping_neg() } else { v }
+    let e: u64 = 16383 + 63
+    while (m >> 63) == 0 { m = m << 1; e -= 1 }
+    (m, e + (if neg { 32768 } else { 0 }))
+}
+pub fn f64_to_x87(f: f64) -> (u64, u64) {
+    let b = f.to_bits()
+    let sign = (b >> 63) << 15
+    let e = (b >> 52) & 2047
+    let frac = b & 0xf_ffff_ffff_ffff
+    if e == 2047 { return ((1u64 << 63) | (frac << 11), sign | 32767) }
+    if e == 0 && frac == 0 { return (0, sign) }
+    if e != 0 { return ((1u64 << 63) | (frac << 11), sign | (e + 15360)) }
+    let m = frac << 11
+    let x: u64 = 15361
+    while (m >> 63) == 0 { m = m << 1; x -= 1 }
+    (m, sign | x)
+}
+
 priv fn Cc.static_float(c: Cc, mut b: Vec<u8>, off: u64, n: u32, t: Ty) fails { CErr } {
     let x = c.at(n)
-    if x.k is .X87 && t.k is .F80 { put_bytes(mut b, off, x.v, 8); put_bytes(mut b, off + 8, x.w, 2); return }
-    let .Some(v) = c.flt_const(n) else { fail CErr { line: x.line, msg: "initializer is not constant" } }
     if t.k is .F80 {
-        if v != 0.0 { fail CErr { line: x.line, msg: "long double initializer needs an L suffix" } }
+        // Integer constants up to 64 bits and doubles are both exact in x87 format.
+        let y = if x.k is .Cast { c.at(x.a) } else { x }
+        let r: (u64, u64) = if x.k is .X87 { (x.v, x.w) } else if y.k is .Num { int_to_x87(y.v, c.ty(y.ty).signed) } else {
+            let .Some(v) = c.flt_const(n) else { fail CErr { line: x.line, msg: "initializer is not constant" } }
+            f64_to_x87(v)
+        }
+        put_bytes(mut b, off, r.0, 8)
+        put_bytes(mut b, off + 8, r.1, 2)
         return
     }
+    let .Some(v) = c.flt_const(n) else { fail CErr { line: x.line, msg: "initializer is not constant" } }
     if t.k is .F32 { put_bytes(mut b, off, v.to_f32().to_bits().to_u64(), 4) } else { put_bytes(mut b, off, v.to_bits(), 8) }
 }

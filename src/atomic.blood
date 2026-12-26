@@ -1,0 +1,317 @@
+/// `__atomic_*`, `__c11_atomic_*` and `__sync_*` builtins, overflow checks, and GNU inline assembly.
+namespace bloodc
+
+/// The memory order named by a constant argument. Anything not constant is sequentially consistent.
+priv fn Cc.order(c: Cc, n: u32, store: bool) -> u64 {
+    let x = c.at(n)
+    if !(x.k is .Num) { return bcir.SEQ_CST }
+    if x.v == 0 { bcir.RELAXED } else if !store && (x.v == 1 || x.v == 2) { bcir.ACQUIRE } else if store && x.v == 3 { bcir.RELEASE } else { bcir.SEQ_CST }
+}
+
+/// The unqualified type an atomic builtin works on, given its pointer argument.
+priv fn Cc.atomic_target(c: Cc, p: u32) -> u32 fails { CErr } {
+    let t = c.nty(p)
+    if !(t.k is .Ptr) || !c.lock_free(t.base) { fail c.err("unsupported atomic operand") }
+    c.unvol(t.base)
+}
+
+/// The same for plain loads and stores, which also work on floats.
+priv fn Cc.atomic_scalar(c: Cc, p: u32) -> u32 fails { CErr } {
+    let t = c.nty(p)
+    if t.k is .Ptr && c.atomic_word(t.base) { return c.unvol(t.base) }
+    c.atomic_target(p)?
+}
+
+/// Read-modify-write on `*p`. Pointers go through integers, which is where the hardware operates.
+priv fn Cc.rmw(mut c: Cc, p: u32, v0: u32, op: u64, new: bool, ty: u32) -> u32 {
+    let raw = if c.k(ty) is .Ptr { TY_ULONG } else { ty }
+    let v = c.cast(v0, raw)
+    let n = c.nd(Nd { k: .Rmw, a: p, b: v, v: op, w: if new { 1 } else { 0 }, ty: raw })
+    c.cast(n, ty)
+}
+
+/// Handles `nm` if it is one of these builtins; the opening parenthesis has been read.
+pub fn Cc.atomic_builtin(mut c: Cc, nm: str) -> Option<u32> fails { CErr } {
+    if nm == "__atomic_thread_fence" || nm == "__c11_atomic_thread_fence" { let _ = c.bargs(1)?; return .Some(c.nd(Nd { k: .Fence, ty: TY_VOID })) }
+    if nm == "__atomic_signal_fence" || nm == "__c11_atomic_signal_fence" { let _ = c.bargs(1)?; return .Some(c.nd(Nd { k: .Fence, ty: TY_VOID })) }
+    if nm == "__c11_atomic_is_lock_free" { let a = c.bargs(1)?; return .Some(c.num(if c.at(a[0]).k is .Num && c.at(a[0]).v <= 8 { 1 } else { 0 }, TY_INT)) }
+    if nm == "__atomic_always_lock_free" || nm == "__atomic_is_lock_free" { let a = c.bargs(2)?; return .Some(c.num(if c.at(a[0]).k is .Num && c.at(a[0]).v <= 8 { 1 } else { 0 }, TY_INT)) }
+
+    if nm == "__atomic_load_n" || nm == "__c11_atomic_load" {
+        let a = c.bargs(2)?
+        let ty = c.atomic_scalar(a[0])?
+        return .Some(c.nd(Nd { k: .AtomicLoad, a: a[0], ty, v: c.order(a[1], false) }))
+    }
+    if nm == "__atomic_store_n" || nm == "__c11_atomic_store" || nm == "__c11_atomic_init" {
+        let a = c.bargs(if nm == "__c11_atomic_init" { 2 } else { 3 })?
+        let ty = c.atomic_scalar(a[0])?
+        let v = c.cast(a[1], ty)
+        return .Some(c.nd(Nd { k: .AtomicStore, a: a[0], b: v, d: ty, ty: TY_VOID, v: if a.len() == 3 { c.order(a[2], true) } else { bcir.RELAXED } }))
+    }
+    if nm == "__atomic_load" || nm == "__atomic_store" || nm == "__atomic_exchange" {
+        let xchg = nm == "__atomic_exchange"
+        let a = c.bargs(if xchg { 4 } else { 3 })?
+        let ty = c.atomic_target(a[0])?
+        if nm == "__atomic_load" {
+            let v = c.nd(Nd { k: .AtomicLoad, a: a[0], ty, v: c.order(a[2], false) })
+            let d = c.deref(a[1])?
+            let s = c.assign(d, v)?
+            return .Some(c.cast_void(s))
+        }
+        let v = c.deref(a[1])?
+        if !xchg { return .Some(c.nd(Nd { k: .AtomicStore, a: a[0], b: v, d: ty, ty: TY_VOID, v: c.order(a[2], true) })) }
+        let r = c.rmw(a[0], v, 0, false, ty)
+        let d = c.deref(a[2])?
+        let s = c.assign(d, r)?
+        return .Some(c.cast_void(s))
+    }
+    if nm == "__atomic_test_and_set" { let a = c.bargs(2)?; let one = c.num(1, TY_UCHAR); let r = c.rmw(a[0], one, 0, false, TY_UCHAR); return .Some(c.cast(r, TY_BOOL)) }
+    if nm == "__atomic_clear" { let a = c.bargs(2)?; let z = c.num(0, TY_UCHAR); return .Some(c.nd(Nd { k: .AtomicStore, a: a[0], b: z, d: TY_UCHAR, ty: TY_VOID, v: c.order(a[1], true) })) }
+
+    if nm == "__atomic_compare_exchange_n" || nm == "__atomic_compare_exchange" || nm == "__c11_atomic_compare_exchange_strong" || nm == "__c11_atomic_compare_exchange_weak" {
+        let a = c.bargs(if nm.starts_with("__c11") { 5 } else { 6 })?
+        let ty = c.atomic_target(a[0])?
+        let e = c.nty(a[1])
+        if !(e.k is .Ptr) || c.size(e.base) != c.size(ty) { fail c.err("unsupported atomic operand") }
+        let want = if nm == "__atomic_compare_exchange" { c.deref(a[2])? } else { a[2] }
+        let v = c.cast(want, ty)
+        return .Some(c.nd(Nd { k: .Cas, a: a[0], b: a[1], c: v, d: ty, v: 0, ty: TY_BOOL }))
+    }
+    if nm == "__sync_bool_compare_and_swap" || nm == "__sync_val_compare_and_swap" {
+        let a = c.bargs(3)?
+        let ty = c.atomic_target(a[0])?
+        let e = c.cast(a[1], ty)
+        let v = c.cast(a[2], ty)
+        let val = nm == "__sync_val_compare_and_swap"
+        return .Some(c.nd(Nd { k: .Cas, a: a[0], b: e, c: v, d: ty, v: if val { 1 } else { 2 }, ty: if val { ty } else { TY_BOOL } }))
+    }
+    if nm == "__sync_lock_test_and_set" { let a = c.bargs(2)?; let ty = c.atomic_target(a[0])?; return .Some(c.rmw(a[0], a[1], 0, false, ty)) }
+    if nm == "__sync_lock_release" { let a = c.bargs(1)?; let ty = c.atomic_target(a[0])?; let z = c.num(0, ty); return .Some(c.nd(Nd { k: .AtomicStore, a: a[0], b: z, d: ty, ty: TY_VOID, v: bcir.RELEASE })) }
+    if nm == "__atomic_exchange_n" || nm == "__c11_atomic_exchange" { let a = c.bargs(3)?; let ty = c.atomic_target(a[0])?; return .Some(c.rmw(a[0], a[1], 0, false, ty)) }
+
+    let ops: [(str, u64); 5] = [("add", 1), ("sub", 2), ("and", 3), ("or", 4), ("xor", 5)]
+    for o in ops {
+        let c11 = nm == "__c11_atomic_fetch_${o.0}"
+        let old = c11 || nm == "__atomic_fetch_${o.0}" || nm == "__sync_fetch_and_${o.0}"
+        if !old && nm != "__atomic_${o.0}_fetch" && nm != "__sync_${o.0}_and_fetch" { continue }
+        let a = c.bargs(if nm.starts_with("__sync") { 2 } else { 3 })?
+        let ty = c.atomic_target(a[0])?
+        if c.k(ty) is .Bool { fail c.err("atomic arithmetic on _Bool is not supported") }
+        let v = a[1]
+        if c11 && c.k(ty) is .Ptr {
+            // Only the C11 forms scale by the pointee size.
+            let l = c.cast(v, TY_LONG)
+            let sz = c.num(c.size(c.ty(ty).base), TY_LONG)
+            v = c.bin(.Mul, l, sz)?
+        }
+        return .Some(c.rmw(a[0], v, o.1, !old, ty))
+    }
+    .None
+}
+pub fn Cc.cast_void(mut c: Cc, n: u32) -> u32 { c.nd(Nd { k: .Cast, a: n, ty: TY_VOID }) }
+
+/// `__builtin_{add,sub,mul}_overflow` and the typed forms such as `__builtin_umull_overflow`.
+/// Operands must already have the result's type; the general mixed-type form is refused.
+pub fn Cc.overflow_builtin(mut c: Cc, nm: str) -> Option<u32> fails { CErr } {
+    let ops: [(str, u64); 3] = [("add", 0), ("sub", 1), ("mul", 2)]
+    let kinds: [(str, u32); 7] = [("", TY_VOID), ("s", TY_INT), ("sl", TY_LONG), ("sll", TY_LLONG), ("u", TY_UINT), ("ul", TY_ULONG), ("ull", TY_ULLONG)]
+    for o in ops {
+        for k in kinds {
+            let pre = if k.0.len() == 0 { "" } else { k.0[0..1].clone() }
+            let suf = if k.0.len() == 0 { "" } else { k.0[1..k.0.len()].clone() }
+            if nm != "__builtin_$pre${o.0}${suf}_overflow" { continue }
+            let a = c.bargs(3)?
+            let rt = c.nty(a[2])
+            if !(rt.k is .Ptr) || !(c.k(rt.base) is .Int) { fail c.err("overflow builtin needs a pointer to an integer") }
+            let ty = c.unvol(rt.base)
+            let t = c.ty(ty)
+            if k.1 == TY_VOID {
+                for i in 0..2 {
+                    let x = c.nty(a[i])
+                    let lit = c.at(a[i]).k is .Num && norm(c.at(a[i]).v, t) == c.at(a[i]).v && (t.signed == x.signed || c.at(a[i]).v.cast_signed() >= 0)
+                    if !lit && (!(x.k is .Int) || x.size != t.size || x.signed != t.signed) { fail c.err("overflow builtin with mixed operand types is not supported") }
+                }
+            } else if c.ty(k.1).size != t.size || c.ty(k.1).signed != t.signed { fail c.err("overflow builtin with mixed operand types is not supported") }
+            let l = c.cast(a[0], ty)
+            let r = c.cast(a[1], ty)
+            return .Some(c.nd(Nd { k: .Ovf, a: l, b: r, c: a[2], d: ty, v: o.1, ty: TY_BOOL }))
+        }
+    }
+    .None
+}
+
+// ---- inline assembly ----
+
+/// Parses `asm` after its keyword, through the closing parenthesis.
+pub fn Cc.asm_stmt(mut c: Cc) -> u32 fails { CErr } {
+    let effects = false
+    loop {
+        if c.eat(K_VOLATILE) { effects = true; continue }
+        if c.eat(K_INLINE) { continue }
+        if c.is(K_GOTO) { fail c.err("asm goto is not supported") }
+        break
+    }
+    c.want(P_LPAREN)?
+    let text = c.asm_str()?
+    let ops: Vec<AsmOp> = []
+    let clobbers: str = ""
+    let part: u64 = 0
+    while c.eat(P_COLON) {
+        part += 1
+        while !c.is(P_COLON) && !c.is(P_RPAREN) {
+            if part == 3 {
+                let s = c.asm_text(c.asm_str()?)
+                if s == "redzone" { fail c.err("redzone clobber is not supported") }
+                clobbers.push(",~{${if s.starts_with("%") { s[1..s.len()].clone() } else { s.clone() }}}")
+            } else {
+                let name: u32 = 0
+                if c.eat(P_LBRACK) { name = c.name()?; c.want(P_RBRACK)? }
+                let cons = c.asm_str()?
+                c.want(P_LPAREN)?
+                let e = c.expr()?
+                c.want(P_RPAREN)?
+                ops.push(AsmOp { cons, name, nd: e, out: part == 1 })
+            }
+            if !c.eat(P_COMMA) { break }
+        }
+        if part > 3 { fail c.err("asm goto is not supported") }
+    }
+    c.want(P_RPAREN)?
+    let any = false
+    for o in ops { if o.out { any = true } }
+    c.asms.push(AsmSrc { text, ops, clobbers, effects: effects || !any, basic: part == 0 })
+    c.nd(Nd { k: .SAsm, v: c.asms.len() - 1 })
+}
+priv fn Cc.asm_str(mut c: Cc) -> u32 fails { CErr } {
+    let t = c.tk()
+    if !(t.k is .Str) { fail c.err("expected a string in asm") }
+    c.pos += 1
+    t.id
+}
+priv fn Cc.asm_text(c: Cc, id: u32) -> str { c.strs[id.to_u64()].view_of().to_str() ?? "" }
+
+/// Rewrites a GNU template for LLVM: `%0` to `$0`, `%w0` to `${0:w}`, and the AT&T half of `{a|b}`.
+priv fn Cc.asm_template(c: Cc, a: AsmSrc, line: u32) -> str fails { CErr } {
+    let s = c.strs[a.text.to_u64()].clone()
+    let o: std.bytes.Bytes = std.bytes.Bytes.new()
+    if a.basic {
+        // Without operands the template is plain assembler text.
+        for ch in s { o.push_byte(ch); if ch == '$' { o.push_byte(ch) } }
+        return o.to_str() ?? ""
+    }
+    let i: u64 = 0
+    let skip = false
+    while i < s.len() {
+        let ch = s[i]
+        i += 1
+        if ch == '{' { continue }
+        if ch == '|' { skip = true; continue }
+        if ch == '}' { skip = false; continue }
+        if skip { if ch == '%' { i += 1 }; continue }
+        if ch == '$' { o.push_byte(36); o.push_byte(36); continue }
+        if ch != '%' { o.push_byte(ch); continue }
+        if i >= s.len() { fail CErr { line, msg: "stray '%' in asm template" } }
+        let d = s[i]
+        i += 1
+        if d == '%' || d == '{' || d == '|' || d == '}' { o.push_byte(d); continue }
+        let modifier: u8 = 0
+        if (d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z') { modifier = d; if i >= s.len() { fail CErr { line, msg: "bad operand in asm template" } }; d = s[i]; i += 1 }
+        let k: u64 = 0
+        if d == '[' {
+            let from = i
+            while i < s.len() && s[i] != ']' { i += 1 }
+            let nm = s.view_of()[from..i].to_str() ?? ""
+            i += 1
+            k = a.ops.len()
+            for j in 0..a.ops.len() { if a.ops[j].name != 0 && c.names[a.ops[j].name.to_u64()] == nm { k = j } }
+        } else if d >= '0' && d <= '9' {
+            k = (d - '0').to_u64()
+            while i < s.len() && s[i] >= '0' && s[i] <= '9' { k = k * 10 + (s[i] - '0').to_u64(); i += 1 }
+        } else { fail CErr { line, msg: "bad operand in asm template" } }
+        if k >= a.ops.len() { fail CErr { line, msg: "asm template names an operand that does not exist" } }
+        if modifier == 0 { o.push_byte(36); o.push_u64(k) } else { o.push_byte(36); o.push_str("{"); o.push_u64(k); o.push_str(":"); o.push_byte(modifier); o.push_str("}") }
+    }
+    o.to_str() ?? ""
+}
+
+@derive(Copy)
+priv struct Cons { mem: bool, tie: u64, both: bool }
+/// Translates one operand constraint, appending LLVM's spelling to `out`.
+priv fn Cc.constraint(c: Cc, op: AsmOp, mut out: str, line: u32) -> Cons fails { CErr } {
+    let s = c.strs[op.cons.to_u64()].clone()
+    let r = Cons { mem: false, tie: NOSTR.to_u64(), both: false }
+    let reg: str = ""
+    let mem = false
+    let imm = false
+    if op.out {
+        if s.len() == 0 || (s[0] != '=' && s[0] != '+') { fail CErr { line, msg: "asm output constraint must start with '=' or '+'" } }
+        r.both = s[0] == '+'
+        out.push("=")
+    }
+    let i: u64 = if op.out { 1 } else { 0 }
+    while i < s.len() {
+        let ch = s[i]
+        i += 1
+        if ch == '&' { out.push("&"); continue }
+        if ch == '%' { continue }
+        if ch >= '0' && ch <= '9' && !op.out { r.tie = (ch - '0').to_u64(); out.push("${r.tie}"); return r }
+        let fixed = match ch { 'a' => "{ax}", 'b' => "{bx}", 'c' => "{cx}", 'd' => "{dx}", 'S' => "{si}", 'D' => "{di}", 'r' | 'q' | 'R' | 'l' => "r", 'Q' => "Q", 'x' => "x", 'g' => "r", _ => "" }
+        if fixed.len() != 0 { if reg.len() == 0 || fixed == "r" { reg = fixed.clone() }; continue }
+        if ch == 'm' || ch == 'o' || ch == 'V' { mem = true; continue }
+        if ch == 'i' || ch == 'n' || ch == 'e' || ch == 'Z' || ch == 'I' || ch == 'J' || ch == 'N' || ch == 'K' || ch == 'M' { imm = true; continue }
+        fail CErr { line, msg: "asm constraint is not supported" }
+    }
+    if reg.len() != 0 { out.push(reg) } else if mem { r.mem = true; out.push("*m") } else if imm && !op.out { out.push("i") } else { fail CErr { line, msg: "asm constraint is not supported" } }
+    r
+}
+
+pub fn Cc.asm_ir(mut c: Cc, x: Nd) fails { CErr } {
+    let src = c.asms[x.v].clone()
+    let text = c.asm_template(src, x.line)?
+    let cons: str = ""
+    let outs: Vec<bcir.Ty> = []
+    let dsts: Vec<(u32, bcir.Opd)> = []
+    let args: Vec<bcir.AsmArg> = []
+    let ties: Vec<(u64, bcir.AsmArg)> = []
+    for k in 0..src.ops.len() {
+        let op = src.ops[k]
+        if k != 0 { cons.push(",") }
+        let r = c.constraint(op, mut cons, x.line)?
+        if op.out {
+            let t = c.nty(op.nd)
+            if !t.is_scalar() || t.k is .F80 || t.atm || t.cst { fail CErr { line: x.line, msg: "unsupported asm output operand" } }
+            let p = c.addr(op.nd)?
+            let ty = c.irt(c.at(op.nd).ty)
+            if r.mem {
+                args.push(bcir.AsmArg { ty, v: p, mem: true })
+                if r.both { ties.push((k, bcir.AsmArg { ty, v: p, mem: true })) }
+            } else {
+                if c.at(op.nd).k is .Member && c.mems[c.at(op.nd).b.to_u64()].is_bf { fail CErr { line: x.line, msg: "unsupported asm output operand" } }
+                if r.both { let v = c.load(op.nd, p); ties.push((k, bcir.AsmArg { ty, v, mem: false })) }
+                outs.push(ty)
+                dsts.push((op.nd, p))
+            }
+        } else if r.mem {
+            let p = c.addr(op.nd)?
+            let t = c.nty(op.nd)
+            args.push(bcir.AsmArg { ty: if t.is_scalar() { c.irt(c.at(op.nd).ty) } else { .I8 }, v: p, mem: true })
+        } else {
+            let e = c.rv(op.nd)
+            let t = c.nty(e)
+            if !t.is_scalar() || t.k is .F80 { fail CErr { line: x.line, msg: "unsupported asm input operand" } }
+            if r.tie != NOSTR.to_u64() && (r.tie >= src.ops.len() || !src.ops[r.tie].out || c.size(c.at(src.ops[r.tie].nd).ty) != t.size) { fail CErr { line: x.line, msg: "asm input tied to an output of another size" } }
+            let v = c.val(e)?
+            args.push(bcir.AsmArg { ty: c.irt(c.at(e).ty), v, mem: false })
+        }
+    }
+    for t in ties { cons.push(if t.1.mem { ",*m" } else { ",${t.0}" }); args.push(t.1) }
+    cons.push(src.clobbers)
+    cons.push(",~{dirflag},~{fpsr},~{flags}")
+    if cons.starts_with(",") { cons = cons[1..cons.len()].clone() }
+    c.f.asms.push(bcir.AsmStmt { text, cons, outs: outs.clone(), args, effects: src.effects })
+    let at = c.f.asms.len() - 1
+    let _ = c.f.put(bcir.Inst { op: .Asm, ty: .Void, x: at })
+    let vals: Vec<bcir.Opd> = []
+    for k in 0..outs.len() { vals.push(c.f.put(bcir.Inst { op: .AsmOut, ty: outs[k], x: at, align: k })) }
+    for k in 0..outs.len() { c.store(dsts[k].0, dsts[k].1, vals[k]) }
+}

@@ -14,16 +14,21 @@ pub struct Tok { k: T, id: u32 = 0, v: u64 = 0, w: u64 = 0, line: u32 = 0 }
 pub enum K { Void, Bool, Int, F32, F64, F80, Ptr, Arr, Func, Struct, Union }
 
 /// `base` is the pointee, element or result type. `m0`/`mn` index members or parameters.
-/// A qualified type is a copy with `vol` or `cst` set whose `orig` names the unqualified one.
+/// A `variant` is a copy that adds qualifiers (`vol`, `cst`, `atm`) or an alignment override (`al`);
+/// its `orig` names the plain type.
 @derive(Copy)
 pub struct Ty {
     k: K, size: u64, align: u64, signed: bool = false, rank: u8 = 0, base: u32 = 0, n: u64 = 0,
-    m0: u32 = 0, mn: u32 = 0, variadic: bool = false, noproto: bool = false, done: bool = true, vol: bool = false, cst: bool = false, orig: u32 = 0, tag: u32 = 0,
+    m0: u32 = 0, mn: u32 = 0, variadic: bool = false, noproto: bool = false, done: bool = true, variant: bool = false, vol: bool = false, cst: bool = false, atm: bool = false, al: u64 = 0, orig: u32 = 0, opaque: bool = false, tu: bool = false,
+    /// Object holding the byte size of a variable-length array, plus one.
+    vsize: u32 = 0,
+    /// For a function type: the `vsets` entry that sizes its variably-modified parameters.
+    vset: u32 = 0, tag: u32 = 0,
 }
 @derive(Copy)
 pub struct Mem { name: u32, ty: u32, off: u64, bit: u64 = 0, width: u64 = 0, is_bf: bool = false }
 @derive(Copy)
-pub struct Prm { name: u32, ty: u32 }
+pub struct Prm { name: u32, ty: u32, obj: u32 = 0 }
 
 pub const TY_VOID: u32 = 0
 pub const TY_BOOL: u32 = 1
@@ -41,6 +46,8 @@ pub const TY_ULLONG: u32 = 12
 pub const TY_F32: u32 = 13
 pub const TY_F64: u32 = 14
 pub const TY_F80: u32 = 15
+pub const TY_I128: u32 = 16
+pub const TY_U128: u32 = 17
 
 @derive(Copy, Eq)
 pub enum BK { Typedef, Const, Obj }
@@ -50,7 +57,7 @@ pub struct Bind { name: u32, k: BK, id: u32, v: u64, prev: u32, depth: u32, is_t
 
 /// A declared object or function. `sym` is its BCIR symbol, or `NOSYM` for automatic variables.
 @derive(Copy)
-pub struct Obj { name: u32, ty: u32, sym: u32, loc: bcir.Opd = .None, defined: bool = false, tentative: bool = false, is_static: bool = false, align: u64 = 0 }
+pub struct Obj { name: u32, ty: u32, sym: u32, loc: bcir.Opd = .None, defined: bool = false, tentative: bool = false, is_static: bool = false, align: u64 = 0, vla: bool = false }
 pub const NOSYM: u32 = 0xffff_ffff
 
 @derive(Copy, Eq)
@@ -58,8 +65,8 @@ pub enum N {
     Nil, Num, Flt, X87, Var, Neg, Not, BNot
     Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr, Eq, Ne, Lt, Le
     PtrAdd, PtrDiff, LAnd, LOr, Assign, AssignOp, Cond, Comma, Deref, Addr, Member, Cast, Call, StmtExpr, InitList
-    VaStart, VaEnd, VaCopy, VaArg, AtomicLoad, AtomicStore, Fence, BSwap, Clz, Ctz, Popcount, Alloca, Trap
-    SExpr, SRet, SIf, SFor, SDo, SSwitch, SCase, SBreak, SContinue, SGoto, SLabel, SBlock
+    VaStart, VaEnd, VaCopy, VaArg, AtomicLoad, AtomicStore, Rmw, Cas, Ovf, Fence, BSwap, Clz, Ctz, Popcount, Alloca, VlaNew, FrameAddr, FltRounds, SignBit, Trap
+    SAsm, SExpr, SRet, SIf, SFor, SDo, SSwitch, SCase, SBreak, SContinue, SGoto, SLabel, SBlock
 }
 /// One AST node. Children are node indices with 0 for "absent"; `next` chains lists.
 @derive(Copy)
@@ -74,13 +81,18 @@ pub const NOSTR: u32 = 0xffff_ffff
 @derive(Copy)
 pub struct Label { name: u32, blk: u32, defined: bool, line: u32 }
 
+/// An `asm` statement as written: GNU template, outputs, inputs, and translated clobbers.
+@derive(Copy)
+pub struct AsmOp { cons: u32, name: u32, nd: u32, out: bool }
+pub struct AsmSrc { text: u32, ops: Vec<AsmOp>, clobbers: str, effects: bool, basic: bool }
+
 pub struct Cc {
-    files: Vec<str>, toks: Vec<Tok>, pos: u64, names: Vec<str>, ids: Map<str, u32>, strs: Vec<Vec<u8>>,
+    files: Vec<str>, toks: Vec<Tok>, pos: u64, names: Vec<str>, ids: Map<str, u32>, strs: Vec<Vec<u8>>, str_ty: Vec<u32>,
     types: Vec<Ty>, mems: Vec<Mem>, prms: Vec<Prm>, ptrs: Map<u32, u32>, vols: Map<u32, u32>,
     binds: Vec<Bind>, head: Vec<u32>, tags: Vec<u32>, depth: u32, objs: Vec<Obj>, tentative: Vec<u32>,
     nodes: Vec<Nd>, items: Vec<Item>, pending: u32,
     m: bcir.Module, f: bcir.Func, ret_ty: u32, sret: bcir.Opd, brk: u32, cont: u32, labels: Vec<Label>, switches: Vec<u32>,
-    glob: Map<u32, u32>, param_loc: Vec<bcir.Opd>, old: bcir.Opd, va_list: u32, fname: u32, nanon: u32, at_packed: bool, at_align: u64, at_mode: u64, at_weak: bool, at_noreturn: bool, warnings: u32,
+    glob: Map<u32, u32>, param_loc: Vec<bcir.Opd>, old: bcir.Opd, va_list: u32, fname: u32, nanon: u32, at_packed: bool, at_align: u64, at_mode: u64, at_weak: bool, at_vector: u64, at_tu: bool, at_ctor: Option<u64>, at_dtor: Option<u64>, in_params: bool, in_struct: bool, at_keep: bool, at_section: str, param_arr: bool, arr_vol: bool, arr_cst: bool, in_static: bool, vla_code: Vec<u32>, vsets: Vec<Vec<u32>>, nvla: u32, asms: Vec<AsmSrc>, at_noreturn: bool, warnings: u32,
 }
 
 priv fn int_ty(size: u64, signed: bool, rank: u8) -> Ty { Ty { k: .Int, size, align: size, signed, rank } }
@@ -90,12 +102,13 @@ pub fn Cc.new() -> Cc {
         Ty { k: .Void, size: 1, align: 1 }, Ty { k: .Bool, size: 1, align: 1 }, int_ty(1, true, 1), int_ty(1, true, 1), int_ty(1, false, 1),
         int_ty(2, true, 2), int_ty(2, false, 2), int_ty(4, true, 3), int_ty(4, false, 3), int_ty(8, true, 4), int_ty(8, false, 4),
         int_ty(8, true, 5), int_ty(8, false, 5), Ty { k: .F32, size: 4, align: 4 }, Ty { k: .F64, size: 8, align: 8 }, Ty { k: .F80, size: 16, align: 16 },
+        int_ty(16, true, 6), int_ty(16, false, 6),
     ]
     let c = Cc {
-        files: ["<input>"], toks: [], pos: 0, names: [], ids: Map.new(), strs: [], types, mems: [], prms: [], ptrs: Map.new(), vols: Map.new(),
+        files: ["<input>"], toks: [], pos: 0, names: [], ids: Map.new(), strs: [], str_ty: [], types, mems: [], prms: [], ptrs: Map.new(), vols: Map.new(),
         binds: [], head: [], tags: [], depth: 0, objs: [], tentative: [], nodes: [], items: [], pending: 0,
         m: bcir.Module.new(), f: bcir.Func.new(0, [], .Void, false), ret_ty: 0, sret: .None, brk: 0, cont: 0, labels: [], switches: [],
-        glob: Map.new(), param_loc: [], old: .None, va_list: 0, fname: 0, nanon: 0, at_packed: false, at_align: 0, at_mode: 0, at_weak: false, at_noreturn: false, warnings: 0,
+        glob: Map.new(), param_loc: [], old: .None, va_list: 0, fname: 0, nanon: 0, at_packed: false, at_align: 0, at_mode: 0, at_weak: false, at_vector: 0, at_tu: false, at_ctor: .None, at_dtor: .None, in_params: false, in_struct: false, at_keep: false, at_section: "", param_arr: false, arr_vol: false, arr_cst: false, in_static: false, vla_code: [], vsets: [[]], nvla: 0, asms: [], at_noreturn: false, warnings: 0,
     }
     for s in FIXED { let _ = c.intern(s) }
     c.binds.push(Bind { name: 0, k: .Typedef, id: 0, v: 0, prev: 0, depth: 0, is_tag: false })
@@ -126,22 +139,25 @@ priv fn Cc.make_va_list(mut c: Cc) -> u32 {
     c.array((c.types.len() - 1).to_u32(), 1)
 }
 
-/// The type `id`. A qualified copy of a struct reads its layout from the original, which may have
-/// been completed after the copy was made.
+/// The type `id`. A variant reads its layout from the original, which may have been completed
+/// after the variant was made.
 pub fn Cc.ty(c: Cc, id: u32) -> Ty {
     let t = c.types[id.to_u64()]
-    if t.vol || t.cst {
-        let o = c.types[t.orig.to_u64()]
-        o.vol = t.vol
-        o.cst = t.cst
-        o.orig = t.orig
-        return o
-    }
-    t
+    if !t.variant { return t }
+    let o = c.types[t.orig.to_u64()]
+    o.variant = true
+    o.vol = t.vol
+    o.cst = t.cst
+    o.atm = t.atm
+    o.al = t.al
+    o.orig = t.orig
+    if t.al != 0 { o.align = t.al }
+    o
 }
 pub fn Cc.k(c: Cc, id: u32) -> K { c.types[id.to_u64()].k }
 pub fn Cc.size(c: Cc, id: u32) -> u64 { c.ty(id).size }
-pub fn Cc.unvol(c: Cc, id: u32) -> u32 { let t = c.types[id.to_u64()]; if t.vol || t.cst { t.orig } else { id } }
+/// `id` without qualifiers or an `aligned` override.
+pub fn Cc.unvol(c: Cc, id: u32) -> u32 { let t = c.types[id.to_u64()]; if t.variant { t.orig } else { id } }
 
 pub fn Cc.ptr(mut c: Cc, base: u32) -> u32 {
     if c.ptrs.get_view(base) is .Some(p) { return p.to_owned() }
@@ -151,19 +167,29 @@ pub fn Cc.ptr(mut c: Cc, base: u32) -> u32 {
     id
 }
 /// `id` with qualifiers added. Qualifying an array qualifies its elements.
-pub fn Cc.qualify(mut c: Cc, id: u32, vol: bool, cst: bool) -> u32 {
+pub fn Cc.qualify(mut c: Cc, id: u32, vol: bool, cst: bool) -> u32 { c.make_variant(id, vol, cst, false, 0) }
+/// Adds qualifiers, `_Atomic`, or (when `al` is nonzero) an alignment override.
+pub fn Cc.make_variant(mut c: Cc, id: u32, vol: bool, cst: bool, atm: bool, al: u64) -> u32 {
     let t = c.types[id.to_u64()]
-    if (t.vol || !vol) && (t.cst || !cst) || t.k is .Func { return id }
-    if t.k is .Arr { let b = c.qualify(t.base, vol, cst); return c.array(b, t.n) }
-    let orig = c.unvol(id)
+    if al == 0 && (t.vol || !vol) && (t.cst || !cst) && (t.atm || !atm) || t.k is .Func { return id }
+    if t.k is .Arr && al == 0 {
+        let b = c.make_variant(t.base, vol, cst, atm, 0)
+        t.base = b
+        if t.vsize == 0 { return c.array(b, t.n) }
+        c.types.push(t)
+        return (c.types.len() - 1).to_u32()
+    }
+    t.orig = c.unvol(id)
+    t.variant = true
     t.vol = t.vol || vol
     t.cst = t.cst || cst
-    t.orig = orig
-    let key = orig * 4 + (if t.vol { 1 } else { 0 }) + (if t.cst { 2 } else { 0 })
-    if c.vols.get_view(key) is .Some(p) { return p.to_owned() }
+    t.atm = t.atm || atm
+    if al != 0 { t.al = al }
+    let key = t.orig * 8 + (if t.vol { 1 } else { 0 }) + (if t.cst { 2 } else { 0 }) + (if t.atm { 4 } else { 0 })
+    if t.al == 0 { if c.vols.get_view(key) is .Some(p) { return p.to_owned() } }
     c.types.push(t)
     let r = (c.types.len() - 1).to_u32()
-    c.vols.insert(key, r)
+    if t.al == 0 { c.vols.insert(key, r) }
     r
 }
 /// Whether two types are the same, qualifiers included.
@@ -171,7 +197,7 @@ pub fn Cc.same(c: Cc, a: u32, b: u32) -> bool {
     if a == b { return true }
     let x = c.ty(a)
     let y = c.ty(b)
-    if !(x.k == y.k) || x.vol != y.vol || x.cst != y.cst { return false }
+    if !(x.k == y.k) || x.vol != y.vol || x.cst != y.cst || x.atm != y.atm { return false }
     match x.k {
         .Ptr => c.same(x.base, y.base)
         .Arr => (x.n == y.n || x.n == OPEN || y.n == OPEN) && c.same(x.base, y.base)
@@ -184,6 +210,11 @@ pub fn Cc.same(c: Cc, a: u32, b: u32) -> bool {
         }
         _ => c.unvol(a) == c.unvol(b)
     }
+}
+/// An array whose size is known only at run time; `size` is the object that holds it.
+pub fn Cc.vla(mut c: Cc, base: u32, size: u32) -> u32 {
+    c.types.push(Ty { k: .Arr, size: 0, align: c.ty(base).align, base, n: OPEN, vsize: size + 1 })
+    (c.types.len() - 1).to_u32()
 }
 /// An array of `n` elements; `OPEN` elements means the bound is not known yet.
 pub fn Cc.array(mut c: Cc, base: u32, n: u64) -> u32 {

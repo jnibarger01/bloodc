@@ -3,7 +3,7 @@
 
 usage: tests/cpython.py [--bloodc PATH] [--ref DIR] [--obj DIR]
 
-DIR (default build/cpy-ref) is a finished out-of-tree CPython build whose make.log lists every
+DIR (default .ext/cpy-ref) is a finished out-of-tree CPython build whose make.log lists every
 compile command. Each unit is compiled with the same -D, -I and -std flags. Reports the first
 diagnostic per unit, grouped, because a header blocker hides whatever comes after it.
 """
@@ -12,8 +12,8 @@ import argparse, collections, concurrent.futures as cf, os, pathlib, re, shlex, 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 p = argparse.ArgumentParser()
 p.add_argument("--bloodc", default=str(ROOT / "build/bloodc"))
-p.add_argument("--ref", default=str(ROOT / "build/cpy-ref"))
-p.add_argument("--obj", default=str(ROOT / "build/cpy-obj"))
+p.add_argument("--ref", default=str(ROOT / ".ext/cpy-ref"))
+p.add_argument("--obj", default=str(ROOT / ".ext/cpy-obj"))
 p.add_argument("--opt", default="-O0")
 a = p.parse_args()
 units = {}

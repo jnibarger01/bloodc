@@ -5,7 +5,7 @@ pub fn Cc.irt(c: Cc, id: u32) -> bcir.Ty {
     let t = c.ty(id)
     match t.k {
         .Void => .Void, .Bool => .I8, .F32 => .F32, .F64 => .F64, .F80 => .F80
-        .Int => if t.size == 1 { .I8 } else if t.size == 2 { .I16 } else if t.size == 4 { .I32 } else { .I64 }
+        .Int => if t.size == 1 { .I8 } else if t.size == 2 { .I16 } else if t.size == 4 { .I32 } else if t.size == 16 { .I128 } else { .I64 }
         _ => .Ptr
     }
 }
@@ -27,6 +27,7 @@ priv fn Cc.flat(c: Cc, ty: u32, off: u64, mut cls: Vec<Cls>) {
             if i > 1 { return }
             if t.k is .F80 || off % t.align != 0 { cls[0] = .Mem; return }
             if cls[i] is .Mem { return }
+            if t.size == 16 { cls[1] = .Int }
             if t.is_flt() { if cls[i] is .None { cls[i] = .Sse } } else { cls[i] = .Int }
         }
     }
@@ -51,12 +52,12 @@ priv fn Cc.ret_abi(c: Cc, ty: u32) -> bcir.Ret {
     if !t.is_agg() { return .One { ty: c.irt(ty), ext: c.ext(ty) } }
     match c.classify(ty) { .Mem => .Void, .One(a) => .One { ty: a, ext: .None }, .Two(a, b) => .Two { a, b } }
 }
-priv fn Cc.is_sret(c: Cc, ty: u32) -> bool { c.ty(ty).is_agg() && c.classify(ty) is .Mem }
+priv fn Cc.is_sret(c: Cc, ty: u32) -> bool { c.ty(ty).is_agg() && c.size(ty) != 0 && c.classify(ty) is .Mem }
 
 @derive(Copy)
 priv struct Regs { gp: u64 = 6, xmm: u64 = 8 }
 /// Integer and vector registers used by one register-sized piece.
-priv fn take(p: bcir.Ty) -> (u64, u64) { if p is .F32 | .F64 { (0, 1) } else if p is .F80 { (0, 0) } else { (1, 0) } }
+priv fn take(p: bcir.Ty) -> (u64, u64) { if p is .F32 | .F64 { (0, 1) } else if p is .F80 { (0, 0) } else if p is .I128 { (2, 0) } else { (1, 0) } }
 /// Appends the IR parameters for one C argument, counting the registers they use. A struct that
 /// needs more registers than remain goes on the stack whole.
 priv fn Cc.arg_abi(c: Cc, ty: u32, mut r: Regs, mut out: Vec<bcir.Param>) {
@@ -68,6 +69,8 @@ priv fn Cc.arg_abi(c: Cc, ty: u32, mut r: Regs, mut out: Vec<bcir.Param>) {
         out.push(bcir.Param { ty: c.irt(ty), ext: c.ext(ty) })
         return
     }
+    // An empty struct takes no space in a call.
+    if t.size == 0 { return }
     let ps: Vec<bcir.Ty> = match c.classify(ty) { .Mem => [], .One(a) => [a], .Two(a, b) => [a, b] }
     let gp: u64 = 0
     let xmm: u64 = 0
@@ -110,7 +113,7 @@ pub fn Cc.begin(mut c: Cc, sym: u32, fty: u32) {
         let ty = c.prms[t.m0.to_u64() + i].ty
         let x = c.ty(ty)
         let k = from[i]
-        if ps[k].byval != 0 { c.param_loc.push(.V(k.to_u32())); continue }
+        if k < from[i + 1] && ps[k].byval != 0 { c.param_loc.push(.V(k.to_u32())); continue }
         // Register pieces are stored whole, so a struct's home is rounded up to eightbytes.
         let s = c.f.slot(if x.is_agg() { align_up(x.size, 8) } else { x.size }, if x.is_agg() { 8 } else { x.align })
         for j in k..from[i + 1] {
@@ -140,10 +143,10 @@ pub fn Cc.finish(mut c: Cc) fails { CErr } {
 priv fn bug(x: Nd, m: str) -> CErr { CErr { line: x.line, msg: "internal: $m" } }
 
 /// Address of an lvalue, or of the storage holding a struct value.
-priv fn Cc.addr(mut c: Cc, n: u32) -> bcir.Opd fails { CErr } {
+pub fn Cc.addr(mut c: Cc, n: u32) -> bcir.Opd fails { CErr } {
     let x = c.at(n)
     match x.k {
-        .Var => { let o = c.objs[x.a.to_u64()]; if o.sym != NOSYM { .G(o.sym) } else { o.loc } }
+        .Var => { let o = c.objs[x.a.to_u64()]; if o.sym != NOSYM { .G(o.sym) } else if o.vla { c.f.load(.Ptr, o.loc, 8, false) } else { o.loc } }
         .Deref => c.val(x.a)?
         .Member => { let a = c.addr(x.a)?; c.f.padd(a, .I(x.v)) }
         .Comma => { let _ = c.val(x.a)?; c.addr(x.b)? }
@@ -151,7 +154,7 @@ priv fn Cc.addr(mut c: Cc, n: u32) -> bcir.Opd fails { CErr } {
     }
 }
 
-priv fn Cc.load(mut c: Cc, n: u32, p: bcir.Opd) -> bcir.Opd {
+pub fn Cc.load(mut c: Cc, n: u32, p: bcir.Opd) -> bcir.Opd {
     let x = c.at(n)
     let t = c.ty(x.ty)
     let ty = c.irt(x.ty)
@@ -163,9 +166,10 @@ priv fn Cc.load(mut c: Cc, n: u32, p: bcir.Opd) -> bcir.Opd {
         v = c.f.bin(.Shl, ty, v, .I(w - m.bit - m.width))
         return c.f.bin(if t.signed { .AShr } else { .LShr }, ty, v, .I(w - m.width))
     }
+    if t.atm { return c.f.put(bcir.Inst { op: .AtomicLoad, ty, a: p, x: bcir.SEQ_CST }) }
     c.f.load(ty, p, al, t.vol)
 }
-priv fn Cc.store(mut c: Cc, n: u32, p: bcir.Opd, v: bcir.Opd) {
+pub fn Cc.store(mut c: Cc, n: u32, p: bcir.Opd, v: bcir.Opd) {
     let x = c.at(n)
     c.store_at(x.ty, if x.k is .Member { x.b } else { NOMEM }, p, v, c.lv_align(n))
 }
@@ -183,6 +187,7 @@ priv fn Cc.store_at(mut c: Cc, tyid: u32, mem: u32, p: bcir.Opd, v0: bcir.Opd, a
         v = c.f.bin(.Shl, ty, v, .I(m.bit))
         v = c.f.bin(.Or, ty, old, v)
     }
+    if t.atm { let _ = c.f.put(bcir.Inst { op: .AtomicStore, ty, a: p, b: v, x: bcir.SEQ_CST }); return }
     c.f.store(ty, p, v, al, t.vol)
 }
 /// Alignment that is safe to assume for an access: 1 inside structs whose layout was packed.
@@ -272,7 +277,7 @@ pub fn Cc.val(mut c: Cc, n: u32) -> bcir.Opd fails { CErr } {
         }
         .Addr => c.addr(x.a)?
         .Neg => { let a = c.val(x.a)?; if t.is_flt() { c.f.put(bcir.Inst { op: .FNeg, ty, a }) } else { c.f.bin(.Sub, ty, .I(0), a) } }
-        .BNot => { let a = c.val(x.a)?; c.f.bin(.Xor, ty, a, .I(std.u64.MAX)) }
+        .BNot => { let a = c.val(x.a)?; let ones: bcir.Opd = if ty is .I128 { c.f.conv(.SExt, .I64, .I128, .I(std.u64.MAX)) } else { .I(std.u64.MAX) }; c.f.bin(.Xor, ty, a, ones) }
         .Not => { let a = c.val(x.a)?; let q = c.test(a, c.at(x.a).ty); let r = c.f.bin(.Xor, .I1, q, .I(1)); c.f.conv(.ZExt, .I1, ty, r) }
         .Add | .Sub | .Mul | .Div | .Rem | .And | .Or | .Xor | .Shl | .Shr => {
             let a = c.val(x.a)?
@@ -345,6 +350,7 @@ pub fn Cc.val(mut c: Cc, n: u32) -> bcir.Opd fails { CErr } {
             c.trunc_bf(x.a, v)
         }
         .AssignOp => {
+            if c.nty(x.a).atm { return c.atomic_update(x)? }
             let p = c.addr(x.a)?
             let old = c.load(x.a, p)
             let save = c.old
@@ -381,17 +387,111 @@ pub fn Cc.val(mut c: Cc, n: u32) -> bcir.Opd fails { CErr } {
         .VaStart | .VaEnd => { let a = c.val(x.a)?; c.f.put(bcir.Inst { op: if x.k is .VaStart { .VaStart } else { .VaEnd }, ty: .Void, a }) }
         .VaCopy => { let a = c.val(x.a)?; let b = c.val(x.b)?; c.f.put(bcir.Inst { op: .VaCopy, ty: .Void, a, b }) }
         .VaArg => c.va_arg(x)?
-        .AtomicLoad => { let a = c.val(x.a)?; c.f.put(bcir.Inst { op: .AtomicLoad, ty, a }) }
-        .AtomicStore => { let a = c.val(x.a)?; let b = c.val(x.b)?; c.f.put(bcir.Inst { op: .AtomicStore, ty: c.irt(x.d), a, b }) }
+        .AtomicLoad => { let a = c.val(x.a)?; c.f.put(bcir.Inst { op: .AtomicLoad, ty, a, x: x.v }) }
+        .AtomicStore => { let a = c.val(x.a)?; let b = c.val(x.b)?; c.f.put(bcir.Inst { op: .AtomicStore, ty: c.irt(x.d), a, b, x: x.v }) }
+        .Rmw => {
+            let a = c.val(x.a)?
+            let b = c.val(x.b)?
+            let old = c.f.put(bcir.Inst { op: .AtomicRmw, ty, a, b, rmw: match x.v { 0 => .Xchg, 1 => .Add, 2 => .Sub, 3 => .And, 4 => .Or, _ => .Xor } })
+            if x.w == 0 { return old }
+            c.f.bin(match x.v { 1 => .Add, 2 => .Sub, 3 => .And, 4 => .Or, _ => .Xor }, ty, old, b)
+        }
+        .Cas => c.cas_ir(x)?
+        .Ovf => {
+            let a = c.val(x.a)?
+            let b = c.val(x.b)?
+            let p = c.val(x.c)?
+            let it = c.irt(x.d)
+            let v = c.f.bin(match x.v { 0 => .Add, 1 => .Sub, _ => .Mul }, it, a, b)
+            let o = c.f.put(bcir.Inst { op: match x.v { 0 => .AddOvf, 1 => .SubOvf, _ => .MulOvf }, ty: .I1, from: it, a, b, vol: c.ty(x.d).signed })
+            c.f.store(it, p, v, c.ty(x.d).align, false)
+            c.f.conv(.ZExt, .I1, .I8, o)
+        }
         .Fence => c.f.put(bcir.Inst { op: .Fence, ty: .Void })
         .BSwap | .Clz | .Ctz | .Popcount => {
             let a = c.val(x.a)?
             c.f.put(bcir.Inst { op: match x.k { .BSwap => .BSwap, .Clz => .Clz, .Ctz => .Ctz, _ => .Popcount }, ty, a })
         }
         .Alloca => { let a = c.val(x.a)?; c.f.put(bcir.Inst { op: .Alloca, ty: .Ptr, a }) }
+        .FrameAddr => c.f.put(bcir.Inst { op: .FrameAddr, ty: .Ptr })
+        .FltRounds => c.f.put(bcir.Inst { op: .FltRounds, ty: .I32 })
+        .SignBit => {
+            let v = c.val(x.a)?
+            let f = c.irt(c.at(x.a).ty)
+            let s = c.f.slot(16, 16)
+            c.f.store(f, s, v, c.nty(x.a).align, false)
+            // The sign is the top bit of the last stored 16-bit unit.
+            let p = c.f.padd(s, .I(if f is .F80 { 8 } else { f.bits() / 8 - 2 }))
+            let h = c.f.load(.I16, p, 2, false)
+            let b = c.f.bin(.LShr, .I16, h, .I(15))
+            c.f.conv(.ZExt, .I16, .I32, b)
+        }
+        .VlaNew => {
+            let n = c.val(x.a)?
+            let p = c.f.put(bcir.Inst { op: .Alloca, ty: .Ptr, a: n })
+            c.f.store(.Ptr, c.objs[x.b.to_u64()].loc, p, 8, false)
+            .None
+        }
         .Trap => { c.f.end(.Unreachable); .None }
         _ => fail bug(x, "statement used as a value")
     }
+}
+
+/// Compare-and-swap in the integer type that has `ty`'s width; yields the old value as `ty`.
+priv fn Cc.cmpxchg(mut c: Cc, ty: u32, p: bcir.Opd, want: bcir.Opd, new: bcir.Opd) -> bcir.Opd {
+    if !(c.k(ty) is .Ptr) { return c.f.put(bcir.Inst { op: .CmpXchg, ty: c.irt(ty), a: p, b: want, c: new }) }
+    let w = c.convert(want, ty, TY_ULONG)
+    let n = c.convert(new, ty, TY_ULONG)
+    let old = c.f.put(bcir.Inst { op: .CmpXchg, ty: .I64, a: p, b: w, c: n })
+    c.convert(old, TY_ULONG, ty)
+}
+/// `v` is 0 for the C11 form, where `b` points at the expected value and is updated on failure;
+/// 1 and 2 are the `__sync` forms yielding the old value or the success flag.
+priv fn Cc.cas_ir(mut c: Cc, x: Nd) -> bcir.Opd fails { CErr } {
+    let p = c.val(x.a)?
+    let b = c.val(x.b)?
+    let new = c.val(x.c)?
+    let ty = c.irt(x.d)
+    let al = c.ty(x.d).align
+    let want = if x.v == 0 { c.f.load(ty, b, al, false) } else { b }
+    let old = c.cmpxchg(x.d, p, want, new)
+    if x.v == 1 { return old }
+    let ok = c.f.cmp(.IEq, ty, old, want)
+    if x.v == 0 {
+        let miss = c.f.block()
+        let out = c.f.block()
+        c.f.end(.CondBr { c: ok, t: out, f: miss })
+        c.f.at(miss)
+        c.f.store(ty, b, old, al, false)
+        c.go(out)
+    }
+    c.f.conv(.ZExt, .I1, .I8, ok)
+}
+/// `x op= y`, `x++` and friends on an `_Atomic` object: a compare-and-swap loop.
+priv fn Cc.atomic_update(mut c: Cc, x: Nd) -> bcir.Opd fails { CErr } {
+    if c.has_effects(x.c) { fail CErr { line: x.line, msg: "side effects in the operand of an atomic update are not supported" } }
+    let tid = c.unvol(c.at(x.a).ty)
+    if !c.lock_free(tid) { fail CErr { line: x.line, msg: "atomic update of a floating-point object is not supported" } }
+    let t = c.ty(tid)
+    let ty = c.irt(tid)
+    let p = c.addr(x.a)?
+    let s = c.f.slot(t.size, t.align)
+    let first = c.load(x.a, p)
+    c.f.store(ty, s, first, t.align, false)
+    let head = c.f.block()
+    let out = c.f.block()
+    c.go(head)
+    let cur = c.f.load(ty, s, t.align, false)
+    let save = c.old
+    c.old = cur
+    let v = c.val(x.c)?
+    c.old = save
+    let old = c.cmpxchg(tid, p, cur, v)
+    c.f.store(ty, s, old, t.align, false)
+    let ok = c.f.cmp(.IEq, ty, old, cur)
+    c.f.end(.CondBr { c: ok, t: out, f: head })
+    c.f.at(out)
+    if x.v == 1 { cur } else { v }
 }
 
 /// The value of an assignment to a bit-field is the field's new value, not the operand.
@@ -405,6 +505,56 @@ priv fn Cc.trunc_bf(mut c: Cc, l: u32, v: bcir.Opd) -> bcir.Opd {
     c.f.bin(if t.signed { .AShr } else { .LShr }, ty, r, .I(sh))
 }
 
+/// `va_arg` of a struct that travels in registers. It is taken from the save area only if every
+/// piece is there, and is reassembled in a temporary because the pieces are not adjacent.
+priv fn Cc.va_struct(mut c: Cc, ap: bcir.Opd, ps: Vec<bcir.Ty>, size: u64) -> bcir.Opd {
+    let gp: u64 = 0
+    let xmm: u64 = 0
+    for p in ps { let u = take(p); gp += u.0; xmm += u.1 }
+    let tmp = c.f.slot(align_up(size, 8), 8)
+    let where = c.f.slot(8, 8)
+    let xp = c.f.padd(ap, .I(4))
+    let g = c.f.load(.I32, ap, 4, false)
+    let x = c.f.load(.I32, xp, 4, false)
+    let reg = c.f.block()
+    let mem = c.f.block()
+    let out = c.f.block()
+    let a = c.f.cmp(.ULe, .I32, g, .I(48 - gp * 8))
+    let b = c.f.cmp(.ULe, .I32, x, .I(176 - xmm * 16))
+    let q = c.f.bin(.And, .I1, a, b)
+    c.f.end(.CondBr { c: q, t: reg, f: mem })
+    c.f.at(reg)
+    let sp = c.f.padd(ap, .I(16))
+    let save = c.f.load(.Ptr, sp, 8, false)
+    let go = c.f.conv(.ZExt, .I32, .I64, g)
+    let xo = c.f.conv(.ZExt, .I32, .I64, x)
+    let gn: u64 = 0
+    let xn: u64 = 0
+    for i in 0..ps.len() {
+        let fp = ps[i] is .F32 | .F64
+        let r = c.f.padd(save, if fp { xo } else { go })
+        r = c.f.padd(r, .I(if fp { xn * 16 } else { gn * 8 }))
+        if fp { xn += 1 } else { gn += 1 }
+        let v = c.f.load(.I64, r, 8, false)
+        let d = c.f.padd(tmp, .I(i * 8))
+        c.f.store(.I64, d, v, 8, false)
+    }
+    let g2 = c.f.bin(.Add, .I32, g, .I(gp * 8))
+    let x2 = c.f.bin(.Add, .I32, x, .I(xmm * 16))
+    c.f.store(.I32, ap, g2, 4, false)
+    c.f.store(.I32, xp, x2, 4, false)
+    c.f.store(.Ptr, where, tmp, 8, false)
+    c.f.end(.Br(out))
+    c.f.at(mem)
+    let over = c.f.padd(ap, .I(8))
+    let p = c.f.load(.Ptr, over, 8, false)
+    let n = c.f.padd(p, .I(align_up(size, 8)))
+    c.f.store(.Ptr, over, n, 8, false)
+    c.f.store(.Ptr, where, p, 8, false)
+    c.go(out)
+    c.f.load(.Ptr, where, 8, false)
+}
+
 /// SysV `va_arg`: take the next register save slot if one is left, else the overflow area.
 priv fn Cc.va_arg(mut c: Cc, x: Nd) -> bcir.Opd fails { CErr } {
     let ap = c.val(x.a)?
@@ -412,7 +562,10 @@ priv fn Cc.va_arg(mut c: Cc, x: Nd) -> bcir.Opd fails { CErr } {
     let ty = c.irt(x.ty)
     let over = c.f.padd(ap, .I(8))
     if t.is_agg() || t.k is .F80 {
-        if t.is_agg() && !(c.classify(x.ty) is .Mem) { fail CErr { line: x.line, msg: "va_arg of a register-sized struct is not supported" } }
+        if t.size == 0 { return c.f.slot(0, 1) }
+        if t.is_agg() {
+            match c.classify(x.ty) { .Mem => (), .One(a) => return c.va_struct(ap, [a], t.size), .Two(a, b) => return c.va_struct(ap, [a, b], t.size) }
+        }
         let p = c.f.load(.Ptr, over, 8, false)
         if t.align > 8 {
             let i = c.f.conv(.PtrToInt, .Ptr, .I64, p)
@@ -424,6 +577,7 @@ priv fn Cc.va_arg(mut c: Cc, x: Nd) -> bcir.Opd fails { CErr } {
         c.f.store(.Ptr, over, q, 8, false)
         return if t.is_agg() { p } else { c.f.load(ty, p, 16, false) }
     }
+    if t.size == 16 { fail CErr { line: x.line, msg: "va_arg of __int128 is not supported" } }
     let flt = t.is_flt()
     let cnt = c.f.padd(ap, .I(if flt { 4 } else { 0 }))
     let where = c.f.slot(8, 8)
@@ -472,6 +626,7 @@ priv fn Cc.call_ir(mut c: Cc, x: Nd) -> bcir.Opd fails { CErr } {
         let t = c.ty(e.ty)
         let ps: Vec<bcir.Param> = []
         c.arg_abi(e.ty, mut r, mut ps)
+        if ps.len() == 0 { i += 1; a = e.next; continue }
         if !t.is_agg() || ps[0].byval != 0 { args.push(bcir.Arg { p: ps[0], v }) } else {
             // Copy first: the last eightbyte may reach past the end of the struct.
             let s = c.f.slot(align_up(t.size, 8), 8)
@@ -527,12 +682,33 @@ priv fn Cc.label_blk(mut c: Cc, name: u32, def: bool, line: u32) -> u32 fails { 
     blk
 }
 
+/// Scopes and loop bodies that allocate variable-length arrays release them on exit and before
+/// each iteration. A `goto` out of such a scope releases nothing until the function returns.
+priv fn Cc.save_stack(mut c: Cc, on: u64) -> bcir.Opd {
+    if on == 0 { return .None }
+    let s = c.f.slot(8, 8)
+    let p = c.f.put(bcir.Inst { op: .StackSave, ty: .Ptr })
+    c.f.store(.Ptr, s, p, 8, false)
+    s
+}
+priv fn Cc.free_stack(mut c: Cc, s: bcir.Opd) {
+    if s is .None || !c.f.open() { return }
+    let p = c.f.load(.Ptr, s, 8, false)
+    let _ = c.f.put(bcir.Inst { op: .StackRestore, ty: .Void, a: p })
+}
+
 pub fn Cc.stmt_ir(mut c: Cc, n: u32) fails { CErr } {
     if n == 0 { return }
     let x = c.at(n)
     match x.k {
+        .SAsm => c.asm_ir(x)?
         .SExpr => { let _ = c.val(x.a)? }
-        .SBlock => { let s = x.a; while s != 0 { c.stmt_ir(s)?; s = c.at(s).next } }
+        .SBlock => {
+            let sp = c.save_stack(x.v)
+            let s = x.a
+            while s != 0 { c.stmt_ir(s)?; s = c.at(s).next }
+            c.free_stack(sp)
+        }
         .SIf => {
             let yes = c.f.block()
             let no = c.f.block()
@@ -547,6 +723,7 @@ pub fn Cc.stmt_ir(mut c: Cc, n: u32) fails { CErr } {
         .SFor | .SDo => {
             let (sb, sc) = (c.brk, c.cont)
             if x.k is .SFor { c.stmt_ir(x.a)? }
+            let sp = c.save_stack(x.v)
             let head = c.f.block()
             let body = c.f.block()
             c.cont = c.f.block()
@@ -558,17 +735,20 @@ pub fn Cc.stmt_ir(mut c: Cc, n: u32) fails { CErr } {
                 c.f.at(body)
                 c.stmt_ir(x.d)?
                 c.go(cont)
+                c.free_stack(sp)
                 if x.c != 0 { let _ = c.val(x.c)? }
                 c.f.end(.Br(head))
             } else {
                 c.go(body)
                 c.stmt_ir(x.d)?
                 c.go(cont)
+                c.free_stack(sp)
                 c.f.end(.Br(head))
                 c.f.at(head)
                 c.branch(x.a, body, brk)?
             }
             c.f.at(brk)
+            c.free_stack(sp)
             c.brk = sb
             c.cont = sc
         }

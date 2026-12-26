@@ -2,14 +2,14 @@
 """Checks and fetches what toolchain.toml pins.
 
 usage: tools/pins.py doctor             verify blood, clang and gcc against the lock
-       tools/pins.py fetch NAME...      fetch external suites into build/ext, verified by hash
+       tools/pins.py fetch NAME...      fetch external suites into .ext, verified by hash
        tools/pins.py path NAME          print where a fetched suite lives
 """
 import hashlib, pathlib, re, shutil, subprocess, sys, tarfile, tomllib, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LOCK = tomllib.loads((ROOT / "toolchain.toml").read_text())
-EXT = ROOT / "build" / "ext"
+EXT = ROOT / ".ext"
 
 def out(*argv):
     try:
