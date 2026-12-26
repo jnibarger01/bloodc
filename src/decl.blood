@@ -389,6 +389,8 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
         if ms_layout && !is_union {
             // Microsoft rules: a bit-field joins the previous one only if their types have the same
             // size and it fits; a zero-width one matters only right after another bit-field.
+            // `packed` does not reach bit-fields, and a zero-width one ignores `#pragma pack` too.
+            if ms[i].is_bf { al = if ms[i].width != 0 && pack != 0 && pack < t.align { pack } else { t.align } }
             if ms[i].is_bf && ms[i].width != 0 && unit_size == t.size && unit_left >= ms[i].width {
                 ms[i].off = size - t.size
                 ms[i].bit = unit - unit_left
