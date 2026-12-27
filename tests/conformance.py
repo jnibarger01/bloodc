@@ -174,7 +174,7 @@ def main():
     if a.update and a.suite and pathlib.Path(a.record).resolve() == RECORD.resolve():
         sys.exit("conformance: --update with --suite needs --record; the canonical record is for the canonical suite only")
     a.bloodc = os.path.abspath(a.bloodc)
-    suite, record = pathlib.Path(a.suite or SUITE), pathlib.Path(a.record)
+    suite, record = pathlib.Path(a.suite or SUITE).resolve(), pathlib.Path(a.record).resolve()
     tests = sorted(suite.glob("*.c"))
     if not a.suite and len(tests) != TESTS:
         sys.exit(f"conformance: expected {TESTS} tests; run tools/pins.py fetch c-testsuite")
