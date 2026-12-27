@@ -6,7 +6,7 @@ does not have (SSE, __float128, _BitInt, address spaces, OpenCL). The driver add
 depend on options. Run it by hand when the table should change, and review the difference.
 """
 import pathlib, re, subprocess
-DROP = re.compile(r"__clang|__CLANG|__llvm__|__SSE|__MMX|__FXSR|FLOAT128|__BITINT|__SEG_|__seg_|__OPENCL|__MEMORY_SCOPE|__OBJC|__CONSTANT_CF|__FPCLASS|__VERSION__|__STDC_VERSION__|__STRICT_ANSI__|__PIC__|__pic__|__PIE__|__pie__|__GCC_ASM_FLAG|__PRAGMA_REDEFINE|__BLOODC|__(FLT16|BFLT16|LAHF|k8|tune)|^linux$|^unix$|__INT\w+_FMT|__UINT\w+_FMT|__\w+_FMT\w__")
+DROP = re.compile(r"__clang|__CLANG|__llvm__|__SSE|__MMX|__FXSR|FLOAT128|__BITINT|__SEG_|__seg_|__OPENCL|__MEMORY_SCOPE|__OBJC|__CONSTANT_CF|__FPCLASS|__VERSION__|__GNUC_(STDC|GNU)_INLINE__|__STDC_VERSION__|__STRICT_ANSI__|__PIC__|__pic__|__PIE__|__pie__|__GCC_ASM_FLAG|__PRAGMA_REDEFINE|__BLOODC|__(FLT16|BFLT16|LAHF|k8|tune)|^linux$|^unix$|__INT\w+_FMT|__UINT\w+_FMT|__\w+_FMT\w__")
 rows = []
 for l in subprocess.run(["clang", "-dM", "-E", "-x", "c", "-std=gnu11", "/dev/null"], capture_output=True, text=True, check=True).stdout.splitlines():
     if not DROP.search(l.split()[1].split("(")[0]): rows.append(l.rstrip())

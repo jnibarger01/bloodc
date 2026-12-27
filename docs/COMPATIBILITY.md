@@ -1,7 +1,7 @@
 # Compatibility
 
 BloodC makes no claim of conformance to any C standard. It accepts C11 with GNU extensions by
-default (`-std=gnu11`), and `-std=` only affects the preprocessor. This page says what has been
+default (`-std=gnu11`). `-std=` only affects the preprocessor, and what `inline` means before C99. This page says what has been
 shown to work and what is known not to.
 
 ## Platforms
@@ -35,8 +35,9 @@ BloodC warns about implicit conversions between incompatible pointers, or that d
 `volatile`; about mixing pointers and integers; about comparing or choosing between distinct pointer
 types; and about returning a value from a `void` function. It warns on the same lines as Clang 18 in
 `tests/c/diag` and nowhere in the C files of SQLite and CPython. Conflicting redeclarations, and
-jumps into the scope of a variable-length array, are errors. `-w`, `-Werror`, `-Werror=NAME` and
-`-Wno-NAME` work for these warnings.
+jumps into the scope of a variably modified name, are errors. `-w`, `-Werror`, `-Wno-error`, `-WNAME`,
+`-Wno-NAME`, `-Werror=NAME` and `-Wno-error=NAME` work for these warnings, in any order, and for
+`#warning` (`cpp`) and redefined macros (`macro-redefined`).
 
 ## Preprocessor
 

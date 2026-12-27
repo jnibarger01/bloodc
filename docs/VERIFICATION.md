@@ -63,6 +63,15 @@ Each of these was made to fail on purpose, and did:
   argument passing
 - A push to `main` of a commit without a green `full-gate`, and one that rewinds `main`
 
+**What the gate missed in 0.3.** A review of pull request 2, after it was merged, found cases that no
+test generated. The native preprocessor expanded an argument again for each use, so `__COUNTER__`
+counted twice; it applied `#pragma once` to a path and not to a file; it expanded macros inside
+`__has_include(<linux/...>)`; and it could read a forced include twice. The gate also ignored the exit
+code of one step. The logs of every run up to then show that step passing. SQLite and CPython have none
+of these cases, which is why their results were right. `tests/fuzz_includes.py`, `__COUNTER__` in
+`tests/fuzz_macros.py`, `tests/preprocess.py --predefined` and the option check in
+`tests/diagnostics.py` cover them now, and all fail on the compiler from before the fix.
+
 ## Protection of main
 
 The repository is public, and ruleset 30597461 protects `main`. It requires a pull request, the checks

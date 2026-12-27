@@ -9,7 +9,7 @@ mkdir "$D/bld" "$D/fz" "$D/tf"; cd "$D/bld"
 O="-DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_ENABLE_MEMSYS5 -I. -I$T/test -I$T/ext/recover -DSQLITE_MAX_MEMORY=50000000 -DSQLITE_PRINTF_PRECISION_LIMIT=1000 -DSQLITE_ENABLE_FTS4 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_GEOPOLY -DSQLITE_ENABLE_DBSTAT_VTAB -DSQLITE_ENABLE_BYTECODE_VTAB -DSQLITE_STRICT_SUBTYPE=1 -DSQLITE_STATIC_RANDOMJSON -DSQLITE_OSS_FUZZ"
 for f in "$T"/test/fuzzcheck.c "$T"/test/ossfuzz.c "$T"/test/vt02.c "$T"/test/fuzzinvariants.c "$T"/ext/recover/dbdata.c "$T"/ext/recover/sqlite3recover.c "$T"/ext/misc/randomjson.c sqlite3.c; do "$B" -c -O2 $O "$f" -o "$D/fz/$(basename "$f" .c).o"; done
 clang "$D"/fz/*.o -o "$D/fuzzcheck" -lm
-for db in "$T"/test/fuzzdata*.db; do "$D/fuzzcheck" --limit-mem 1000M "$db" 2>&1 | tr '\r' '\n' | grep 'errors out'; done
+for db in "$T"/test/fuzzdata*.db; do "$D/fuzzcheck" --limit-mem 1000M "$db" >"$D/fc.log" 2>&1 || { tail -c 600 "$D/fc.log"; echo "FAIL fuzzcheck $db"; exit 1; }; tr '\r' '\n' <"$D/fc.log" | grep 'errors out'; tr '\r' '\n' <"$D/fc.log" | grep -q ': 0 errors out of'; done
 python3 - "$D" "$B" <<'P'
 import shlex, subprocess, sys, glob
 D, B = sys.argv[1:]

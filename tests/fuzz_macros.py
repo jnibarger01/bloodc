@@ -16,7 +16,7 @@ from preprocess import tokens
 def gen(seed):
     r = random.Random(seed); o, ms = [], {}
     names = [f"M{i}" for i in range(9)]
-    atom = lambda: r.choice(["a", "b", "1", "2.5e", "+", "-", "x1", '"s\\"t"', "'c'", "->", ".", "0x1f", "__LINE__", "(", "[", ";"])
+    atom = lambda: r.choice(["a", "b", "1", "2.5e", "+", "-", "x1", '"s\\"t"', "'c'", "->", ".", "0x1f", "__LINE__", "__COUNTER__", "(", "[", ";"])
     def use(d):
         n = r.choice(names)
         if r.random() < .3 or n not in ms: return n
@@ -27,7 +27,7 @@ def gen(seed):
         return f"{n}{r.choice(['', ' ', chr(10) if d == 3 else ' '])}({r.choice([',', ' , '] + ([','+chr(10)] if d == 3 else [])).join(args)})"
     def arg(d):
         if r.random() < .15: return ""
-        return " ".join(use(d) if d > 0 and r.random() < .5 else r.choice(["a", "b", "7", "(p, q)", "x", '"q"', "-", "__LINE__"]) for _ in range(r.randint(1, 3)))
+        return " ".join(use(d) if d > 0 and r.random() < .5 else r.choice(["a", "b", "7", "(p, q)", "x", '"q"', "-", "__LINE__", "__COUNTER__"]) for _ in range(r.randint(1, 3)))
     def define(n):
         kind = r.random()
         if kind < .35: ms[n] = None; o.append(f"#define {n} " + " ".join(r.choice([atom(), r.choice(names)]) if x != "(" else "(" for x in range(r.randint(0, 4)))); return

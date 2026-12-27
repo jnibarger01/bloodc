@@ -5,7 +5,8 @@
 /// disabled is never expanded again. That is how GCC and Clang resolve the cases C leaves open.
 namespace cpp
 
-pub struct Err { file: str, line: u32, msg: str }
+/// `kind` is the name that turns a warning off.
+pub struct Err { file: str, line: u32, msg: str, kind: str = "" }
 
 pub struct Config {
     /// Searched in order. The first `quoted` entries are only for `#include "..."`.
@@ -39,8 +40,9 @@ priv struct Macro { body: Vec<Tok>, params: Vec<u32>, func: bool, variadic: bool
 /// Tokens waiting to be read. `mac` is the macro they came from; a `wall` ends the stream.
 priv struct Ctx { own: Vec<Tok>, mac: u32, pos: u64, wall: bool, sp: bool, bol: bool, line: u32 }
 
-/// A file's text with line splices removed. `cuts` holds the offsets they were removed from.
-priv struct Buf { path: str, s: Vec<u8>, cuts: Vec<u64>, guard: u32, once: bool }
+/// A file's text with line splices removed. `cuts` holds the offsets they were removed from. `same`
+/// is the first buffer of the same file, which may have been opened by another path.
+priv struct Buf { same: u64, path: str, s: Vec<u8>, cuts: Vec<u64>, guard: u32, once: bool }
 /// A conditional: whether a branch was taken, whether this one is, and whether `#else` was seen.
 @derive(Copy)
 priv struct Cond { taken: bool, live: bool, other: bool, line: u32 }
@@ -51,8 +53,8 @@ priv const NODIR: u64 = 0xffff_ffff
 
 pub struct Pp {
     cfg: Config, names: Vec<str>, ids: Map<str, u32>, macros: Vec<u32>, macs: Vec<Macro>,
-    bufs: Vec<Buf>, paths: Map<str, u64>, missing: Map<str, bool>, srcs: Vec<Src>, conds: Vec<Cond>, ctx: Vec<Ctx>,
-    out: std.bytes.Bytes, oline: u32, ofile: str, last: Tok, at_bol: bool, vanished: bool, close: u32, counter: u32, in_if: bool, in_dir: bool,
+    bufs: Vec<Buf>, paths: Map<str, u64>, inodes: Map<str, u64>, missing: Map<str, bool>, srcs: Vec<Src>, conds: Vec<Cond>, ctx: Vec<Ctx>,
+    out: std.bytes.Bytes, oline: u32, ofile: str, last: Tok, at_bol: bool, vanished: bool, close: u32, counter: u32, in_if: bool, in_dir: bool, want_header: bool,
     saved: Vec<(u32, u32)>, warnings: Vec<Err>, files: Vec<File>, met: Map<str, u8>, depth: u32,
 }
 
@@ -189,8 +191,8 @@ priv fn clean(move s: Vec<u8>, iso: bool) -> (Vec<u8>, Vec<u64>) {
 
 pub fn preprocess(path: str, move cfg: Config) -> Out needs { std.sys.Fs } fails { Err } {
     let c = Pp {
-        cfg: move cfg, names: [], ids: Map.new(), macros: [], macs: [], bufs: [], paths: Map.new(), missing: Map.new(), srcs: [], conds: [], ctx: [],
-        out: std.bytes.Bytes.with_capacity(1 << 20), oline: 0, ofile: "", last: Tok { k: .Eol }, at_bol: true, vanished: false, close: 0, counter: 0, in_if: false, in_dir: false, saved: [], warnings: [], files: [], met: Map.new(), depth: 0,
+        cfg: move cfg, names: [], ids: Map.new(), macros: [], macs: [], bufs: [], paths: Map.new(), inodes: Map.new(), missing: Map.new(), srcs: [], conds: [], ctx: [],
+        out: std.bytes.Bytes.with_capacity(1 << 20), oline: 0, ofile: "", last: Tok { k: .Eol }, at_bol: true, vanished: false, close: 0, counter: 0, in_if: false, in_dir: false, want_header: false, saved: [], warnings: [], files: [], met: Map.new(), depth: 0,
     }
     for s in FIXED { let _ = c.intern(s) }
     // Entries 0 and 1 stand for "no macro" and "computed".
@@ -202,21 +204,11 @@ pub fn preprocess(path: str, move cfg: Config) -> Out needs { std.sys.Fs } fails
     let .Some(m) = main else { fail Err { file: path.clone(), line: 0, msg: "cannot read file" } }
     c.depend(path, false)
     c.enter(m, path, NODIR, false)
-    let f = c.cfg.first.len()
-    while f > 0 {
-        f -= 1
-        let name = c.cfg.first[f].clone()
-        let got = c.open(name)
-        let at_dir = NODIR
-        if got is .None {
-            for d in 0..c.cfg.dirs.len() { if got is .None { let p = join(c.cfg.dirs[d], name); got = c.open(p); if !(got is .None) { name = p; at_dir = d } } }
-        }
-        let .Some(b) = got else { fail Err { file: path.clone(), line: 0, msg: "'$name' file not found" } }
-        c.depend(name, c.is_system(at_dir))
-        c.enter(b, name, at_dir, c.is_system(at_dir))
-    }
-    let pre = clean(std.bytes.of_str(c.cfg.prelude), false)
-    c.bufs.push(Buf { path: "<built-in>", s: pre.0.clone(), cuts: [], guard: 0, once: false })
+    // As in Clang, -include is an #include after the predefined macros.
+    let text = c.cfg.prelude.clone()
+    for f in c.cfg.first { text = "$text#include \"$f\"\n" }
+    let pre = clean(std.bytes.of_str(text), false)
+    c.bufs.push(Buf { same: c.bufs.len(), path: "<built-in>", s: pre.0.clone(), cuts: [], guard: 0, once: false })
     c.enter(c.bufs.len() - 1, "<built-in>", NODIR, false)
     loop {
         let t = c.next()?
@@ -258,7 +250,13 @@ fn Pp.open(mut c: Pp, path: str) -> Option<u64> needs { std.sys.Fs } {
         return .None
     } }
     let r = clean(move raw, c.cfg.iso)
-    c.bufs.push(Buf { path: path.clone(), s: r.0, cuts: r.1, guard: 0, once: false })
+    let here = c.bufs.len()
+    let same = here
+    if (try std.sys.Fs.stat((try std.sys.Fs.resolve(path)).ok() ?? path.clone())).ok() is .Some(st) && st.inode != 0 {
+        let id = "${st.dev}:${st.inode_hi}:${st.inode}"
+        match c.inodes.lookup(id) { .Some(b) => { same = b }, .None => { c.inodes.insert(id, here) } }
+    }
+    c.bufs.push(Buf { same, path: path.clone(), s: r.0, cuts: r.1, guard: 0, once: false })
     c.paths.insert(path.clone(), c.bufs.len() - 1)
     .Some(c.bufs.len() - 1)
 }
@@ -278,7 +276,11 @@ fn Pp.enter(mut c: Pp, b: u64, name: str, dir: u64, sys: bool) {
     c.srcs.push(Src { sys, buf: b, i: 0, line: 1, cut: 0, dir, conds: c.conds.len(), name: name.clone(), bol: true, shift: 0, guard: 0, state: 0 })
 }
 priv fn join(d: str, f: str) -> str { if d.ends_with("/") { "$d$f" } else { "$d/$f" } }
-priv fn dir_of(p: str) -> str { match (try p.rfind("/")).ok() { .Some(i) => p[0..i].clone(), .None => "." } }
+priv fn dir_of(p: str) -> str {
+    let .Some(i) = (try p.rfind("/")).ok() else { return "." }
+    while i > 0 && p.byte(i - 1) == '/' { i -= 1 }
+    p[0..i].clone()
+}
 
 /// Finds a header: its buffer, path and directory index.
 fn Pp.find(mut c: Pp, name: str, quoted: bool, next: bool) -> Option<(u64, str, u64)> needs { std.sys.Fs } {
@@ -339,6 +341,13 @@ fn Pp.lex(mut c: Pp) -> Tok fails { Err } {
     while cut < c.bufs[b].cuts.len() && c.bufs[b].cuts[cut] <= i { cut += 1; line += 1 }
     c.srcs[k].cut = cut
     let r = scan(c.bufs[b].s.view_of(), i)
+    if c.want_header {
+        // `<...>` is one token after #include and in __has_include: nothing in it is a macro or a comment.
+        c.want_header = false
+        let j = i + 1
+        while j < n && c.bufs[b].s[j] != '\n' && c.bufs[b].s[j] != '>' { j += 1 }
+        if c.bufs[b].s[i] == '<' && j < n && c.bufs[b].s[j] == '>' { r = (K.Other, j + 1) }
+    }
     let text = try { std.bytes.to_str(c.bufs[b].s[i..r.1])? } catch { _ => { c.srcs[k].line = line; fail c.err("source is not valid UTF-8") } }
     let t = c.intern(text)
     c.srcs[k].i = r.1
@@ -505,13 +514,22 @@ fn Pp.expand(mut c: Pp, a: Vec<Tok>) -> Vec<Tok> needs { std.sys.Fs } fails { Er
 
 /// Builds the replacement of macro `mi`: parameters, `#`, `##` and `__VA_OPT__`.
 fn Pp.subst(mut c: Pp, mi: u64, args: Vec<Vec<Tok>>, line: u32) -> Vec<Tok> needs { std.sys.Fs } fails { Err } {
+    // An argument is expanded once, however often it is used: `__COUNTER__` must not count twice.
+    let done: Vec<Option<Vec<Tok>>> = []
+    for _ in args { done.push(.None) }
     let body = c.macs[mi].body.clone()
     for i in 0..body.len() { body[i].line = line }
-    let out = c.fill(mi, body, args)?
+    let out = c.fill(mi, body, args, mut done)?
     for i in 0..out.len() { out[i].p = 0; out[i].bol = false }
     out
 }
-fn Pp.fill(mut c: Pp, mi: u64, body: Vec<Tok>, args: Vec<Vec<Tok>>) -> Vec<Tok> needs { std.sys.Fs } fails { Err } {
+fn Pp.once(mut c: Pp, args: Vec<Vec<Tok>>, a: u64, mut done: Vec<Option<Vec<Tok>>>) -> Vec<Tok> needs { std.sys.Fs } fails { Err } {
+    if done[a] is .Some(v) { return v.clone() }
+    let v = c.expand(args[a])?
+    done[a] = .Some(v.clone())
+    v
+}
+fn Pp.fill(mut c: Pp, mi: u64, body: Vec<Tok>, args: Vec<Vec<Tok>>, mut done: Vec<Option<Vec<Tok>>>) -> Vec<Tok> needs { std.sys.Fs } fails { Err } {
     let out: Vec<Tok> = []
     let want = c.macs[mi].params.len()
     let variadic = c.macs[mi].variadic
@@ -527,7 +545,7 @@ fn Pp.fill(mut c: Pp, mi: u64, body: Vec<Tok>, args: Vec<Vec<Tok>>) -> Vec<Tok> 
         if b.k is .Punct && b.t == N_HASH && c.macs[mi].func && i + 1 < body.len() && (body[i + 1].p != 0 || body[i + 1].t == N_VA_OPT) {
             i += 1
             if body[i].t == N_VA_OPT {
-                let r = c.opt(mi, body, args, i)?
+                let r = c.opt(mi, body, args, i, mut done)?
                 piece.push(c.quote(r.0, b.sp))
                 i = r.1
             } else {
@@ -537,7 +555,7 @@ fn Pp.fill(mut c: Pp, mi: u64, body: Vec<Tok>, args: Vec<Vec<Tok>>) -> Vec<Tok> 
             }
             glue = i + 1 < body.len() && body[i + 1].k is .Punct && body[i + 1].t == N_PASTE
         } else if b.t == N_VA_OPT && variadic && b.k is .Id && c.macs[mi].va_opt {
-            let r = c.opt(mi, body, args, i)?
+            let r = c.opt(mi, body, args, i, mut done)?
             piece = r.0
             if piece.len() != 0 { piece[0].sp = b.sp }
             i = r.1
@@ -555,7 +573,7 @@ fn Pp.fill(mut c: Pp, mi: u64, body: Vec<Tok>, args: Vec<Vec<Tok>>) -> Vec<Tok> 
                 if v.len() != 0 { join = false }
                 piece = v
                 fused = true
-            } else if join || glue { piece = v } else { piece = c.expand(v)? }
+            } else if join || glue { piece = v } else if have { piece = c.once(args, a, mut done)? }
             if piece.len() != 0 { piece[0].sp = b.sp && !fused }
         } else { piece.push(b) }
         i += 1
@@ -577,7 +595,7 @@ fn Pp.fill(mut c: Pp, mi: u64, body: Vec<Tok>, args: Vec<Vec<Tok>>) -> Vec<Tok> 
     out
 }
 /// Expands the `__VA_OPT__( ... )` at `body[i]`: its tokens and the index of its `)`.
-fn Pp.opt(mut c: Pp, mi: u64, body: Vec<Tok>, args: Vec<Vec<Tok>>, i: u64) -> (Vec<Tok>, u64) needs { std.sys.Fs } fails { Err } {
+fn Pp.opt(mut c: Pp, mi: u64, body: Vec<Tok>, args: Vec<Vec<Tok>>, i: u64, mut done: Vec<Option<Vec<Tok>>>) -> (Vec<Tok>, u64) needs { std.sys.Fs } fails { Err } {
     let j = i + 2
     let d: u64 = 0
     let sub: Vec<Tok> = []
@@ -588,9 +606,9 @@ fn Pp.opt(mut c: Pp, mi: u64, body: Vec<Tok>, args: Vec<Vec<Tok>>, i: u64) -> (V
         j += 1
     }
     let n = c.macs[mi].params.len()
-    let any = args.len() == n && c.expand(args[n - 1])?.len() != 0
+    let any = args.len() == n && c.once(args, n - 1, mut done)?.len() != 0
     if !any { return ([], j) }
-    (c.fill(mi, sub, args)?, j)
+    (c.fill(mi, sub, args, mut done)?, j)
 }
 /// `#`: the spelling of `v` as a string literal.
 fn Pp.quote(mut c: Pp, v: Vec<Tok>, sp: bool) -> Tok {
@@ -622,7 +640,12 @@ fn Pp.computed(mut c: Pp, t: Tok) -> Tok needs { std.sys.Fs } fails { Err } {
     let k = c.srcs.len() - 1
     if t.t == N_LINE { r.t = c.intern("${t.line}"); return r }
     if t.t == N_COUNTER { r.t = c.intern("${c.counter}"); c.counter += 1; return r }
-    if t.t == N_LEVEL { r.t = c.intern("$k"); return r }
+    if t.t == N_LEVEL {
+        // The predefined macros are read like a header, but do not count as one.
+        let n = if k > 1 && c.srcs[1].name == "<built-in>" { k - 1 } else { k }
+        r.t = c.intern("$n")
+        return r
+    }
     if t.t == N_FILE || t.t == N_BASE_FILE || t.t == N_FILE_NAME || t.t == N_DATE || t.t == N_TIME {
         r.k = .Str
         let s = if t.t == N_FILE { c.srcs[k].name.clone() } else if t.t == N_BASE_FILE { c.srcs[0].name.clone() } else if t.t == N_DATE { c.cfg.date.clone() } else if t.t == N_TIME { c.cfg.time.clone() } else {
@@ -676,7 +699,7 @@ fn Pp.is_defined(mut c: Pp, t: Tok) -> Tok needs { std.sys.Fs } fails { Err } {
 fn Pp.header(mut c: Pp, t: Tok, close: bool) -> (str, bool) needs { std.sys.Fs } fails { Err } {
     let s = c.names[t.t.to_u64()].clone()
     let r = ("", false)
-    if t.k is .Str && s.starts_with("\"") { r = (s[1..s.len() - 1].clone(), true) } else if s.starts_with("<") {
+    if t.k is .Str && s.starts_with("\"") { r = (s[1..s.len() - 1].clone(), true) } else if t.k is .Other && s.starts_with("<") { r = (s[1..s.len() - 1].clone(), false) } else if s.starts_with("<") {
         let o = s[1..s.len()].clone()
         loop {
             let x = c.next()?
@@ -697,7 +720,14 @@ fn Pp.header(mut c: Pp, t: Tok, close: bool) -> (str, bool) needs { std.sys.Fs }
 /// The rest of the directive line, unexpanded.
 fn Pp.rest(mut c: Pp) -> Vec<Tok> fails { Err } {
     let v: Vec<Tok> = []
-    loop { let t = c.lex()?; if t.k is .Eol { return v }; v.push(t) }
+    loop {
+        let n = v.len()
+        if n >= 2 && v[n - 1].t == N_LPAREN && (v[n - 2].t == N_HAS_INCLUDE || v[n - 2].t == N_HAS_NEXT) { c.want_header = true }
+        let t = c.lex()?
+        c.want_header = false
+        if t.k is .Eol { return v }
+        v.push(t)
+    }
 }
 fn Pp.live(c: Pp) -> bool { c.conds.len() == 0 || c.conds[c.conds.len() - 1].live }
 
@@ -745,7 +775,7 @@ fn Pp.directive(mut c: Pp) needs { std.sys.Fs } fails { Err } {
         let m = ""
         for x in c.rest()? { m = "$m${if x.sp && m.len() != 0 { " " } else { "" }}${c.names[x.t.to_u64()]}" }
         if d == "error" { fail c.err("#error $m") }
-        c.warn("#warning $m")
+        c.warn("cpp", "#warning $m")
     } else if d == "line" || t.k is .Num {
         let v = c.rest()?
         if d == "line" { v = c.expand(v)? } else { let w: Vec<Tok> = [t]; for x in v { w.push(x) }; v = w }
@@ -793,7 +823,7 @@ fn Pp.define(mut c: Pp) fails { Err } {
             m.va_opt = true
             if i + 1 >= v.len() || v[i + 1].t != N_LPAREN { fail c.err("'__VA_OPT__' needs a '('") }
         }
-        if t.k is .Id && t.t == N_VA_ARGS && t.p == 0 { c.warn("'__VA_ARGS__' outside a variadic macro") }
+        if t.k is .Id && t.t == N_VA_ARGS && t.p == 0 { c.warn("", "'__VA_ARGS__' outside a variadic macro") }
         m.body.push(t)
         i += 1
     }
@@ -804,14 +834,15 @@ fn Pp.define(mut c: Pp) fails { Err } {
     }
     if m.func { for x in 0..n_body { if m.body[x].t == N_HASH && m.body[x].k is .Punct && !(x + 1 < n_body && (m.body[x + 1].p != 0 || m.body[x + 1].t == N_VA_OPT)) { fail c.err("'#' in macro '$nm' is not followed by a parameter") } } }
     let old = c.macros[n.t.to_u64()]
-    if old != 0 && (old == DYNAMIC || !c.same(old.to_u64(), m)) { c.warn("'$nm' redefined") }
+    if old != 0 && (old == DYNAMIC || !c.same(old.to_u64(), m)) { c.warn("macro-redefined", "'$nm' redefined") }
     if old > DYNAMIC && c.same(old.to_u64(), m) { return }
     c.macs.push(m)
     c.macros[n.t.to_u64()] = (c.macs.len() - 1).to_u32()
 }
-fn Pp.warn(mut c: Pp, m: str) {
+fn Pp.warn(mut c: Pp, kind: str, m: str) {
     if c.srcs[c.srcs.len() - 1].sys { return }
     let e = c.err(m)
+    e.kind = kind.clone()
     c.warnings.push(e)
 }
 fn Pp.same(c: Pp, a: u64, m: Macro) -> bool {
@@ -823,30 +854,14 @@ fn Pp.same(c: Pp, a: u64, m: Macro) -> bool {
 }
 
 fn Pp.include(mut c: Pp, how: str) needs { std.sys.Fs } fails { Err } {
+    c.want_header = true
     let v = c.rest()?
     c.in_dir = false
     if v.len() == 0 { fail c.err("#$how needs a file name") }
     c.ctx.push(Ctx { own: v, mac: 0, pos: 0, wall: true, sp: false, bol: false, line: 0 })
     // A name written out is taken as it stands; only a computed one is expanded.
     let t = if c.ctx[c.ctx.len() - 1].own[0].k is .Id { c.next()? } else { c.raw()? }
-    let lit = c.names[t.t.to_u64()].starts_with("<")
-    let h = ("", false)
-    if lit && !t.mac {
-        let o = ""
-        let own = c.ctx[c.ctx.len() - 1].own.clone()
-        let s = c.names[own[0].t.to_u64()].clone()
-        o = s[1..s.len()].clone()
-        let done = false
-        for i in 1..own.len() {
-            let n = c.names[own[i].t.to_u64()].clone()
-            if done { continue }
-            if own[i].sp { o = "$o " }
-            if n.starts_with(">") { done = true; continue }
-            o = "$o$n"
-        }
-        if !done { fail c.err("expected '>' after the header name") }
-        h = (o, false)
-    } else { h = c.header(t, false)? }
+    let h = c.header(t, false)?
     // Unwind to the wall, closing any expansion that produced the name.
     loop {
         let k = c.ctx.len() - 1
@@ -859,11 +874,12 @@ fn Pp.include(mut c: Pp, how: str) needs { std.sys.Fs } fails { Err } {
     let .Some(f) = c.find(h.0, h.1, how == "include_next") else { fail c.err("'${h.0}' file not found") }
     let sys = c.srcs[c.srcs.len() - 1].sys || c.is_system(f.2)
     c.depend(f.1, sys)
-    if c.bufs[f.0].once || (how == "import" && c.bufs[f.0].guard != 0) { return }
+    let same = c.bufs[f.0].same
+    if c.bufs[same].once || (how == "import" && c.bufs[f.0].guard != 0) { return }
     let g = c.bufs[f.0].guard
     if g != 0 && c.macros[g.to_u64()] != 0 { return }
     if c.srcs.len() > 200 { fail c.err("#include nested too deeply") }
-    if how == "import" { c.bufs[f.0].once = true }
+    if how == "import" { c.bufs[same].once = true }
     // Read the newline that ended the directive before leaving this file.
     c.enter(f.0, f.1, f.2, sys)
 }
@@ -935,7 +951,7 @@ fn Pp.pragma(mut c: Pp) needs { std.sys.Fs } fails { Err } {
 fn Pp.pragma_line(mut c: Pp, move v: Vec<Tok>, line: u32) needs { std.sys.Fs } fails { Err } {
     if v.len() == 0 { return }
     let w = c.name(v[0].t)
-    if w == "once" { let b = c.srcs[c.srcs.len() - 1].buf; c.bufs[b].once = true; return }
+    if w == "once" { let b = c.bufs[c.srcs[c.srcs.len() - 1].buf].same; c.bufs[b].once = true; return }
     if (w == "push_macro" || w == "pop_macro") && v.len() == 4 && v[2].k is .Str {
         let s = c.name(v[2].t)
         let q = s[1..s.len() - 1].clone()
