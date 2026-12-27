@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Mutation tests for tests/conformance.py: each state transition a record can go through.
+
+usage: python3 tests/conformance_test.py
+
+Each test runs the real script against a three-program suite, a record in a temporary directory,
+and a stand-in for BloodC whose behavior per program and per optimization level is chosen by the test.
+The canonical record is never read or written by these tests.
+"""
+import os, pathlib, shutil, stat, subprocess, sys, tempfile, textwrap, unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+SCRIPT = HERE / "conformance.py"
+HEADER = "test\tclang\tgcc\tbloodc\tclass\treason\n"
+
+# A stand-in for BloodC. The mode for a program at a level comes from a file named <program>-<level>.
+FAKE = textwrap.dedent('''\
+    #!/bin/sh
+    # Compiles like clang, except where the mode for this program and level says otherwise.
+    src=""; out=""; opt=""
+    while [ $# -gt 0 ]; do case "$1" in -O*) opt=$1;; -o) out=$2; shift;; -lm|-std*|-w) ;; *) src=$1;; esac; shift; done
+    name=$(basename "$src" .c); mode=$(cat "$FAKE_MODES/$name-$opt" 2>/dev/null || echo ok)
+    case $mode in
+      ok) ;;
+      refuse) echo "error: refused by the stand-in" >&2; exit 1;;
+      crash) echo "internal error" >&2; exit 3;;
+      hang) sleep 5; exit 0;;
+      wrong) src=$FAKE_WRONG;;
+      exit48) src=$FAKE_EXIT48;;
+    esac
+    exec clang -w $opt -o "$out" "$src" -lm
+''')
+
+PROGRAMS = {
+    "t_ok": ('#include <stdio.h>\nint main(void) { puts("ok"); return 0; }\n', "ok\n"),
+    "t_ub": ("int main(void) { return 0; }\n", ""),
+    "t_bad": ("int main(void) { return 0; }\n", ""),
+}
+WRONG = '#include <stdio.h>\nint main(void) { puts("something else"); return 0; }\n'
+EXIT48 = "int main(void) { return 48; }\n"
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.dir = pathlib.Path(tempfile.mkdtemp(prefix="conf-test-"))
+        self.suite, self.modes = self.dir / "suite", self.dir / "modes"
+        self.suite.mkdir(); self.modes.mkdir()
+        for name, (src, expected) in PROGRAMS.items():
+            (self.suite / f"{name}.c").write_text(src)
+            (self.suite / f"{name}.c.expected").write_text(expected)
+        (self.dir / "wrong.c").write_text(WRONG)
+        (self.dir / "exit48.c").write_text(EXIT48)
+        self.fake = self.dir / "fakebc"
+        self.fake.write_text(FAKE)
+        self.fake.chmod(self.fake.stat().st_mode | stat.S_IEXEC)
+        self.record = self.dir / "record.tsv"
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def mode(self, program, level, value):
+        (self.modes / f"{program}-{level}").write_text(value + "\n")
+
+    def clear_modes(self):
+        for f in self.modes.iterdir(): f.unlink()
+
+    def run_script(self, *args, timeout_s=None):
+        env = {**os.environ, "FAKE_MODES": str(self.modes), "FAKE_WRONG": str(self.dir / "wrong.c"),
+               "FAKE_EXIT48": str(self.dir / "exit48.c")}
+        if timeout_s is not None: env["BLOODC_CONFORMANCE_COMPILE_TIMEOUT"] = str(timeout_s)
+        r = subprocess.run([sys.executable, str(SCRIPT), "--bloodc", str(self.fake), "--suite", str(self.suite),
+                            "--record", str(self.record), *args], capture_output=True, text=True, env=env, timeout=600)
+        return r.returncode, r.stdout + r.stderr
+
+    def write_record(self, *rows):
+        self.record.write_text(HEADER + "".join("\t".join(r) + "\n" for r in rows))
+
+    def record_text(self):
+        return self.record.read_text()
+
+    def bootstrap(self):
+        """A record of the clean state, written by --update."""
+        code, out = self.run_script("--update")
+        self.assertEqual(code, 0, out)
+        return self.record_text()
+
+    def assertRefused(self, code, out, label):
+        self.assertEqual(code, 1, f"{label}: expected exit 1\n{out}")
+
+
+class Bootstrap(Case):
+    def test_clean_state_matches_its_record(self):
+        self.bootstrap()
+        code, out = self.run_script()
+        self.assertEqual(code, 0, out)
+        self.assertIn("conformance: matches the record", out)
+
+
+class CompileRegressions(Case):
+    """A program that compiled in the record and then does not compile is never accepted."""
+
+    def check_and_update(self, label):
+        before = self.record_text()
+        code, out = self.run_script()
+        self.assertRefused(code, out, f"{label}: check")
+        self.assertIn("compile regression", out)
+        for args in (("--update",), ("--update", "--accept-regressions")):
+            code, out = self.run_script(*args)
+            self.assertRefused(code, out, f"{label}: {' '.join(args)}")
+            self.assertIn("COMPILE REGRESSION", out)
+            self.assertEqual(self.record_text(), before, f"{label}: the record was written")
+
+    def test_refused_at_O2_is_refused(self):
+        self.bootstrap(); self.mode("t_ok", "-O2", "refuse")
+        self.check_and_update("refused -O2")
+
+    def test_refused_at_O0_alone_is_refused(self):
+        self.bootstrap(); self.mode("t_ok", "-O0", "refuse")
+        self.check_and_update("refused -O0")
+
+    def test_compiler_crash_is_refused(self):
+        self.bootstrap(); self.mode("t_ok", "-O2", "crash")
+        self.check_and_update("compiler crash")
+
+    def test_compile_timeout_is_refused(self):
+        self.bootstrap(); self.mode("t_ok", "-O2", "hang")
+        code, out = self.run_script(timeout_s=1)
+        self.assertRefused(code, out, "timeout check")
+        self.assertIn("compile-timeout", out)
+        before = self.record_text()
+        code, out = self.run_script("--update", "--accept-regressions", timeout_s=1)
+        self.assertRefused(code, out, "timeout update")
+        self.assertEqual(self.record_text(), before)
+
+    def test_undefined_behavior_test_that_stops_compiling_is_refused(self):
+        self.write_record(["t_ok", "pass", "pass", "pass", "", ""],
+                          ["t_ub", "pass", "pass", "pass/exit-48", "undefined-behavior", "unspecified result"],
+                          ["t_bad", "pass", "pass", "pass", "", ""])
+        self.mode("t_ub", "-O0", "refuse")
+        self.check_and_update("undefined-behavior compile loss")
+
+
+class RuntimeRegressions(Case):
+    def test_wrong_output_needs_the_flag_and_a_classification(self):
+        self.bootstrap(); self.mode("t_ok", "-O0", "wrong")
+        code, out = self.run_script()
+        self.assertRefused(code, out, "wrong output check")
+        self.assertIn("FAIL regression", out)
+        before = self.record_text()
+        code, out = self.run_script("--update")
+        self.assertRefused(code, out, "update without flag")
+        self.assertEqual(self.record_text(), before)
+
+    def test_wrong_output_with_the_flag_is_written_only_when_classified(self):
+        self.bootstrap(); self.mode("t_ok", "-O0", "wrong")
+        code, out = self.run_script("--update", "--accept-regressions")
+        self.assertRefused(code, out, "unclassified with flag")
+        self.assertIn("unclassified", out)
+        self.write_record(["t_ok", "pass", "pass", "wrong-output/pass", "defect", "stand-in output"],
+                          ["t_ub", "pass", "pass", "pass", "", ""], ["t_bad", "pass", "pass", "pass", "", ""])
+        code, out = self.run_script("--update")
+        self.assertEqual(code, 0, out)
+        self.assertIn("t_ok\tpass\tpass\twrong-output/pass\tdefect\tstand-in output", self.record_text())
+
+
+class UndefinedBehavior(Case):
+    def record_with_ub(self):  # sorted, as --update writes it, so a byte comparison means something
+        self.write_record(["t_bad", "pass", "pass", "pass", "", ""],
+                          ["t_ok", "pass", "pass", "pass", "", ""],
+                          ["t_ub", "pass", "pass", "pass/exit-48", "undefined-behavior", "unspecified result"])
+
+    def test_runtime_variation_is_a_note_and_keeps_the_record(self):
+        self.record_with_ub()
+        before = self.record_text()
+        self.mode("t_ub", "-O0", "exit48")
+        code, out = self.run_script()
+        self.assertEqual(code, 0, out)
+        self.assertIn("note: t_ub bloodc -O0: undefined behavior, recorded pass, got exit-48", out)
+        self.assertIn("conformance: matches the record", out)
+        code, out = self.run_script("--update")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.record_text(), before, "the undefined-behavior row was rewritten")
+
+    def test_runtime_variation_at_both_levels_is_allowed(self):
+        self.record_with_ub()
+        self.mode("t_ub", "-O0", "exit48"); self.mode("t_ub", "-O2", "exit48")
+        code, out = self.run_script()
+        self.assertEqual(code, 0, out)
+
+
+class Classification(Case):
+    def test_unclassified_failure_fails_the_check_and_stops_the_update(self):
+        self.write_record(["t_ok", "pass", "pass", "pass", "", ""],
+                          ["t_ub", "pass", "pass", "pass", "", ""],
+                          ["t_bad", "pass", "pass", "refused", "", ""])
+        self.mode("t_bad", "-O0", "refuse"); self.mode("t_bad", "-O2", "refuse")
+        code, out = self.run_script()
+        self.assertRefused(code, out, "unclassified check")
+        self.assertIn("unclassified", out)
+        before = self.record_text()
+        code, out = self.run_script("--update")
+        self.assertRefused(code, out, "unclassified update")
+        self.assertEqual(self.record_text(), before)
+
+    def test_fixed_test_is_reported_and_the_record_follows_only_on_update(self):
+        self.write_record(["t_ok", "pass", "pass", "pass", "", ""],
+                          ["t_ub", "pass", "pass", "pass", "", ""],
+                          ["t_bad", "pass", "pass", "refused", "defect", "known"])
+        code, out = self.run_script()
+        self.assertRefused(code, out, "fixed check")
+        self.assertIn("FAIL t_bad", out)
+        code, out = self.run_script("--update")
+        self.assertEqual(code, 0, out)
+        self.assertIn("t_bad\tpass\tpass\tpass\t\t", self.record_text())
+
+    def test_missing_row_fails(self):
+        self.write_record(["t_ok", "pass", "pass", "pass", "", ""], ["t_ub", "pass", "pass", "pass", "", ""])
+        code, out = self.run_script()
+        self.assertRefused(code, out, "missing row")
+        self.assertIn("t_bad: missing from the record", out)
+
+    def test_malformed_row_fails_the_check(self):
+        self.write_record(["t_ok", "pass", "pass", "pass", "", ""], ["t_ub", "pass", "pass", "pass", "", ""],
+                          ["t_bad", "pass", "pass"])
+        code, out = self.run_script()
+        self.assertRefused(code, out, "malformed row")
+        self.assertIn("malformed row with 3 fields", out)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
