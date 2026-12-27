@@ -54,6 +54,7 @@ pub fn Cc.init(mut c: Cc, ty: u32, off: u64, mem: u32, mut out: Vec<Item>) -> u6
     }
     if braced { let _ = c.eat(P_COMMA); c.want(P_RBRACE)? }
     if !c.nty(e).is_scalar() || (t.k is .Ptr && c.nty(e).is_flt()) { fail c.err("incompatible initializer") }
+    c.check_assign(e, ty, "initialization")
     let v = c.cast(e, ty)
     out.push(item(off, ty, mem, v))
     0

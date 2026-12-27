@@ -7,9 +7,6 @@ Work that is ready to pick up. Move a line to Done with the commit that finished
 - [ ] Fuzz pointers, loops, strings and floating point; `tests/fuzz.py` covers integers, bit-fields and calls
 - [ ] `_Atomic` arithmetic on floats, and atomics larger than 8 bytes (now refused)
 - [ ] Overflow builtins with mixed operand types (now refused)
-- [ ] Refuse `goto` into the scope of a variable-length array
-- [ ] Diagnose incompatible pointer conversions and dropped `const`
-- [ ] Conflicting parameter types in a redeclaration
 
 ## Language
 
@@ -22,7 +19,8 @@ Work that is ready to pick up. Move a line to Done with the commit that finished
 
 ## Infrastructure
 
-- [ ] Own preprocessor (roadmap 1)
+- [ ] Own preprocessor: dependency files (`-MD`), then make it the default (roadmap 1)
+- [ ] Own `<stddef.h>`, `<stdarg.h>` and the other freestanding headers
 - [ ] Narrow the layout fuzzer: Clang and GCC disagree on almost half of its seeds, which are then skipped
 - [ ] Choose a rejection-testing suite and pin it (roadmap 2)
 - [ ] Line tables for `-g` (roadmap 3)
@@ -33,6 +31,8 @@ Work that is ready to pick up. Move a line to Done with the commit that finished
 
 ## Done
 
+- [x] Diagnose pointer conversions, conflicting redeclarations and jumps into variable-length arrays
+- [x] Preprocessor that matches Clang's on system headers, SQLite and CPython, behind a flag
 - [x] Layout, visibility and argument-passing bugs, and the fuzzer that finds them
 - [x] Expression fuzzer and reducer
 - [x] CPython 3.15.3 builds and runs

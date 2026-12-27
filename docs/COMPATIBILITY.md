@@ -29,6 +29,21 @@ shown to work and what is known not to.
 | Enums wider than 32 bits | Refused |
 | C23 | Not attempted |
 
+## Warnings
+
+BloodC warns about implicit conversions between incompatible pointers, or that drop `const` or
+`volatile`; about mixing pointers and integers; about comparing or choosing between distinct pointer
+types; and about returning a value from a `void` function. It warns on the same lines as Clang 18 in
+`tests/c/diag` and nowhere in the C files of SQLite and CPython. Conflicting redeclarations, and
+jumps into the scope of a variable-length array, are errors. `-w`, `-Werror`, `-Werror=NAME` and
+`-Wno-NAME` work for these warnings.
+
+## Preprocessor
+
+`-fpreprocessor=own` selects BloodC's own; the default is still Clang's. See `tests/preprocess.py`
+and `tests/fuzz_macros.py` for the comparison. It answers `__has_builtin`, `__has_attribute` and
+`__has_feature` for BloodC, where Clang's answers for Clang. `-MD` and `-undef` still use Clang's.
+
 ## GNU extensions
 
 | Feature | Status |
@@ -44,9 +59,9 @@ shown to work and what is known not to.
 
 ## Accepted, but a conforming compiler must diagnose them
 
-- Conversions between unrelated pointer types, and conversions that drop `const`
-- Redeclaring a function with different parameter types
-- Jumping into the scope of a variable-length array
+- Conversions between a function pointer and `void *`
+- `extern` and `static` disagreements that go through a block scope
+- An unknown number of others: no suite that tests rejection has been run yet (roadmap 2)
 
 ## Behavior that C leaves open
 

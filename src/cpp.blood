@@ -1100,7 +1100,8 @@ fn Pp.sync(mut c: Pp, line: u32) {
     if c.ofile == c.srcs[k].name && line >= c.oline && line - c.oline < 8 { while c.oline < line { c.out.push_str("\n"); c.oline += 1 }; return }
     c.ofile = c.srcs[k].name.clone()
     c.oline = line
-    c.out.push_str("# $line ${literal(c.ofile)}\n")
+    let d = c.srcs[k].dir
+    c.out.push_str("# $line ${literal(c.ofile)}${if d != NODIR && d >= c.cfg.system { " 3" } else { "" }}\n")
 }
 fn Pp.emit(mut c: Pp, t: Tok) {
     if t.bol || c.at_bol || (t.line != c.oline && !t.mac) { c.sync(t.line); c.last = Tok { k: .Eol } }

@@ -31,14 +31,28 @@ priv fn run(argv: Vec<str>, verbose: bool) -> str needs { std.sys.Process, std.s
 }
 
 /// Compiles preprocessed C to LLVM IR.
-pub fn translate(src: [u8], opt: bcir.llvm.Options) -> std.bytes.Bytes fails { Diag } {
+pub fn translate(src: [u8], opt: bcir.llvm.Options) -> std.bytes.Bytes fails { Diag } { translate_with(src, opt, Warnings {})?.0 }
+/// Which warnings to show, and which are errors. `none` is `-w`.
+pub struct Warnings { none: bool = false, all_errors: bool = false, off: Vec<str> = [], errors: Vec<str> = [] }
+priv fn listed(v: Vec<str>, s: str) -> bool { for x in v { if x == s { return true } }; false }
+/// Also returns the warnings as text.
+pub fn translate_with(src: [u8], opt: bcir.llvm.Options, w: Warnings) -> (std.bytes.Bytes, Vec<str>) fails { Diag } {
     let c = Cc.new()
     try { c.lex(src)?; c.unit()? } catch { e => { let m = c.show_err(e); fail Diag { text: m } } }
-    bcir.llvm.emit(c.m, opt)
+    let shown: Vec<str> = []
+    let stop = false
+    for x in c.warnings {
+        if w.none || listed(w.off, x.kind) { continue }
+        let bad = w.all_errors || listed(w.errors, x.kind)
+        if bad { stop = true }
+        shown.push(c.show_warn(x, if bad { "error" } else { "warning" }))
+    }
+    if stop { fail Diag { text: std.text.join(shown, "\n") } }
+    (bcir.llvm.emit(c.m, opt), shown)
 }
 pub struct Diag { text: str }
 
-priv struct Opts { out: str, inputs: Vec<str>, pp: Vec<str>, ld: Vec<str>, opt: str, std: str, c: bool, s: bool, e: bool, v: bool, version: bool, fp: bool, pic: bool, hidden: bool, own_cpp: bool, nostdinc: bool, pie: bool }
+priv struct Opts { out: str, inputs: Vec<str>, pp: Vec<str>, ld: Vec<str>, opt: str, std: str, c: bool, s: bool, e: bool, v: bool, version: bool, fp: bool, pic: bool, hidden: bool, own_cpp: bool, w: Warnings }
 
 /// Flags that ask for what BloodC already does, or that only tune optimization or debugging.
 priv fn ignorable(x: str) -> bool {
@@ -46,8 +60,11 @@ priv fn ignorable(x: str) -> bool {
     false
 }
 
+/// Clang's names for warnings that BloodC calls what GCC does.
+priv fn warning(s: str) -> str { if s == "incompatible-pointer-types-discards-qualifiers" { "discarded-qualifiers" } else { s.clone() } }
+
 priv fn parse_args(a: Vec<str>) -> Opts fails { Fail } {
-    let o = Opts { out: "", inputs: [], pp: [], ld: [], opt: "-O0", std: "-std=gnu11", c: false, s: false, e: false, v: false, version: false, fp: false, pic: false, hidden: false, own_cpp: false, nostdinc: false, pie: true }
+    let o = Opts { out: "", inputs: [], pp: [], ld: [], opt: "-O0", std: "-std=gnu11", c: false, s: false, e: false, v: false, version: false, fp: false, pic: false, hidden: false, own_cpp: false, w: Warnings {} }
     let i: u64 = 0
     while i < a.len() {
         let x = a[i].clone()
@@ -64,7 +81,11 @@ priv fn parse_args(a: Vec<str>) -> Opts fails { Fail } {
         else if x.starts_with("-std=") { o.std = x }
         else if x.starts_with("-D") || x.starts_with("-U") || x.starts_with("-I") { o.pp.push(x) }
         else if x.starts_with("-l") || x.starts_with("-L") || x.starts_with("-Wl,") || x == "-pthread" || x == "-static" || x == "-rdynamic" || x == "-pie" || x == "-no-pie" || x == "-s" || x == "-shared" || x.starts_with("-fuse-ld=") || x.ends_with(".o") || x.ends_with(".a") || x.ends_with(".so") { o.ld.push(x) }
-        else if x.starts_with("-W") || x == "-w" || x.starts_with("-g") || x == "-pipe" || x == "-pedantic" { continue }
+        else if x == "-w" { o.w.none = true }
+        else if x == "-Werror" { o.w.all_errors = true }
+        else if x.starts_with("-Werror=") { let k = x[8..x.len()].clone(); o.w.errors.push(warning(k)) }
+        else if x.starts_with("-Wno-") && !x.starts_with("-Wno-error") { let k = x[5..x.len()].clone(); o.w.off.push(warning(k)) }
+        else if x.starts_with("-W") || x.starts_with("-g") || x == "-pipe" || x == "-pedantic" { continue }
         else if x == "-MD" || x == "-MMD" || x == "-MP" || x == "-nostdinc" || x == "-undef" { o.pp.push(x) }
         else if x == "-fno-omit-frame-pointer" { o.fp = true }
         else if x == "-fomit-frame-pointer" { o.fp = false }
@@ -172,7 +193,9 @@ priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } f
             }
         }
         if o.e { std.sys.Stdio.write_out(src)?; continue }
-        let ll = try { translate(src, bcir.llvm.Options { pic: o.pic, frame_pointer: o.fp, hidden: o.hidden })? } catch { Diag { text } => fail Fail.Msg(text.clone()) }
+        let done = try { translate_with(src, bcir.llvm.Options { pic: o.pic, frame_pointer: o.fp, hidden: o.hidden }, o.w)? } catch { Diag { text } => fail Fail.Msg(text.clone()) }
+        for m in done.1 { std.sys.Stdio.eprintln(m) }
+        let ll = done.0
         let base = if o.out.len() != 0 && (o.s || o.c) { o.out.clone() } else if o.out.len() != 0 { "${o.out}.${stem(f)}.o" } else { "${stem(f)}.${if o.s { "ll" } else { "o" }}" }
         if o.s { if base == "-" { std.sys.Stdio.write_out(ll.view_of())? } else { std.sys.Fs.write_atomic(base, ll.view_of())? }; continue }
         let tmp = "$base.tmp.ll"
