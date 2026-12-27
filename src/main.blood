@@ -3,7 +3,7 @@
 namespace bloodc
 
 /// Kept in step with package.blood.
-priv const VERSION: str = "0.2.0"
+priv const VERSION: str = "0.3.0-dev"
 priv const USAGE: str = """
     usage: bloodc [options] file...
       -o FILE          output path
@@ -38,7 +38,7 @@ pub fn translate(src: [u8], opt: bcir.llvm.Options) -> std.bytes.Bytes fails { D
 }
 pub struct Diag { text: str }
 
-priv struct Opts { out: str, inputs: Vec<str>, pp: Vec<str>, ld: Vec<str>, opt: str, std: str, c: bool, s: bool, e: bool, v: bool, version: bool, fp: bool, pic: bool, hidden: bool }
+priv struct Opts { out: str, inputs: Vec<str>, pp: Vec<str>, ld: Vec<str>, opt: str, std: str, c: bool, s: bool, e: bool, v: bool, version: bool, fp: bool, pic: bool, hidden: bool, own_cpp: bool, nostdinc: bool, pie: bool }
 
 /// Flags that ask for what BloodC already does, or that only tune optimization or debugging.
 priv fn ignorable(x: str) -> bool {
@@ -47,7 +47,7 @@ priv fn ignorable(x: str) -> bool {
 }
 
 priv fn parse_args(a: Vec<str>) -> Opts fails { Fail } {
-    let o = Opts { out: "", inputs: [], pp: [], ld: [], opt: "-O0", std: "-std=gnu11", c: false, s: false, e: false, v: false, version: false, fp: false, pic: false, hidden: false }
+    let o = Opts { out: "", inputs: [], pp: [], ld: [], opt: "-O0", std: "-std=gnu11", c: false, s: false, e: false, v: false, version: false, fp: false, pic: false, hidden: false, own_cpp: false, nostdinc: false, pie: true }
     let i: u64 = 0
     while i < a.len() {
         let x = a[i].clone()
@@ -69,6 +69,8 @@ priv fn parse_args(a: Vec<str>) -> Opts fails { Fail } {
         else if x == "-fno-omit-frame-pointer" { o.fp = true }
         else if x == "-fomit-frame-pointer" { o.fp = false }
         else if x == "-fPIC" || x == "-fpic" { o.pic = true; o.pp.push(x) }
+        else if x == "-fpreprocessor=own" { o.own_cpp = true }
+        else if x == "-fpreprocessor=clang" { o.own_cpp = false }
         else if x == "-fvisibility=hidden" { o.hidden = true }
         else if x == "-fvisibility=default" { o.hidden = false }
         else if ignorable(x) { continue }
@@ -80,6 +82,56 @@ priv fn parse_args(a: Vec<str>) -> Opts fails { Fail } {
     if o.inputs.len() == 0 && o.ld.len() == 0 { fail Fail.Msg(USAGE) }
     if o.out.len() != 0 && (o.c || o.s || o.e) && o.inputs.len() > 1 { fail Fail.Msg("bloodc: -o with several inputs needs a link step") }
     o
+}
+
+/// Options our preprocessor does not have yet: dependency files, and `-undef`.
+priv fn needs_clang(o: Opts) -> bool { for x in o.pp { if x == "-MD" || x == "-MMD" || x == "-MP" || x == "-MF" || x == "-MT" || x == "-MQ" || x == "-undef" { return true } }; false }
+
+/// Runs our own preprocessor on `f`.
+priv fn own_cpp(f: str, o: Opts) -> str needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { Fail } {
+    let quoted: Vec<str> = []
+    let dirs: Vec<str> = []
+    let system: Vec<str> = []
+    let after: Vec<str> = []
+    let first: Vec<str> = []
+    let nostdinc = false
+    let iso = o.std.starts_with("-std=c") || o.std.starts_with("-std=iso")
+    let version = if o.std.ends_with("89") || o.std.ends_with("90") { "" } else if o.std.ends_with("99") { "199901L" } else if o.std.ends_with("17") || o.std.ends_with("18") { "201710L" } else if o.std.ends_with("11") { "201112L" } else { fail Fail.Msg("bloodc: ${o.std} is not supported by the built-in preprocessor") }
+    let pre = std.bytes.Bytes.with_capacity(16384)
+    for m in PREDEF { pre.push_str("#define $m\n") }
+    pre.push_str("#define __BLOODC__ 1\n#define __VERSION__ \"BloodC $VERSION\"\n#define __pic__ 2\n#define __PIC__ 2\n")
+    if !o.pic { pre.push_str("#define __pie__ 2\n#define __PIE__ 2\n") }
+    if version != "" { pre.push_str("#define __STDC_VERSION__ $version\n") }
+    if iso { pre.push_str("#define __STRICT_ANSI__ 1\n") } else { pre.push_str("#define linux 1\n#define unix 1\n") }
+    let i: u64 = 0
+    while i < o.pp.len() {
+        let x = o.pp[i].clone()
+        i += 1
+        if x == "-fPIC" || x == "-fpic" { continue }
+        if x == "-nostdinc" { nostdinc = true; continue }
+        let split = x == "-D" || x == "-U" || x == "-I" || x == "-include" || x == "-isystem" || x == "-iquote" || x == "-idirafter"
+        let v = if split { i += 1; o.pp[i - 1].clone() } else { x[2..x.len()].clone() }
+        if x == "-include" { first.push(v) } else if x == "-isystem" { system.push(v) } else if x == "-iquote" { quoted.push(v) } else if x == "-idirafter" { after.push(v) } else if x.starts_with("-I") { dirs.push(v) } else if x.starts_with("-U") { pre.push_str("#undef $v\n") } else {
+            match (try v.find("=")).ok() { .Some(k) => pre.push_str("#define ${v[0..k]} ${v[k + 1..v.len()]}\n"), .None => pre.push_str("#define $v 1\n") }
+        }
+    }
+    let n = quoted.len()
+    for d in dirs { quoted.push(d.clone()) }
+    let first_system = quoted.len()
+    for d in system { quoted.push(d.clone()) }
+    if !nostdinc {
+        // The freestanding headers (<stddef.h>, <stdarg.h> and so on) are still Clang's.
+        let r = run(["clang", "-print-resource-dir"], o.v)?
+        quoted.push("${r.trim()}/include")
+        for d in ["/usr/local/include", "/usr/include/x86_64-linux-gnu", "/usr/include"] { quoted.push(d.clone()) }
+    }
+    for d in after { quoted.push(d.clone()) }
+    let builtins: Vec<str> = []
+    for b in BUILTINS { builtins.push(b.clone()) }
+    let when = run(["date", "+%b %e %Y%H:%M:%S"], false)?
+    let r = try { cpp.preprocess(f, cpp.Config { dirs: quoted, quoted: n, system: first_system, prelude: pre.to_str() ?? "", first, builtins, attributes: attributes(), features: ["attribute_deprecated_with_message", "attribute_unavailable_with_message", "c_alignas", "c_alignof", "c_atomic", "c_generic_selections", "c_static_assert", "c_thread_local"], iso, date: when[0..11].clone(), time: when[11..19].clone() })? } catch { cpp.Err { file, line, msg } => fail Fail.Msg("$file:$line: error: $msg") }
+    for w in r.warnings { std.sys.Stdio.eprintln("${w.file}:${w.line}: warning: ${w.msg}") }
+    r.text.to_str() ?? { fail Fail.Msg("bloodc: internal: preprocessed text is not UTF-8") }
 }
 
 priv fn stem(p: str) -> str {
@@ -112,10 +164,12 @@ priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } f
         if f.ends_with(".i") { src = try { std.sys.Fs.read_text(f)? } catch { _ => fail Fail.Msg("bloodc: cannot read $f") } } else {
             // Only advertise what this compiler implements. Claiming to be Clang makes glibc use
             // _Float128, and vector types are not supported either.
+            if o.own_cpp && !needs_clang(o) { src = own_cpp(f, o)? } else {
             let argv: Vec<str> = ["clang", "-E", o.std.clone(), "-U__SIZEOF_FLOAT128__", "-U__FLOAT128__", "-U__clang__", "-U__clang_major__", "-U__clang_minor__", "-U__clang_patchlevel__", "-U__clang_version__", "-U__MMX__", "-U__SSE__", "-U__SSE2__", "-U__SSE_MATH__", "-U__SSE2_MATH__", "-D__BLOODC__=1", "-U__VERSION__", "-D__VERSION__=\"BloodC $VERSION\""]
             for x in o.pp { argv.push(x.clone()) }
             argv.push(f.clone())
             src = run(argv, o.v)?
+            }
         }
         if o.e { std.sys.Stdio.write_out(src)?; continue }
         let ll = try { translate(src, bcir.llvm.Options { pic: o.pic, frame_pointer: o.fp, hidden: o.hidden })? } catch { Diag { text } => fail Fail.Msg(text.clone()) }

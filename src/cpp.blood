@@ -1,0 +1,1120 @@
+/// A C preprocessor. Knows nothing about BloodC: it takes a file and a `Config` and returns text
+/// with `# N "file"` markers.
+///
+/// Macros are disabled while their own expansion is being read, and a name met while its macro is
+/// disabled is never expanded again. That is how GCC and Clang resolve the cases C leaves open.
+namespace cpp
+
+pub struct Err { file: str, line: u32, msg: str }
+
+pub struct Config {
+    /// Searched in order. The first `quoted` entries are only for `#include "..."`.
+    dirs: Vec<str>, quoted: u64 = 0,
+    /// Entries of `dirs` from this one on hold system headers, which get no warnings.
+    system: u64 = 0xffff_ffff_ffff,
+    /// Predefined macros and command line definitions, as directives.
+    prelude: str = "",
+    /// Files to include before the main one.
+    first: Vec<str> = [],
+    /// What `__has_builtin`, `__has_attribute` and `__has_feature` say yes to.
+    builtins: Vec<str> = [], attributes: Vec<str> = [], features: Vec<str> = [],
+    /// Strict ISO mode: trigraphs, and `, ## __VA_ARGS__` keeps its comma in `f(...)`.
+    iso: bool = false,
+    date: str = "??? ?? ????", time: str = "??:??:??",
+}
+pub struct Out { text: std.bytes.Bytes, warnings: Vec<Err>, files: Vec<str> }
+
+@derive(Copy, Eq)
+priv enum K { Id, Num, Str, Chr, Punct, Other, Eol, Eof }
+/// `t` is the interned spelling. `ne` marks a name that must not be expanded, `p` is the parameter
+/// number plus one inside a macro body, and `mac` says the token came out of an expansion.
+@derive(Copy)
+priv struct Tok { k: K, sp: bool = false, bol: bool = false, ne: bool = false, mac: bool = false, p: u32 = 0, t: u32 = 0, line: u32 = 0 }
+
+/// The value of a macro table entry for names that the preprocessor computes.
+priv const DYNAMIC: u32 = 1
+priv struct Macro { body: Vec<Tok>, params: Vec<u32>, func: bool, variadic: bool, active: u32, va_opt: bool }
+/// Tokens waiting to be read. `mac` is the macro they came from; a `wall` ends the stream.
+priv struct Ctx { own: Vec<Tok>, mac: u32, pos: u64, wall: bool, sp: bool, bol: bool, line: u32 }
+
+/// A file's text with line splices removed. `cuts` holds the offsets they were removed from.
+priv struct Buf { path: str, s: Vec<u8>, cuts: Vec<u64>, guard: u32, once: bool }
+/// A conditional: whether a branch was taken, whether this one is, and whether `#else` was seen.
+@derive(Copy)
+priv struct Cond { taken: bool, live: bool, other: bool, line: u32 }
+priv struct Src { buf: u64, i: u64, line: u32, cut: u64, dir: u64, conds: u64, name: str, bol: bool, shift: u32, guard: u32, state: u8 }
+
+priv const NODIR: u64 = 0xffff_ffff
+
+pub struct Pp {
+    cfg: Config, names: Vec<str>, ids: Map<str, u32>, macros: Vec<u32>, macs: Vec<Macro>,
+    bufs: Vec<Buf>, paths: Map<str, u64>, missing: Map<str, bool>, srcs: Vec<Src>, conds: Vec<Cond>, ctx: Vec<Ctx>,
+    out: std.bytes.Bytes, oline: u32, ofile: str, last: Tok, at_bol: bool, vanished: bool, close: u32, counter: u32, in_if: bool, in_dir: bool,
+    saved: Vec<(u32, u32)>, warnings: Vec<Err>, depth: u32,
+}
+
+// Names the preprocessor itself looks for, in the order of FIXED.
+priv const N_DEFINED: u32 = 1
+priv const N_VA_ARGS: u32 = 2
+priv const N_VA_OPT: u32 = 3
+priv const N_LINE: u32 = 4
+priv const N_FILE: u32 = 5
+priv const N_COUNTER: u32 = 6
+priv const N_DATE: u32 = 7
+priv const N_TIME: u32 = 8
+priv const N_HAS_INCLUDE: u32 = 9
+priv const N_HAS_NEXT: u32 = 10
+priv const N_HAS_BUILTIN: u32 = 11
+priv const N_HAS_ATTR: u32 = 12
+priv const N_LPAREN: u32 = 13
+priv const N_RPAREN: u32 = 14
+priv const N_COMMA: u32 = 15
+priv const N_HASH: u32 = 16
+priv const N_PASTE: u32 = 17
+priv const N_PRAGMA_OP: u32 = 18
+priv const N_ELLIPSIS: u32 = 19
+priv const N_LEVEL: u32 = 20
+priv const N_BASE_FILE: u32 = 21
+priv const N_FILE_NAME: u32 = 22
+priv const N_HAS_FEATURE: u32 = 23
+priv const N_HAS_EXT: u32 = 24
+priv const N_HAS_C_ATTR: u32 = 25
+priv const N_HAS_WARNING: u32 = 26
+priv const N_HAS_DECLSPEC: u32 = 27
+priv const N_HAS_CPP_ATTR: u32 = 28
+priv const N_IS_ID: u32 = 29
+priv const N_HAS_EMBED: u32 = 30
+/// Clang's own headers ask this without checking that it exists.
+priv const N_BUILDING: u32 = 31
+priv const FIXED: [str; 32] = ["", "defined", "__VA_ARGS__", "__VA_OPT__", "__LINE__", "__FILE__", "__COUNTER__", "__DATE__", "__TIME__", "__has_include", "__has_include_next",
+    "__has_builtin", "__has_attribute", "(", ")", ",", "#", "##", "_Pragma", "...", "__INCLUDE_LEVEL__", "__BASE_FILE__", "__FILE_NAME__", "__has_feature", "__has_extension",
+    "__has_c_attribute", "__has_warning", "__has_declspec_attribute", "__has_cpp_attribute", "__is_identifier", "__has_embed", "__building_module"]
+
+priv fn is_id(ch: u8) -> bool { (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || (ch >= '0' && ch <= '9') || ch == '$' || ch >= 128 }
+priv fn is_digit(ch: u8) -> bool { ch >= '0' && ch <= '9' }
+priv fn hex(ch: u8) -> u64 {
+    if is_digit(ch) { (ch - '0').to_u64() } else if ch >= 'a' && ch <= 'f' { (ch - 'a').to_u64() + 10 } else if ch >= 'A' && ch <= 'F' { (ch - 'A').to_u64() + 10 } else { 99 }
+}
+priv fn at(s: [u8], i: u64) -> u8 { if i < s.len() { s[i] } else { 0 } }
+
+/// Length of the punctuator at `i`, or 0.
+priv fn punct(s: [u8], i: u64) -> u64 {
+    let a = s[i]
+    let b = at(s, i + 1)
+    let d = at(s, i + 2)
+    match a {
+        '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '?' | '~' => 1,
+        '.' => if b == '.' && d == '.' { 3 } else { 1 },
+        '-' => if b == '>' || b == '-' || b == '=' { 2 } else { 1 },
+        '+' => if b == '+' || b == '=' { 2 } else { 1 },
+        '&' => if b == '&' || b == '=' { 2 } else { 1 },
+        '|' => if b == '|' || b == '=' { 2 } else { 1 },
+        '*' | '/' | '=' | '!' | '^' => if b == '=' { 2 } else { 1 },
+        '%' => if b == ':' && d == '%' && at(s, i + 3) == ':' { 4 } else if b == '=' || b == '>' || b == ':' { 2 } else { 1 },
+        '<' => if b == '<' { if d == '=' { 3 } else { 2 } } else if b == '=' || b == ':' || b == '%' { 2 } else { 1 },
+        '>' => if b == '>' { if d == '=' { 3 } else { 2 } } else if b == '=' { 2 } else { 1 },
+        ':' => if b == '>' { 2 } else { 1 },
+        '#' => if b == '#' { 2 } else { 1 },
+        _ => 0,
+    }
+}
+/// Length of an encoding prefix that is followed by a quote.
+priv fn prefix(s: [u8], i: u64) -> u64 {
+    let n: u64 = if s[i] == 'L' || s[i] == 'U' { 1 } else if s[i] == 'u' { if at(s, i + 1) == '8' { 2 } else { 1 } } else { return 0 }
+    let q = at(s, i + n)
+    if q == '"' || q == '\'' { n } else { 0 }
+}
+
+/// Scans the token at `i`, which is not white space: its kind and end.
+priv fn scan(s: [u8], i: u64) -> (K, u64) {
+    let ch = s[i]
+    if is_digit(ch) || (ch == '.' && is_digit(at(s, i + 1))) {
+        let j = i + 1
+        while j < s.len() && (is_id(s[j]) || s[j] == '.' || ((s[j] == '+' || s[j] == '-') && (s[j - 1] == 'e' || s[j - 1] == 'E' || s[j - 1] == 'p' || s[j - 1] == 'P'))) { j += 1 }
+        return (.Num, j)
+    }
+    let pre = prefix(s, i)
+    let q = s[i + pre]
+    if q == '"' || q == '\'' {
+        let j = i + pre + 1
+        while j < s.len() && s[j] != q && s[j] != '\n' { j += if s[j] == '\\' && at(s, j + 1) != '\n' { 2 } else { 1 } }
+        // A lone quote, as in the text of an #error, is a token by itself.
+        if at(s, j) != q { return (.Other, i + pre + 1) }
+        return (if q == '"' { .Str } else { .Chr }, j + 1)
+    }
+    if is_id(ch) {
+        let j = i + 1
+        while j < s.len() && is_id(s[j]) { j += 1 }
+        return (.Id, j)
+    }
+    let n = punct(s, i)
+    if n == 0 { (.Other, i + 1) } else { (.Punct, i + n) }
+}
+
+/// Removes line splices, and in ISO mode replaces trigraphs.
+priv fn clean(move s: Vec<u8>, iso: bool) -> (Vec<u8>, Vec<u64>) {
+    let cuts: Vec<u64> = []
+    let dirty = false
+    for i in 0..s.len() { if s[i] == '\\' && (at(s, i + 1) == '\n' || at(s, i + 1) == '\r' || at(s, i + 1) == ' ' || at(s, i + 1) == '\t') { dirty = true; break } }
+    if !dirty && !iso {
+        if s.len() == 0 || s[s.len() - 1] != '\n' { s.push('\n') }
+        return (s, cuts)
+    }
+    let o: Vec<u8> = Vec.with_capacity(s.len() + 1)
+    let i: u64 = 0
+    while i < s.len() {
+        let ch = s[i]
+        let w: u64 = 1
+        if iso && ch == '?' && at(s, i + 1) == '?' {
+            let r: u8 = match at(s, i + 2) { '=' => '#', '/' => '\\', '\'' => '^', '(' => '[', ')' => ']', '!' => '|', '<' => '{', '>' => '}', '-' => '~', _ => 0 }
+            if r != 0 { ch = r; w = 3 }
+        }
+        if ch == '\\' {
+            // GCC and Clang also allow white space between the backslash and the newline.
+            let j = i + w
+            while at(s, j) == ' ' || at(s, j) == '\t' || at(s, j) == '\r' { j += 1 }
+            if at(s, j) == '\n' { cuts.push(o.len()); i = j + 1; continue }
+        }
+        o.push(ch)
+        i += w
+    }
+    if o.len() == 0 || o[o.len() - 1] != '\n' { o.push('\n') }
+    (o, cuts)
+}
+
+pub fn preprocess(path: str, move cfg: Config) -> Out needs { std.sys.Fs } fails { Err } {
+    let c = Pp {
+        cfg: move cfg, names: [], ids: Map.new(), macros: [], macs: [], bufs: [], paths: Map.new(), missing: Map.new(), srcs: [], conds: [], ctx: [],
+        out: std.bytes.Bytes.with_capacity(1 << 20), oline: 0, ofile: "", last: Tok { k: .Eol }, at_bol: true, vanished: false, close: 0, counter: 0, in_if: false, in_dir: false, saved: [], warnings: [], depth: 0,
+    }
+    for s in FIXED { let _ = c.intern(s) }
+    // Entries 0 and 1 stand for "no macro" and "computed".
+    for _ in 0..2 { c.macs.push(Macro { body: [], params: [], func: false, variadic: false, active: 0, va_opt: false }) }
+    for n in N_LINE..N_HAS_ATTR + 1 { c.macros[n.to_u64()] = DYNAMIC }
+    for n in N_LEVEL..N_HAS_EMBED { c.macros[n.to_u64()] = DYNAMIC }
+    c.macros[N_BUILDING.to_u64()] = DYNAMIC
+    let main = c.open(path)
+    let .Some(m) = main else { fail Err { file: path.clone(), line: 0, msg: "cannot read file" } }
+    c.enter(m, path, NODIR)
+    let f = c.cfg.first.len()
+    while f > 0 {
+        f -= 1
+        let name = c.cfg.first[f].clone()
+        let got = c.open(name)
+        let at_dir = NODIR
+        if got is .None {
+            for d in 0..c.cfg.dirs.len() { if got is .None { let p = "${c.cfg.dirs[d]}/$name"; got = c.open(p); if !(got is .None) { name = p; at_dir = d } } }
+        }
+        let .Some(b) = got else { fail Err { file: path.clone(), line: 0, msg: "'$name' file not found" } }
+        c.enter(b, name, at_dir)
+    }
+    let pre = clean(std.bytes.of_str(c.cfg.prelude), false)
+    c.bufs.push(Buf { path: "<built-in>", s: pre.0.clone(), cuts: [], guard: 0, once: false })
+    c.enter(c.bufs.len() - 1, "<built-in>", NODIR)
+    loop {
+        let t = c.next()?
+        if t.k is .Eof { break }
+        if t.k is .Id && t.t == N_PRAGMA_OP { c.pragma_op(t)?; continue }
+        c.emit(t)
+    }
+    if c.conds.len() != 0 { let l = c.conds[c.conds.len() - 1].line; fail Err { file: path.clone(), line: l, msg: "unterminated conditional directive" } }
+    c.out.push_str("\n")
+    let files: Vec<str> = []
+    for b in c.bufs { if b.path != "<built-in>" { files.push(b.path.clone()) } }
+    Out { text: std.mem.replace(mut c.out, std.bytes.Bytes.new()), warnings: std.mem.take(mut c.warnings), files }
+}
+
+fn Pp.intern(mut c: Pp, s: str) -> u32 {
+    if c.ids.get_view(s) is .Some(i) { return i.to_owned() }
+    let id = c.names.len().to_u32()
+    c.names.push(s.clone())
+    c.ids.insert(s.clone(), id)
+    c.macros.push(0)
+    id
+}
+fn Pp.name(c: Pp, t: u32) -> str { c.names[t.to_u64()].clone() }
+fn Pp.err(c: Pp, msg: str) -> Err {
+    if c.srcs.len() == 0 { return Err { file: "", line: 0, msg: msg.clone() } }
+    let s = c.srcs[c.srcs.len() - 1].name.clone()
+    Err { file: s, line: c.now(), msg: msg.clone() }
+}
+/// The presumed line of the current file position.
+fn Pp.now(c: Pp) -> u32 { if c.srcs.len() == 0 { return 0 }; let k = c.srcs.len() - 1; c.srcs[k].line.wrapping_add(c.srcs[k].shift) }
+
+// ---- files ----
+
+/// The buffer for `path`, read on first use.
+fn Pp.open(mut c: Pp, path: str) -> Option<u64> needs { std.sys.Fs } {
+    if c.paths.lookup(path) is .Some(b) { return .Some(b) }
+    if c.missing.lookup(path) is .Some(_) { return .None }
+    let raw = try { std.sys.Fs.read(path)? } catch { _ => { c.missing.insert(path.clone(), true); return .None } }
+    let r = clean(move raw, c.cfg.iso)
+    c.bufs.push(Buf { path: path.clone(), s: r.0, cuts: r.1, guard: 0, once: false })
+    c.paths.insert(path.clone(), c.bufs.len() - 1)
+    .Some(c.bufs.len() - 1)
+}
+fn Pp.enter(mut c: Pp, b: u64, name: str, dir: u64) {
+    c.srcs.push(Src { buf: b, i: 0, line: 1, cut: 0, dir, conds: c.conds.len(), name: name.clone(), bol: true, shift: 0, guard: 0, state: 0 })
+}
+priv fn dir_of(p: str) -> str { match (try p.rfind("/")).ok() { .Some(i) => p[0..i].clone(), .None => "." } }
+
+/// Finds a header: its buffer, path and directory index.
+fn Pp.find(mut c: Pp, name: str, quoted: bool, next: bool) -> Option<(u64, str, u64)> needs { std.sys.Fs } {
+    if name.starts_with("/") { if c.open(name) is .Some(b) { return .Some((b, name.clone(), NODIR)) }; return .None }
+    let cur = c.srcs[c.srcs.len() - 1].dir
+    let from: u64 = if quoted { 0 } else { c.cfg.quoted }
+    if next && cur != NODIR { from = cur + 1 } else if quoted {
+        let p = "${dir_of(c.bufs[c.srcs[c.srcs.len() - 1].buf].path)}/$name"
+        // A header found next to its includer still belongs to that includer's search directory.
+        if c.open(p) is .Some(b) { return .Some((b, p, cur)) }
+    }
+    for d in from..c.cfg.dirs.len() {
+        let p = "${c.cfg.dirs[d]}/$name"
+        if c.open(p) is .Some(b) { return .Some((b, p, d)) }
+    }
+    .None
+}
+
+// ---- tokens ----
+
+/// Reads one token from the current file. Newlines are tokens only inside a directive.
+fn Pp.lex(mut c: Pp) -> Tok fails { Err } {
+    let k = c.srcs.len() - 1
+    let b = c.srcs[k].buf
+    let i = c.srcs[k].i
+    let line = c.srcs[k].line
+    let bol = c.srcs[k].bol
+    let sp = false
+    let n = c.bufs[b].s.len()
+    loop {
+        if i >= n { c.srcs[k].i = i; c.srcs[k].line = line; c.srcs[k].bol = true; return Tok { k: if c.in_dir { .Eol } else { .Eof }, bol: true, line } }
+        let ch = c.bufs[b].s[i]
+        if ch == '\n' {
+            if c.in_dir { c.srcs[k].i = i; c.srcs[k].line = line; c.srcs[k].bol = false; return Tok { k: .Eol, line } }
+            line += 1
+            i += 1
+            bol = true
+            sp = false
+            continue
+        }
+        if ch == ' ' || ch == '\t' || ch == '\r' || ch == 12 || ch == 11 { i += 1; sp = true; continue }
+        if ch == '/' && i + 1 < n {
+            if c.bufs[b].s[i + 1] == '/' { while c.bufs[b].s[i] != '\n' { i += 1 }; sp = true; continue }
+            if c.bufs[b].s[i + 1] == '*' {
+                let from = line
+                i += 2
+                while i + 1 < n && !(c.bufs[b].s[i] == '*' && c.bufs[b].s[i + 1] == '/') { if c.bufs[b].s[i] == '\n' { line += 1 }; i += 1 }
+                if i + 1 >= n { c.srcs[k].line = from; fail c.err("unterminated comment") }
+                i += 2
+                sp = true
+                continue
+            }
+        }
+        break
+    }
+    // Splices passed on the way here each hid a newline.
+    let cut = c.srcs[k].cut
+    while cut < c.bufs[b].cuts.len() && c.bufs[b].cuts[cut] <= i { cut += 1; line += 1 }
+    c.srcs[k].cut = cut
+    let r = scan(c.bufs[b].s.view_of(), i)
+    let text = try { std.bytes.to_str(c.bufs[b].s[i..r.1])? } catch { _ => { c.srcs[k].line = line; fail c.err("source is not valid UTF-8") } }
+    let t = c.intern(text)
+    c.srcs[k].i = r.1
+    c.srcs[k].line = line
+    c.srcs[k].bol = false
+    Tok { k: r.0, sp, bol, t: digraph(t, text, mut c), line: line.wrapping_add(c.srcs[k].shift) }
+}
+priv fn digraph(t: u32, s: str, mut c: Pp) -> u32 {
+    if s.len() < 2 || !(s.byte(0) == '<' || s.byte(0) == '%' || s.byte(0) == ':') { return t }
+    if s == "%:" { N_HASH } else if s == "%:%:" { N_PASTE } else if s == "<:" { c.intern("[") } else if s == ":>" { c.intern("]") } else if s == "<%" { c.intern("{") } else if s == "%>" { c.intern("}") } else { t }
+}
+
+/// The next token before macro expansion. Handles directives and the ends of files and expansions.
+fn Pp.raw(mut c: Pp) -> Tok needs { std.sys.Fs } fails { Err } {
+    loop {
+        if c.ctx.len() != 0 {
+            let k = c.ctx.len() - 1
+            let p = c.ctx[k].pos
+            let m = c.ctx[k].mac.to_u64()
+            let own = c.ctx[k].own.len() != 0 || m == 0
+            if p < (if own { c.ctx[k].own.len() } else { c.macs[m].body.len() }) {
+                let t = if own { c.ctx[k].own[p] } else { c.macs[m].body[p] }
+                c.ctx[k].pos = p + 1
+                if p == 0 && m != 0 { t.sp = c.ctx[k].sp; t.bol = c.ctx[k].bol }
+                if m != 0 { t.mac = true; if !own { t.line = c.ctx[k].line } }
+                return t
+            }
+            if c.ctx[k].wall { return Tok { k: .Eof } }
+            if m != 0 { c.macs[m].active -= 1 }
+            let _ = try c.ctx.pop()
+            continue
+        }
+        let t = c.lex()?
+        let k = c.srcs.len() - 1
+        if t.k is .Eof {
+            // The end of a file closes nothing that was opened outside it.
+            if c.conds.len() > c.srcs[k].conds { c.srcs[k].line = c.conds[c.conds.len() - 1].line; fail c.err("unterminated conditional directive") }
+            if c.srcs[k].state == 3 { let b = c.srcs[k].buf; c.bufs[b].guard = c.srcs[k].guard }
+            if c.srcs.len() == 1 { return t }
+            let _ = try c.srcs.pop()
+            continue
+        }
+        if t.bol && t.t == N_HASH { c.directive()?; continue }
+        // Anything outside `#ifndef X ... #endif` means the file has no include guard.
+        if c.srcs[k].state != 1 { c.srcs[k].state = 2 }
+        if c.srcs[k].state == 1 && c.conds.len() == c.srcs[k].conds { c.srcs[k].state = 2 }
+        return t
+    }
+}
+
+/// Whether the next token is `(`, without reading it.
+fn Pp.paren_next(c: Pp) -> bool {
+    let k = c.ctx.len()
+    while k > 0 {
+        k -= 1
+        let m = c.ctx[k].mac.to_u64()
+        let own = c.ctx[k].own.len() != 0 || m == 0
+        if c.ctx[k].pos < (if own { c.ctx[k].own.len() } else { c.macs[m].body.len() }) {
+            return (if own { c.ctx[k].own[c.ctx[k].pos] } else { c.macs[m].body[c.ctx[k].pos] }).t == N_LPAREN
+        }
+        if c.ctx[k].wall { return false }
+    }
+    let s = c.srcs[c.srcs.len() - 1]
+    let i = s.i
+    let n = c.bufs[s.buf].s.len()
+    while i < n {
+        let ch = c.bufs[s.buf].s[i]
+        if ch == ' ' || ch == '\t' || ch == '\r' || ch == 12 || ch == 11 || (ch == '\n' && !c.in_dir) { i += 1; continue }
+        if ch == '/' && i + 1 < n && c.bufs[s.buf].s[i + 1] == '/' { while c.bufs[s.buf].s[i] != '\n' { i += 1 }; continue }
+        if ch == '/' && i + 1 < n && c.bufs[s.buf].s[i + 1] == '*' {
+            i += 2
+            while i + 1 < n && !(c.bufs[s.buf].s[i] == '*' && c.bufs[s.buf].s[i + 1] == '/') { i += 1 }
+            i += 2
+            continue
+        }
+        return ch == '('
+    }
+    false
+}
+
+/// The next token after macro expansion.
+fn Pp.next(mut c: Pp) -> Tok needs { std.sys.Fs } fails { Err } {
+    loop {
+        let t = c.raw()?
+        if !(t.k is .Id) || t.ne { return t }
+        if c.in_if && t.t == N_DEFINED { return c.is_defined(t)? }
+        let m = c.macros[t.t.to_u64()]
+        if m == 0 { return t }
+        if m == DYNAMIC {
+            if t.t >= N_HAS_INCLUDE && t.t != N_LEVEL && t.t != N_BASE_FILE && t.t != N_FILE_NAME && !c.paren_next() { return t }
+            return c.computed(t)?
+        }
+        let mi = m.to_u64()
+        if c.macs[mi].active != 0 { t.ne = true; return t }
+        if !c.macs[mi].func {
+            c.macs[mi].active = 1
+            let own: Vec<Tok> = []
+            let pasted = false
+            for b in c.macs[mi].body { if b.t == N_PASTE && b.k is .Punct { pasted = true } }
+            if pasted { own = c.subst(mi, [], t.line)?; if own.len() == 0 { c.macs[mi].active = 0; c.vanished = true; continue } }
+            if c.macs[mi].body.len() == 0 { c.macs[mi].active = 0; c.vanished = true; continue }
+            c.ctx.push(Ctx { own, mac: m, pos: 0, wall: false, sp: t.sp, bol: t.bol, line: t.line })
+            continue
+        }
+        if !c.paren_next() { return t }
+        let args = c.args(mi, t)?
+        // What comes from the body is on the line of the `)`; an argument stays where it was written.
+        let body = c.subst(mi, args, c.close)?
+        if body.len() == 0 { c.vanished = true; continue }
+        c.macs[mi].active += 1
+        c.ctx.push(Ctx { own: body, mac: m, pos: 0, wall: false, sp: t.sp, bol: t.bol, line: t.line })
+    }
+}
+
+// ---- macro expansion ----
+
+/// Reads the arguments of a call of macro `mi`, from its `(` to its `)`.
+fn Pp.args(mut c: Pp, mi: u64, name: Tok) -> Vec<Vec<Tok>> needs { std.sys.Fs } fails { Err } {
+    let from = c.now()
+    let _ = c.raw()?
+    let want = c.macs[mi].params.len()
+    let variadic = c.macs[mi].variadic
+    let args: Vec<Vec<Tok>> = []
+    let cur: Vec<Tok> = []
+    let depth: u64 = 0
+    loop {
+        let t = c.raw()?
+        if t.k is .Eof || t.k is .Eol { let n = c.name(name.t); let e = c.err("unterminated call of macro '$n'"); e.line = from; fail e }
+        if t.k is .Punct {
+            if t.t == N_LPAREN { depth += 1 }
+            if t.t == N_RPAREN { if depth == 0 { c.close = t.line; break }; depth -= 1 }
+            if t.t == N_COMMA && depth == 0 && !(variadic && args.len() + 1 >= want) { args.push(std.mem.take(mut cur)); continue }
+        }
+        // Reading arguments can leave the expansion this name came from, which must stay disabled.
+        if t.k is .Id { let m = c.macros[t.t.to_u64()]; if m > DYNAMIC && c.macs[m.to_u64()].active != 0 { t.ne = true } }
+        if t.bol { t.sp = true; t.bol = false }
+        t.mac = true
+        cur.push(t)
+    }
+    if !(want == 0 && args.len() == 0 && cur.len() == 0) { args.push(cur) }
+    // `f()` passes nothing to `f(...)`.
+    if variadic && want == 1 && args.len() == 1 && args[0].len() == 0 { return [] }
+    let got = args.len()
+    // A variadic macro may be called without its last argument.
+    if variadic && got + 1 == want { return args }
+    if got != want {
+        let n = c.name(name.t)
+        fail c.err(if got > want { "too many arguments to macro '$n'" } else { "too few arguments to macro '$n'" })
+    }
+    args
+}
+
+/// Fully expands an argument on its own.
+fn Pp.expand(mut c: Pp, a: Vec<Tok>) -> Vec<Tok> needs { std.sys.Fs } fails { Err } {
+    let plain = true
+    for t in a { if t.k is .Id && !t.ne && c.macros[t.t.to_u64()] != 0 { plain = false } }
+    if plain { return a.clone() }
+    c.ctx.push(Ctx { own: a.clone(), mac: 0, pos: 0, wall: true, sp: false, bol: false, line: 0 })
+    let out: Vec<Tok> = []
+    loop { let t = c.next()?; if t.k is .Eof { break }; if t.bol { t.sp = true; t.bol = false }; out.push(t) }
+    let _ = try c.ctx.pop()
+    out
+}
+
+/// Builds the replacement of macro `mi`: parameters, `#`, `##` and `__VA_OPT__`.
+fn Pp.subst(mut c: Pp, mi: u64, args: Vec<Vec<Tok>>, line: u32) -> Vec<Tok> needs { std.sys.Fs } fails { Err } {
+    let body = c.macs[mi].body.clone()
+    for i in 0..body.len() { body[i].line = line }
+    let out = c.fill(mi, body, args)?
+    for i in 0..out.len() { out[i].p = 0; out[i].bol = false }
+    out
+}
+fn Pp.fill(mut c: Pp, mi: u64, body: Vec<Tok>, args: Vec<Vec<Tok>>) -> Vec<Tok> needs { std.sys.Fs } fails { Err } {
+    let out: Vec<Tok> = []
+    let want = c.macs[mi].params.len()
+    let variadic = c.macs[mi].variadic
+    let i: u64 = 0
+    // Set after `##`: what follows joins the last token of `out`, unless the left side was empty.
+    let join = false
+    let empty_left = false
+    while i < body.len() {
+        let b = body[i]
+        if b.k is .Punct && b.t == N_PASTE && b.p == 0 && i != 0 && i + 1 < body.len() { join = true; i += 1; continue }
+        let piece: Vec<Tok> = []
+        let glue = i + 1 < body.len() && body[i + 1].k is .Punct && body[i + 1].t == N_PASTE && body[i + 1].p == 0
+        if b.k is .Punct && b.t == N_HASH && c.macs[mi].func && i + 1 < body.len() && (body[i + 1].p != 0 || body[i + 1].t == N_VA_OPT) {
+            i += 1
+            if body[i].t == N_VA_OPT {
+                let r = c.opt(mi, body, args, i)?
+                piece.push(c.quote(r.0, b.sp))
+                i = r.1
+            } else {
+                let a = (body[i].p - 1).to_u64()
+                let v: Vec<Tok> = if a < args.len() { args[a].clone() } else { [] }
+                piece.push(c.quote(v, b.sp))
+            }
+            glue = i + 1 < body.len() && body[i + 1].k is .Punct && body[i + 1].t == N_PASTE
+        } else if b.t == N_VA_OPT && variadic && b.k is .Id && c.macs[mi].va_opt {
+            let r = c.opt(mi, body, args, i)?
+            piece = r.0
+            if piece.len() != 0 { piece[0].sp = b.sp }
+            i = r.1
+            glue = i + 1 < body.len() && body[i + 1].k is .Punct && body[i + 1].t == N_PASTE
+        } else if b.p != 0 {
+            let a = (b.p - 1).to_u64()
+            let have = a < args.len()
+            let v: Vec<Tok> = if have { args[a].clone() } else { [] }
+            let fused = false
+            // GNU: `, ## __VA_ARGS__` drops the comma when the argument is missing, not when it is empty.
+            if join && variadic && a + 1 == want && out.len() != 0 && out[out.len() - 1].t == N_COMMA {
+                if !have && !glue && !(c.cfg.iso && want < 2) { let _ = try out.pop(); join = false }
+                // The comma and the first argument stay two tokens. An empty argument leaves the comma to
+                // the next `##`.
+                if v.len() != 0 { join = false }
+                piece = v
+                fused = true
+            } else if join || glue { piece = v } else { piece = c.expand(v)? }
+            if piece.len() != 0 { piece[0].sp = b.sp && !fused }
+        } else { piece.push(b) }
+        i += 1
+        if !join { empty_left = piece.len() == 0; for t in piece { out.push(t) }; continue }
+        join = false
+        if piece.len() == 0 { continue }
+        if empty_left || out.len() == 0 { empty_left = false; for t in piece { out.push(t) }; continue }
+        let l = out[out.len() - 1]
+        let r = piece[0]
+        let both = "${c.names[l.t.to_u64()]}${c.names[r.t.to_u64()]}"
+        let bytes = std.bytes.of_str(both)
+        let one = scan(bytes.view_of(), 0)
+        if one.1 != bytes.len() || one.0 is .Other {
+            fail c.err("pasting '${c.names[l.t.to_u64()]}' and '${c.names[r.t.to_u64()]}' does not give one token")
+        }
+        out[out.len() - 1] = Tok { k: one.0, sp: l.sp, t: c.intern(both), line: l.line, mac: true }
+        for x in 1..piece.len() { out.push(piece[x]) }
+    }
+    out
+}
+/// Expands the `__VA_OPT__( ... )` at `body[i]`: its tokens and the index of its `)`.
+fn Pp.opt(mut c: Pp, mi: u64, body: Vec<Tok>, args: Vec<Vec<Tok>>, i: u64) -> (Vec<Tok>, u64) needs { std.sys.Fs } fails { Err } {
+    let j = i + 2
+    let d: u64 = 0
+    let sub: Vec<Tok> = []
+    while j < body.len() {
+        if body[j].t == N_LPAREN { d += 1 }
+        if body[j].t == N_RPAREN { if d == 0 { break }; d -= 1 }
+        sub.push(body[j])
+        j += 1
+    }
+    let n = c.macs[mi].params.len()
+    let any = args.len() == n && c.expand(args[n - 1])?.len() != 0
+    if !any { return ([], j) }
+    (c.fill(mi, sub, args)?, j)
+}
+/// `#`: the spelling of `v` as a string literal.
+fn Pp.quote(mut c: Pp, v: Vec<Tok>, sp: bool) -> Tok {
+    let s: Vec<u8> = []
+    s.push('"')
+    for i in 0..v.len() {
+        if i != 0 && v[i].sp { s.push(' ') }
+        let esc = v[i].k is .Str | .Chr
+        let b = std.bytes.of_str(c.names[v[i].t.to_u64()])
+        for ch in b { if ch == '"' || (ch == '\\' && esc) { s.push('\\') }; s.push(ch) }
+    }
+    s.push('"')
+    let str_text = std.bytes.to_str(s.view_of()) ?? "\"\""
+    Tok { k: .Str, sp, t: c.intern(str_text), mac: true }
+}
+
+priv fn literal(s: str) -> str {
+    let o: Vec<u8> = []
+    o.push('"')
+    for ch in std.bytes.of_str(s) { if ch == '"' || ch == '\\' { o.push('\\') }; o.push(ch) }
+    o.push('"')
+    std.bytes.to_str(o.view_of()) ?? "\"\""
+}
+priv fn bare(s: str) -> str { if s.len() > 4 && s.starts_with("__") && s.ends_with("__") { s[2..s.len() - 2].clone() } else { s.clone() } }
+
+/// `__LINE__`, `__FILE__`, `__has_include(..)` and the like.
+fn Pp.computed(mut c: Pp, t: Tok) -> Tok needs { std.sys.Fs } fails { Err } {
+    let r = Tok { k: .Num, sp: t.sp, bol: t.bol, line: t.line, mac: true }
+    let k = c.srcs.len() - 1
+    if t.t == N_LINE { r.t = c.intern("${t.line}"); return r }
+    if t.t == N_COUNTER { r.t = c.intern("${c.counter}"); c.counter += 1; return r }
+    if t.t == N_LEVEL { r.t = c.intern("$k"); return r }
+    if t.t == N_FILE || t.t == N_BASE_FILE || t.t == N_FILE_NAME || t.t == N_DATE || t.t == N_TIME {
+        r.k = .Str
+        let s = if t.t == N_FILE { c.srcs[k].name.clone() } else if t.t == N_BASE_FILE { c.srcs[0].name.clone() } else if t.t == N_DATE { c.cfg.date.clone() } else if t.t == N_TIME { c.cfg.time.clone() } else {
+            let p = c.srcs[k].name.clone()
+            match (try p.rfind("/")).ok() { .Some(i) => p[i + 1..p.len()].clone(), .None => p }
+        }
+        r.t = c.intern(literal(s))
+        return r
+    }
+    if t.t == N_HAS_INCLUDE || t.t == N_HAS_NEXT {
+        let _ = c.raw()?
+        let first = c.next()?
+        let h = c.header(first, true)?
+        r.t = c.intern(if c.find(h.0, h.1, t.t == N_HAS_NEXT) is .Some(_) { "1" } else { "0" })
+        return r
+    }
+    // The other `__has_...(name)` queries. Their argument is not expanded.
+    let _ = c.raw()?
+    let what = ""
+    let d: u64 = 0
+    loop {
+        let x = c.raw()?
+        if x.k is .Eof || x.k is .Eol { let n = c.name(t.t); fail c.err("missing ')' after '$n'") }
+        if x.t == N_LPAREN { d += 1 }
+        if x.t == N_RPAREN { if d == 0 { break }; d -= 1 }
+        what = "$what${c.names[x.t.to_u64()]}"
+    }
+    let yes = false
+    if t.t == N_HAS_BUILTIN { for b in c.cfg.builtins { if b == what { yes = true } } }
+    if t.t == N_HAS_ATTR { let w = bare(what); for b in c.cfg.attributes { if b == w { yes = true } } }
+    if t.t == N_HAS_FEATURE || t.t == N_HAS_EXT { let w = bare(what); for b in c.cfg.features { if b == w { yes = true } } }
+    if t.t == N_IS_ID { yes = true }
+    r.t = c.intern(if yes { "1" } else { "0" })
+    r
+}
+/// `defined X` or `defined(X)`.
+fn Pp.is_defined(mut c: Pp, t: Tok) -> Tok needs { std.sys.Fs } fails { Err } {
+    let x = c.raw()?
+    let paren = x.t == N_LPAREN && x.k is .Punct
+    if paren { x = c.raw()? }
+    if !(x.k is .Id) { fail c.err("'defined' needs a macro name") }
+    if paren { let e = c.raw()?; if e.t != N_RPAREN { fail c.err("missing ')' after 'defined'") } }
+    Tok { k: .Num, sp: t.sp, line: t.line, t: c.intern(if c.macros[x.t.to_u64()] != 0 { "1" } else { "0" }) }
+}
+
+/// Reads a header name that starts at token `t`: the name, and whether it was in quotes. With
+/// `close`, also reads the `)` that follows.
+fn Pp.header(mut c: Pp, t: Tok, close: bool) -> (str, bool) needs { std.sys.Fs } fails { Err } {
+    let s = c.names[t.t.to_u64()].clone()
+    let r = ("", false)
+    if t.k is .Str && s.starts_with("\"") { r = (s[1..s.len() - 1].clone(), true) } else if s.starts_with("<") {
+        let o = s[1..s.len()].clone()
+        loop {
+            let x = c.next()?
+            if x.k is .Eof || x.k is .Eol { fail c.err("expected '>' after the header name") }
+            let n = c.names[x.t.to_u64()].clone()
+            if x.sp { o = "$o " }
+            if n.starts_with(">") { break }
+            o = "$o$n"
+        }
+        r = (o, false)
+    } else { fail c.err("expected \"FILE\" or <FILE>") }
+    if close { let e = c.next()?; if e.t != N_RPAREN { fail c.err("missing ')' after the header name") } }
+    r
+}
+
+// ---- directives ----
+
+/// The rest of the directive line, unexpanded.
+fn Pp.rest(mut c: Pp) -> Vec<Tok> fails { Err } {
+    let v: Vec<Tok> = []
+    loop { let t = c.lex()?; if t.k is .Eol { return v }; v.push(t) }
+}
+fn Pp.live(c: Pp) -> bool { c.conds.len() == 0 || c.conds[c.conds.len() - 1].live }
+
+fn Pp.directive(mut c: Pp) needs { std.sys.Fs } fails { Err } {
+    c.in_dir = true
+    let t = c.lex()?
+    let k = c.srcs.len() - 1
+    let d = if t.k is .Eol { "" } else { c.name(t.t) }
+    let was = c.srcs[k].state
+    // The guard pattern: the first thing in the file is `#ifndef X`, and nothing follows its `#endif`.
+    if was == 0 { c.srcs[k].state = if d == "ifndef" { 1 } else { 2 } }
+    if was == 3 && d != "" { c.srcs[k].state = 2 }
+    if d == "define" { c.define()? } else if d == "undef" {
+        let v = c.rest()?
+        if v.len() == 0 || !(v[0].k is .Id) { fail c.err("macro name missing") }
+        if v[0].t == N_DEFINED { fail c.err("'defined' cannot be undefined") }
+        c.macros[v[0].t.to_u64()] = 0
+    } else if d == "include" || d == "include_next" || d == "import" { c.include(d)?; return } else if d == "if" {
+        let r = c.eval()?
+        c.conds.push(Cond { taken: r, live: r, other: false, line: c.now() })
+        if !r { c.skip()? }
+    } else if d == "ifdef" || d == "ifndef" {
+        let v = c.rest()?
+        if v.len() == 0 || !(v[0].k is .Id) { fail c.err("macro name missing") }
+        let r = (c.macros[v[0].t.to_u64()] != 0) == (d == "ifdef")
+        if c.srcs[k].state == 1 && was == 0 { c.srcs[k].guard = v[0].t }
+        c.conds.push(Cond { taken: r, live: r, other: false, line: c.now() })
+        if !r { c.skip()? }
+    } else if d == "elif" || d == "else" || d == "elifdef" || d == "elifndef" {
+        if c.conds.len() <= c.srcs[k].conds { fail c.err("#$d without #if") }
+        let e = c.conds.len() - 1
+        if c.conds[e].other { fail c.err("#$d after #else") }
+        if e == c.srcs[k].conds && c.srcs[k].state == 1 { c.srcs[k].state = 2 }
+        if d == "else" { c.conds[e].other = true }
+        // The branch before this one was taken, so the rest is skipped unread.
+        let _ = c.rest()?
+        c.conds[e].live = false
+        c.skip()?
+    } else if d == "endif" {
+        if c.conds.len() <= c.srcs[k].conds { fail c.err("#endif without #if") }
+        let _ = c.rest()?
+        let _ = try c.conds.pop()
+        if c.conds.len() == c.srcs[k].conds && c.srcs[k].state == 1 { c.srcs[k].state = 3 }
+    } else if d == "error" || d == "warning" {
+        let m = ""
+        for x in c.rest()? { m = "$m${if x.sp && m.len() != 0 { " " } else { "" }}${c.names[x.t.to_u64()]}" }
+        if d == "error" { fail c.err("#error $m") }
+        c.warn("#warning $m")
+    } else if d == "line" || t.k is .Num {
+        let v = c.rest()?
+        if d == "line" { v = c.expand(v)? } else { let w: Vec<Tok> = [t]; for x in v { w.push(x) }; v = w }
+        let n: u64 = if v.len() == 0 { 0 } else { (try c.names[v[0].t.to_u64()].parse_u64()).ok() ?? 0 }
+        if n == 0 && (v.len() == 0 || c.names[v[0].t.to_u64()] != "0") { fail c.err("#line needs a number") }
+        c.srcs[k].shift = n.to_u32().wrapping_sub(c.srcs[k].line + 1)
+        if v.len() > 1 && v[1].k is .Str { let s = c.name(v[1].t); c.srcs[k].name = s[1..s.len() - 1].clone() }
+    } else if d == "pragma" { c.pragma()? } else if d == "ident" || d == "sccs" { let _ = c.rest()? } else if d != "" { fail c.err("invalid preprocessing directive '#$d'") }
+    c.in_dir = false
+}
+
+fn Pp.define(mut c: Pp) fails { Err } {
+    let n = c.lex()?
+    if !(n.k is .Id) { fail c.err("macro name must be an identifier") }
+    let nm = c.name(n.t)
+    if n.t == N_DEFINED || n.t == N_VA_ARGS || n.t == N_VA_OPT { fail c.err("'$nm' cannot be a macro name") }
+    let v = c.rest()?
+    let m = Macro { body: [], params: [], func: false, variadic: false, active: 0, va_opt: false }
+    let i: u64 = 0
+    if v.len() != 0 && v[0].t == N_LPAREN && !v[0].sp {
+        m.func = true
+        i = 1
+        loop {
+            if i >= v.len() { fail c.err("missing ')' in the parameters of macro '$nm'") }
+            if v[i].t == N_RPAREN && m.params.len() == 0 { i += 1; break }
+            if v[i].t == N_ELLIPSIS { m.variadic = true; m.params.push(N_VA_ARGS); i += 1 } else if v[i].k is .Id {
+                for p in m.params { if p == v[i].t { fail c.err("duplicate parameter in macro '$nm'") } }
+                if v[i].t == N_VA_ARGS { fail c.err("'__VA_ARGS__' cannot be a parameter name") }
+                m.params.push(v[i].t)
+                i += 1
+                // GNU: `args...` names the variable arguments.
+                if i < v.len() && v[i].t == N_ELLIPSIS { m.variadic = true; i += 1 }
+            } else { fail c.err("bad parameter list in macro '$nm'") }
+            if i >= v.len() { continue }
+            if v[i].t == N_RPAREN { i += 1; break }
+            if v[i].t != N_COMMA || m.variadic { fail c.err("bad parameter list in macro '$nm'") }
+            i += 1
+        }
+    }
+    while i < v.len() {
+        let t = v[i]
+        t.bol = false
+        if m.func && t.k is .Id { for p in 0..m.params.len() { if m.params[p] == t.t { t.p = (p + 1).to_u32() } } }
+        if t.k is .Id && t.t == N_VA_OPT && m.variadic {
+            m.va_opt = true
+            if i + 1 >= v.len() || v[i + 1].t != N_LPAREN { fail c.err("'__VA_OPT__' needs a '('") }
+        }
+        if t.k is .Id && t.t == N_VA_ARGS && t.p == 0 { c.warn("'__VA_ARGS__' outside a variadic macro") }
+        m.body.push(t)
+        i += 1
+    }
+    let n_body = m.body.len()
+    if n_body != 0 {
+        m.body[0].sp = false
+        if (m.body[0].t == N_PASTE || m.body[n_body - 1].t == N_PASTE) && m.body[0].k is .Punct | .Id { if m.body[0].t == N_PASTE || (m.body[n_body - 1].t == N_PASTE && m.body[n_body - 1].k is .Punct) { fail c.err("'##' at the edge of macro '$nm'") } }
+    }
+    if m.func { for x in 0..n_body { if m.body[x].t == N_HASH && m.body[x].k is .Punct && !(x + 1 < n_body && (m.body[x + 1].p != 0 || m.body[x + 1].t == N_VA_OPT)) { fail c.err("'#' in macro '$nm' is not followed by a parameter") } } }
+    let old = c.macros[n.t.to_u64()]
+    if old != 0 && (old == DYNAMIC || !c.same(old.to_u64(), m)) { c.warn("'$nm' redefined") }
+    if old > DYNAMIC && c.same(old.to_u64(), m) { return }
+    c.macs.push(m)
+    c.macros[n.t.to_u64()] = (c.macs.len() - 1).to_u32()
+}
+fn Pp.warn(mut c: Pp, m: str) {
+    let d = c.srcs[c.srcs.len() - 1].dir
+    if d != NODIR && d >= c.cfg.system { return }
+    let e = c.err(m)
+    c.warnings.push(e)
+}
+fn Pp.same(c: Pp, a: u64, m: Macro) -> bool {
+    let x = c.macs[a]
+    if x.func != m.func || x.variadic != m.variadic || x.params.len() != m.params.len() || x.body.len() != m.body.len() { return false }
+    for i in 0..m.params.len() { if x.params[i] != m.params[i] { return false } }
+    for i in 0..m.body.len() { if x.body[i].t != m.body[i].t || x.body[i].sp != m.body[i].sp { return false } }
+    true
+}
+
+fn Pp.include(mut c: Pp, how: str) needs { std.sys.Fs } fails { Err } {
+    let v = c.rest()?
+    c.in_dir = false
+    if v.len() == 0 { fail c.err("#$how needs a file name") }
+    c.ctx.push(Ctx { own: v, mac: 0, pos: 0, wall: true, sp: false, bol: false, line: 0 })
+    // A name written out is taken as it stands; only a computed one is expanded.
+    let t = if c.ctx[c.ctx.len() - 1].own[0].k is .Id { c.next()? } else { c.raw()? }
+    let lit = c.names[t.t.to_u64()].starts_with("<")
+    let h = ("", false)
+    if lit && !t.mac {
+        let o = ""
+        let own = c.ctx[c.ctx.len() - 1].own.clone()
+        let s = c.names[own[0].t.to_u64()].clone()
+        o = s[1..s.len()].clone()
+        let done = false
+        for i in 1..own.len() {
+            let n = c.names[own[i].t.to_u64()].clone()
+            if done { continue }
+            if own[i].sp { o = "$o " }
+            if n.starts_with(">") { done = true; continue }
+            o = "$o$n"
+        }
+        if !done { fail c.err("expected '>' after the header name") }
+        h = (o, false)
+    } else { h = c.header(t, false)? }
+    // Unwind to the wall, closing any expansion that produced the name.
+    loop {
+        let k = c.ctx.len() - 1
+        let m = c.ctx[k].mac.to_u64()
+        if m != 0 { c.macs[m].active -= 1 }
+        let w = c.ctx[k].wall
+        let _ = try c.ctx.pop()
+        if w { break }
+    }
+    let .Some(f) = c.find(h.0, h.1, how == "include_next") else { fail c.err("'${h.0}' file not found") }
+    if c.bufs[f.0].once || (how == "import" && c.bufs[f.0].guard != 0) { return }
+    let g = c.bufs[f.0].guard
+    if g != 0 && c.macros[g.to_u64()] != 0 { return }
+    if c.srcs.len() > 200 { fail c.err("#include nested too deeply") }
+    if how == "import" { c.bufs[f.0].once = true }
+    // Read the newline that ended the directive before leaving this file.
+    c.enter(f.0, f.1, f.2)
+}
+
+/// Skips to the branch that is taken, or past the matching `#endif`.
+fn Pp.skip(mut c: Pp) needs { std.sys.Fs } fails { Err } {
+    let k = c.srcs.len() - 1
+    let b = c.srcs[k].buf
+    let nest: u64 = 0
+    loop {
+        // To the start of the next line that begins with `#`.
+        let i = c.srcs[k].i
+        let line = c.srcs[k].line
+        let n = c.bufs[b].s.len()
+        let bol = false
+        loop {
+            if i >= n { c.srcs[k].line = c.conds[c.conds.len() - 1].line; fail c.err("unterminated conditional directive") }
+            let ch = c.bufs[b].s[i]
+            if ch == '\n' { bol = true; line += 1; i += 1; continue }
+            if ch == ' ' || ch == '\t' || ch == '\r' { i += 1; continue }
+            if ch == '/' && i + 1 < n && c.bufs[b].s[i + 1] == '*' {
+                i += 2
+                while i + 1 < n && !(c.bufs[b].s[i] == '*' && c.bufs[b].s[i + 1] == '/') { if c.bufs[b].s[i] == '\n' { line += 1 }; i += 1 }
+                i += 2
+                continue
+            }
+            if ch == '/' && i + 1 < n && c.bufs[b].s[i + 1] == '/' { while c.bufs[b].s[i] != '\n' { i += 1 }; continue }
+            if bol && (ch == '#' || (ch == '%' && i + 1 < n && c.bufs[b].s[i + 1] == ':')) { i += if ch == '#' { 1 } else { 2 }; break }
+            bol = false
+            // Quotes hide comment openers, if they close on the same line.
+            if ch == '"' || ch == '\'' { i = scan(c.bufs[b].s.view_of(), i).1; continue }
+            i += 1
+        }
+        while c.srcs[k].cut < c.bufs[b].cuts.len() && c.bufs[b].cuts[c.srcs[k].cut] <= i { c.srcs[k].cut += 1; line += 1 }
+        c.srcs[k].i = i
+        c.srcs[k].line = line
+        c.srcs[k].bol = false
+        let t = c.lex()?
+        let d = if t.k is .Eol { "" } else { c.name(t.t) }
+        if d == "if" || d == "ifdef" || d == "ifndef" { nest += 1; continue }
+        if d == "endif" {
+            if nest != 0 { nest -= 1; continue }
+            let _ = c.rest()?
+            let _ = try c.conds.pop()
+            if c.conds.len() == c.srcs[k].conds && c.srcs[k].state == 1 { c.srcs[k].state = 3 }
+            return
+        }
+        if nest != 0 || !(d == "else" || d == "elif" || d == "elifdef" || d == "elifndef") { continue }
+        let e = c.conds.len() - 1
+        if c.conds[e].other { fail c.err("#$d after #else") }
+        if e == c.srcs[k].conds && c.srcs[k].state == 1 { c.srcs[k].state = 2 }
+        if d == "else" { c.conds[e].other = true }
+        if c.conds[e].taken { let _ = c.rest()?; continue }
+        let r = true
+        if d == "elif" { r = c.eval()? } else if d != "else" {
+            let v = c.rest()?
+            if v.len() == 0 { fail c.err("macro name missing") }
+            r = (c.macros[v[0].t.to_u64()] != 0) == (d == "elifdef")
+        } else { let _ = c.rest()? }
+        if r { c.conds[e].taken = true; c.conds[e].live = true; return }
+    }
+}
+
+fn Pp.pragma(mut c: Pp) needs { std.sys.Fs } fails { Err } {
+    let l = c.now()
+    let v = c.rest()?
+    c.pragma_line(v, l)?
+}
+fn Pp.pragma_line(mut c: Pp, move v: Vec<Tok>, line: u32) needs { std.sys.Fs } fails { Err } {
+    if v.len() == 0 { return }
+    let w = c.name(v[0].t)
+    if w == "once" { let b = c.srcs[c.srcs.len() - 1].buf; c.bufs[b].once = true; return }
+    if (w == "push_macro" || w == "pop_macro") && v.len() == 4 && v[2].k is .Str {
+        let s = c.name(v[2].t)
+        let q = s[1..s.len() - 1].clone()
+        let id = c.intern(q)
+        if w == "push_macro" { c.saved.push((id, c.macros[id.to_u64()])); return }
+        let i = c.saved.len()
+        while i > 0 { i -= 1; if c.saved[i].0 == id { c.macros[id.to_u64()] = c.saved[i].1; let _ = try c.saved.remove(i); return } }
+        return
+    }
+    // GCC and Clang expand macros in the pragmas that take values.
+    if w == "pack" || w == "weak" || w == "align" { let d = c.in_dir; c.in_dir = false; v = c.expand(v)?; c.in_dir = d }
+    c.sync(line)
+    c.out.push_str("#pragma")
+    for i in 0..v.len() { if i == 0 || v[i].sp { c.out.push_str(" ") }; c.out.push_str(c.names[v[i].t.to_u64()]) }
+    c.at_bol = false
+    c.last = Tok { k: .Eol }
+    c.newline()
+}
+/// `_Pragma("...")`.
+fn Pp.pragma_op(mut c: Pp, t: Tok) needs { std.sys.Fs } fails { Err } {
+    let a = c.next()?
+    let s = c.next()?
+    let e = c.next()?
+    if a.t != N_LPAREN || !(s.k is .Str) || e.t != N_RPAREN { fail c.err("_Pragma takes a string in parentheses") }
+    let b = std.bytes.of_str(c.names[s.t.to_u64()])
+    let o: Vec<u8> = []
+    let i: u64 = if b[0] == '"' { 1 } else { 2 }
+    while i + 1 < b.len() { if b[i] == '\\' && i + 2 < b.len() { i += 1 }; o.push(b[i]); i += 1 }
+    let v: Vec<Tok> = []
+    let j: u64 = 0
+    let sp = false
+    while j < o.len() {
+        if o[j] == ' ' || o[j] == '\t' { j += 1; sp = true; continue }
+        let r = scan(o.view_of(), j)
+        let x = std.bytes.to_str(o[j..r.1]) ?? ""
+        v.push(Tok { k: r.0, sp, t: c.intern(x) })
+        j = r.1
+        sp = false
+    }
+    c.pragma_line(v, t.line)?
+}
+
+// ---- #if ----
+
+@derive(Copy)
+priv struct Val { v: u64, u: bool }
+
+fn Pp.eval(mut c: Pp) -> bool needs { std.sys.Fs } fails { Err } {
+    let v = c.rest()?
+    if v.len() == 0 { fail c.err("#if with no expression") }
+    c.ctx.push(Ctx { own: v, mac: 0, pos: 0, wall: true, sp: false, bol: false, line: 0 })
+    c.in_if = true
+    let t = c.next()?
+    let r = c.cond(mut t, true)?
+    if !(t.k is .Eof) { let n = c.name(t.t); fail c.err("unexpected '$n' in the #if expression") }
+    c.in_if = false
+    let _ = try c.ctx.pop()
+    r.v != 0
+}
+fn Pp.cond(mut c: Pp, mut t: Tok, on: bool) -> Val needs { std.sys.Fs } fails { Err } {
+    let a = c.binary(mut t, 1, on)?
+    if c.names[t.t.to_u64()] != "?" || t.k is .Eof { return a }
+    t = c.next()?
+    let x = c.cond(mut t, on && a.v != 0)?
+    if c.names[t.t.to_u64()] != ":" { fail c.err("expected ':' in the #if expression") }
+    t = c.next()?
+    let y = c.cond(mut t, on && a.v == 0)?
+    Val { v: if a.v != 0 { x.v } else { y.v }, u: x.u || y.u }
+}
+priv fn prec(s: str) -> u64 {
+    match s { "||" => 1, "&&" => 2, "|" => 3, "^" => 4, "&" => 5, "==" | "!=" => 6, "<" | ">" | "<=" | ">=" => 7, "<<" | ">>" => 8, "+" | "-" => 9, "*" | "/" | "%" => 10, _ => 0 }
+}
+@overflow(wrap)
+fn Pp.binary(mut c: Pp, mut t: Tok, min: u64, on: bool) -> Val needs { std.sys.Fs } fails { Err } {
+    let a = c.unary(mut t, on)?
+    loop {
+        if !(t.k is .Punct) { return a }
+        let op = c.name(t.t)
+        let p = prec(op)
+        if p == 0 || p < min { return a }
+        t = c.next()?
+        let live = on && !(op == "&&" && a.v == 0) && !(op == "||" && a.v != 0)
+        let b = c.binary(mut t, p + 1, live)?
+        let u = a.u || b.u
+        let (x, y) = (a.v.cast_signed(), b.v.cast_signed())
+        if op == "&&" { a = Val { v: if a.v != 0 && b.v != 0 { 1 } else { 0 }, u: false }; continue }
+        if op == "||" { a = Val { v: if a.v != 0 || b.v != 0 { 1 } else { 0 }, u: false }; continue }
+        if p == 6 { a = Val { v: if (a.v == b.v) == (op == "==") { 1 } else { 0 }, u: false }; continue }
+        if p == 7 {
+            let lt = if u { a.v < b.v } else { x < y }
+            let gt = if u { a.v > b.v } else { x > y }
+            let r = if op == "<" { lt } else if op == ">" { gt } else if op == "<=" { !gt } else { !lt }
+            a = Val { v: if r { 1 } else { 0 }, u: false }
+            continue
+        }
+        if p == 8 {
+            // The left operand alone decides the type of a shift.
+            let n = b.v & 63
+            let left = op == "<<"
+            a = Val { v: if left { a.v << n } else if a.u { a.v >> n } else { (x >> n.to_i64()).cast_unsigned() }, u: a.u }
+            continue
+        }
+        if op == "/" || op == "%" {
+            if b.v == 0 { if on { fail c.err("division by zero in the #if expression") }; a = Val { v: 0, u }; continue }
+            if u { a = Val { v: if op == "/" { a.v / b.v } else { a.v % b.v }, u }; continue }
+            if y == -1 { a = Val { v: if op == "/" { 0 - a.v } else { 0 }, u }; continue }
+            a = Val { v: (if op == "/" { x / y } else { x % y }).cast_unsigned(), u }
+            continue
+        }
+        a = Val { v: if op == "+" { a.v + b.v } else if op == "-" { a.v - b.v } else if op == "*" { a.v * b.v } else if op == "&" { a.v & b.v } else if op == "|" { a.v | b.v } else { a.v ^ b.v }, u }
+    }
+}
+@overflow(wrap)
+fn Pp.unary(mut c: Pp, mut t: Tok, on: bool) -> Val needs { std.sys.Fs } fails { Err } {
+    if t.k is .Eof { fail c.err("the #if expression ends early") }
+    let s = c.name(t.t)
+    if t.k is .Punct {
+        if s == "(" {
+            t = c.next()?
+            let v = c.cond(mut t, on)?
+            // A comma is allowed where the value is not used.
+            if t.t != N_RPAREN { fail c.err("missing ')' in the #if expression") }
+            t = c.next()?
+            return v
+        }
+        if s == "!" || s == "~" || s == "-" || s == "+" {
+            t = c.next()?
+            let v = c.unary(mut t, on)?
+            return if s == "!" { Val { v: if v.v == 0 { 1 } else { 0 }, u: false } } else if s == "~" { Val { v: v.v ^ 0xffff_ffff_ffff_ffff, u: v.u } } else if s == "-" { Val { v: 0 - v.v, u: v.u } } else { v }
+        }
+        fail c.err("unexpected '$s' in the #if expression")
+    }
+    let v = Val { v: 0, u: false }
+    if t.k is .Num { v = number(s) ?? { fail c.err("'$s' is not an integer") } } else if t.k is .Chr { v = character(s) ?? { fail c.err("bad character constant $s") } } else if !(t.k is .Id) { fail c.err("unexpected $s in the #if expression") }
+    t = c.next()?
+    v
+}
+@overflow(wrap)
+priv fn number(s: str) -> Option<Val> {
+    let b = std.bytes.of_str(s)
+    let base: u64 = 10
+    let i: u64 = 0
+    if b[0] == '0' && b.len() > 1 { if b[1] == 'x' || b[1] == 'X' { base = 16; i = 2 } else if b[1] == 'b' || b[1] == 'B' { base = 2; i = 2 } else { base = 8 } }
+    let v: u64 = 0
+    while i < b.len() && hex(b[i]) < base { v = v * base + hex(b[i]); i += 1 }
+    let u = false
+    while i < b.len() { if b[i] == 'u' || b[i] == 'U' { u = true } else if b[i] != 'l' && b[i] != 'L' { return .None }; i += 1 }
+    .Some(Val { v, u: u || (v >> 63) != 0 })
+}
+@overflow(wrap)
+priv fn character(s: str) -> Option<Val> {
+    let b = std.bytes.of_str(s)
+    let i: u64 = 0
+    while b[i] != '\'' { i += 1 }
+    let wide = i != 0
+    i += 1
+    let v: u64 = 0
+    let n: u64 = 0
+    while i + 1 < b.len() {
+        let x = b[i].to_u64()
+        i += 1
+        if x == 92 {
+            let e = b[i]
+            i += 1
+            if e == 'x' { x = 0; while hex(at(b, i)) < 16 { x = x * 16 + hex(b[i]); i += 1 } } else if e >= '0' && e <= '7' {
+                x = hex(e)
+                let k: u64 = 1
+                while k < 3 && hex(at(b, i)) < 8 { x = x * 8 + hex(b[i]); i += 1; k += 1 }
+            } else { x = match e { 'n' => 10, 't' => 9, 'r' => 13, 'a' => 7, 'b' => 8, 'f' => 12, 'v' => 11, 'e' => 27, '\\' | '\'' | '"' | '?' => e.to_u64(), _ => { return .None } } }
+        }
+        v = if wide { x } else { (v << 8) | (x & 255) }
+        n += 1
+    }
+    if n == 0 { return .None }
+    // `char` is signed.
+    if !wide && n == 1 && v >= 128 { v = v - 256 }
+    .Some(Val { v, u: false })
+}
+
+// ---- output ----
+
+fn Pp.newline(mut c: Pp) { if !c.at_bol { c.out.push_str("\n"); c.oline += 1; c.at_bol = true } }
+/// Moves the output to `line` of the current file.
+fn Pp.sync(mut c: Pp, line: u32) {
+    let k = c.srcs.len() - 1
+    if c.at_bol && c.oline == line && c.ofile == c.srcs[k].name { return }
+    c.newline()
+    if c.ofile == c.srcs[k].name && line >= c.oline && line - c.oline < 8 { while c.oline < line { c.out.push_str("\n"); c.oline += 1 }; return }
+    c.ofile = c.srcs[k].name.clone()
+    c.oline = line
+    c.out.push_str("# $line ${literal(c.ofile)}\n")
+}
+fn Pp.emit(mut c: Pp, t: Tok) {
+    if t.bol || c.at_bol || (t.line != c.oline && !t.mac) { c.sync(t.line); c.last = Tok { k: .Eol } }
+    let p = c.last
+    let s = c.names[t.t.to_u64()]
+    // Tokens that were apart must not run together, and an expansion may put any two side by side.
+    let gap = t.sp && !(p.k is .Eol)
+    if !gap && (t.mac || p.mac || c.vanished) && !(p.k is .Eol) {
+        let word = p.k is .Id | .Num
+        gap = if word { t.k is .Id | .Num | .Str | .Chr || (p.k is .Num && t.k is .Punct) } else { p.k is .Punct && t.k is .Punct | .Num && p.t > N_COMMA + 0 && t.t != N_COMMA && t.t != N_LPAREN && t.t != N_RPAREN }
+    }
+    c.vanished = false
+    if gap { c.out.push_str(" ") }
+    c.out.push_str(s)
+    c.at_bol = false
+    c.last = t
+}

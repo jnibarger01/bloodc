@@ -1,5 +1,5 @@
 build/
 .blood/
-.ext/
+.ext
 __pycache__/
 .harnesskit/
