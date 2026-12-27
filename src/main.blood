@@ -249,7 +249,7 @@ priv fn build_time() -> (str, str) needs { std.sys.Env, std.sys.Clock } fails { 
         let n = (try std.num.parse_i64(v)).ok() ?? -1
         if n < 0 || n > 9_000_000_000 { fail Fail.Msg("bloodc: SOURCE_DATE_EPOCH is not a time in seconds: '$v'") }
         std.time.utc(std.time.Timestamp { ns: n * 1_000_000_000 })
-    } else { let now = std.sys.Clock.wall(); try { std.time.local(now)? } catch { _ => std.time.utc(now) } }
+    } else { let now = std.sys.Clock.wall(); try { std.time.local(now)? } catch { std.sys.IoError { .. } => std.time.utc(now) } }
     let (d, c) = (t.date, t.time)
     ("${std.time.month_short(d.month)} ${two_wide(d.day.to_u64(), " ")} ${d.year}", "${two_wide(c.hour.to_u64(), "0")}:${two_wide(c.minute.to_u64(), "0")}:${two_wide(c.second.to_u64(), "0")}")
 }
