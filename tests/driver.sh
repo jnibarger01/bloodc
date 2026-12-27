@@ -1,0 +1,87 @@
+#!/bin/sh
+# Driver regression tests: intermediate file ownership, output paths and cleanup.
+# usage: tests/driver.sh path/to/bloodc
+#
+# Every case works in its own fresh directory, so no case can depend on another's leftovers.
+# A case passes only when its own check passes; a crash, a missing output or an unexpected file fails it.
+set -u
+B=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+T=$(mktemp -d); pass=0; fail=0
+trap 'rm -rf "$T"' EXIT
+
+ok() { pass=$((pass+1)); echo "PASS $1"; }
+bad() { fail=$((fail+1)); echo "FAIL $1${2:+: $2}"; }
+fresh() { d="$T/$1"; rm -rf "$d"; mkdir -p "$d"; cd "$d" || exit 2; }
+
+# BC-01: an existing object file the user owns survives a link-mode compile byte for byte.
+fresh existing_object
+printf 'int main(void){return 0;}\n' > inc.c
+printf 'SENTINEL-DATA' > inc.o
+cp inc.o "$T/keep.inc.o"
+if "$B" inc.c >out.txt 2>&1 && [ -x a.out ] && cmp -s "$T/keep.inc.o" inc.o; then ok "BC-01 existing inc.o is untouched"; else bad "BC-01 existing inc.o is untouched" "$(cat out.txt)"; fi
+
+# BC-01: the same for an explicitly named output.
+fresh existing_object_named
+printf 'int main(void){return 0;}\n' > inc.c
+printf 'SENTINEL-DATA' > inc.o
+cp inc.o "$T/keep.inc.o"
+if "$B" inc.c -o prog >out.txt 2>&1 && [ -x prog ] && cmp -s "$T/keep.inc.o" inc.o; then ok "BC-01 existing inc.o with -o is untouched"; else bad "BC-01 existing inc.o with -o is untouched" "$(cat out.txt)"; fi
+
+# BC-01: an existing user file named like our temporary LLVM IR is untouched.
+fresh existing_tmp_ll
+printf 'int main(void){return 0;}\n' > inc.c
+printf 'USER-FILE' > inc.tmp.ll
+cp inc.tmp.ll "$T/keep.inc.tmp.ll"
+if "$B" inc.c -o prog >out.txt 2>&1 && [ -x prog ] && cmp -s "$T/keep.inc.tmp.ll" inc.tmp.ll; then ok "BC-01 existing inc.tmp.ll is untouched"; else bad "BC-01 existing inc.tmp.ll is untouched" "$(cat out.txt)"; fi
+
+# BC-01: an existing assembly object is not touched by assembly input.
+fresh existing_asm_object
+printf '.globl main\nmain:\n xor %%eax, %%eax\n ret\n' > m.s
+printf 'SENTINEL-DATA' > m.o
+cp m.o "$T/keep.m.o"
+if "$B" m.s >out.txt 2>&1 && [ -x a.out ] && cmp -s "$T/keep.m.o" m.o; then ok "BC-01 existing m.o is untouched by assembly input"; else bad "BC-01 existing m.o is untouched by assembly input" "$(cat out.txt)"; fi
+
+# BC-03: identical source basenames in different directories both compile and link.
+fresh same_basename
+mkdir a b
+printf 'int f(void){return 1;}\n' > a/foo.c
+printf 'int f(void);\nint main(void){return f()-1;}\n' > b/foo.c
+if "$B" a/foo.c b/foo.c -o prog >out.txt 2>&1 && [ -x prog ]; then ok "BC-03 identical basenames link"; else bad "BC-03 identical basenames link" "$(cat out.txt)"; fi
+
+# BC-03: the program's result is correct, so the two units are not confused with each other.
+if [ -x prog ]; then ./prog; r=$?; if [ $r = 0 ]; then ok "BC-03 the two units are used correctly"; else bad "BC-03 the two units are used correctly" "exit $r, want 0"; fi; fi
+
+# BC-06: a failed compile leaves no intermediate behind, and the user's files are left alone.
+fresh failed_compile
+printf 'int main(void){return 0;}\n' > inc.c
+printf 'int main(void){ return ; +; }\n' > broken.c
+"$B" inc.c broken.c -o demo >out.txt 2>&1
+if [ ! -e demo.inc.o ] && [ ! -e inc.tmp.ll ] && [ ! -e demo.inc.tmp.ll ] && [ -e inc.c ] && [ -e broken.c ]; then ok "BC-06 failed compile leaves no intermediate"; else bad "BC-06 failed compile leaves no intermediate" "$(ls)"; fi
+
+# BC-06: a linker failure cleans up too.
+fresh failed_link
+printf 'int missing(void);\nint main(void){return missing();}\n' > inc.c
+"$B" inc.c -o demo >out.txt 2>&1
+if [ ! -e demo ] && [ -z "$(ls | grep -v -e inc.c -e out.txt)" ]; then ok "BC-06 failed link leaves no intermediate"; else bad "BC-06 failed link leaves no intermediate" "$(ls)"; fi
+
+# BC-05: -E with -o writes the file, and nothing goes to stdout.
+fresh preprocess_output
+printf '#define X 42\nint x = X;\n' > inc.c
+"$B" -E inc.c -o pp.i >stdout.txt 2>err.txt
+if [ -s pp.i ] && grep -q 'int x = 42' pp.i && [ ! -s stdout.txt ]; then ok "BC-05 -E -o writes the requested file"; else bad "BC-05 -E -o writes the requested file" "stdout=$(cat stdout.txt) err=$(cat err.txt)"; fi
+
+# BC-05: -E with -o - and without -o both write to stdout.
+fresh preprocess_stdout
+printf '#define X 42\nint x = X;\n' > inc.c
+if "$B" -E inc.c -o - | grep -q 'int x = 42' && "$B" -E inc.c | grep -q 'int x = 42' && [ ! -e ./- ]; then ok "BC-05 -E -o - and -E write stdout"; else bad "BC-05 -E -o - and -E write stdout"; fi
+
+# BC-01 and BC-03 together: concurrent invocations in one directory do not interfere.
+fresh concurrent
+printf 'int f(void){return 1;}\n' > a.c
+printf 'int f(void);\nint main(void){return f()-1;}\n' > main.c
+i=0; while [ $i -lt 8 ]; do ( "$B" a.c main.c -o "prog$i" >"log$i" 2>&1; echo $? > "status$i" ) & i=$((i+1)); done; wait
+all=1; i=0; while [ $i -lt 8 ]; do if [ "$(cat status$i)" != 0 ] || [ ! -x "prog$i" ] || ! "./prog$i"; then all=0; fi; i=$((i+1)); done
+if [ $all = 1 ]; then ok "BC-01 eight concurrent links succeed"; else bad "BC-01 eight concurrent links succeed" "$(cat log0 log1 2>/dev/null)"; fi
+
+echo "$pass passed, $fail failed"
+[ $fail = 0 ]

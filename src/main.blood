@@ -260,17 +260,50 @@ priv fn stem(p: str) -> str {
     base[0..base.len() - 2].clone()
 }
 
+/// A new directory that no other invocation owns. It is created exclusively, under `$TMPDIR` or `/tmp`,
+/// so two compilers running at once can never share an intermediate file.
+priv fn scratch_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Fail } {
+    let base = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+    let pid = std.sys.Process.pid()
+    let n: u64 = 0
+    while n < 100 {
+        let dir = "$base/bloodc-$pid-${std.sys.Clock.wall().ns}-$n"
+        let made = try std.sys.Fs.create_dir_mode(dir, 448)
+        if made.is_ok() { return dir }
+        n += 1
+    }
+    fail Fail.Msg("bloodc: cannot create a temporary directory under $base")
+}
+
 priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Fail, std.sys.IoError } {
     let o = parse_args(std.os.args())?
     if o.version { std.sys.Stdio.write_out("bloodc $VERSION (C11 subset, x86_64-unknown-linux-gnu, LLVM backend via clang)\n")?; return }
+    let ws = scratch_dir()?
+    // Every intermediate lives in `ws`. The directory is removed whatever happened, and a failure to
+    // remove it is reported without hiding the compile's own error.
+    let msg: str = try { compile(o, ws)?; "" } catch {
+        Fail.Msg(m) => m.clone()
+        std.sys.IoError { path, .. } => "bloodc: I/O error on $path"
+    }
+    if (try std.sys.Fs.remove_tree(ws)).is_err() { std.sys.Stdio.eprintln("bloodc: cannot remove temporary directory $ws") }
+    if msg.len() != 0 { fail Fail.Msg(msg) }
+}
+
+/// Compiles and links every input. Outputs the user asked for go where they asked; intermediates go in `ws`,
+/// named by input position, so distinct inputs with the same basename never collide.
+priv fn compile(o: Opts, ws: str) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Fail, std.sys.IoError } {
     let objs: Vec<str> = []
-    let temps: Vec<str> = []
+    let claimed: Map<str, bool> = Map.new()
+    let k: u64 = 0
     for f in o.inputs {
+        let scratch = "$ws/$k-${stem(f)}"
+        k += 1
         let src: str = ""
         if f.ends_with(".S") || f.ends_with(".s") {
             // Assembler input is not C; the host assembler takes it as is.
             if o.s || o.e { fail Fail.Msg("bloodc: $f is already assembly") }
-            let obj = if o.c && o.out.len() != 0 { o.out.clone() } else if o.out.len() != 0 { "${o.out}.${stem(f)}.o" } else { "${stem(f)}.o" }
+            let obj = if o.c { if o.out.len() != 0 { o.out.clone() } else { "${stem(f)}.o" } } else { "$scratch.o" }
+            if o.c { claim(mut claimed, obj.clone())? }
             let cc: Vec<str> = ["clang", "-c"]
             for x in o.pp { cc.push(x.clone()) }
             if f.ends_with(".S") { for x in dep_options(o, f) { cc.push(x.clone()) } }
@@ -279,7 +312,6 @@ priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, st
             cc.push(obj.clone())
             std.sys.Stdio.write_out(run(cc, o.v)?)?
             if o.d.only { continue }
-            if !o.c { temps.push(obj.clone()) }
             objs.push(obj)
             continue
         }
@@ -299,9 +331,10 @@ priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, st
         let done = try { translate_with(src, bcir.llvm.Options { pic: o.pic, frame_pointer: o.fp, hidden: o.hidden }, o.w)? } catch { Diag { text } => fail Fail.Msg(text.clone()) }
         for m in done.1 { std.sys.Stdio.eprintln(m) }
         let ll = done.0
-        let base = if o.out.len() != 0 && (o.s || o.c) { o.out.clone() } else if o.out.len() != 0 { "${o.out}.${stem(f)}.o" } else { "${stem(f)}.${if o.s { "ll" } else { "o" }}" }
+        let base = if o.c || o.s { if o.out.len() != 0 { o.out.clone() } else { "${stem(f)}.${if o.s { "ll" } else { "o" }}" } } else { "$scratch.o" }
+        if o.c || o.s { claim(mut claimed, base.clone())? }
         if o.s { if base == "-" { std.sys.Stdio.write_out(ll.view_of())? } else { std.sys.Fs.write_atomic(base, ll.view_of())? }; continue }
-        let tmp = "$base.tmp.ll"
+        let tmp = "$scratch.tmp.ll"
         std.sys.Fs.write_atomic(tmp, ll.view_of())?
         let cc: Vec<str> = ["clang", "-c", "-Wno-override-module", o.opt.clone(), tmp.clone(), "-o", base.clone()]
         if o.pic { cc.push("-fPIC") }
@@ -309,7 +342,6 @@ priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, st
         let r = try run(cc, o.v)
         std.sys.Fs.remove(tmp)?
         match r { .Err(e) => match e { Fail.Msg(m) => fail Fail.Msg(m.clone()) }, .Ok(_) => () }
-        if !o.c { temps.push(base.clone()) }
         objs.push(base)
     }
     if o.c || o.s || o.e || o.d.only { return }
@@ -318,9 +350,14 @@ priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, st
     for x in o.ld { argv.push(x.clone()) }
     argv.push("-o")
     argv.push(if o.out.len() != 0 { o.out.clone() } else { "a.out" })
-    let r = try run(argv, o.v)
-    for t in temps { std.sys.Fs.remove(t)? }
-    match r { .Err(e) => match e { Fail.Msg(m) => fail Fail.Msg(m.clone()) }, .Ok(_) => () }
+    match (try run(argv, o.v)) { .Err(e) => match e { Fail.Msg(m) => fail Fail.Msg(m.clone()) }, .Ok(_) => () }
+}
+
+/// Records `path` as an output of this invocation. Two inputs that would write the same file are an error,
+/// not a silent overwrite.
+priv fn claim(mut claimed: Map<str, bool>, move path: str) fails { Fail } {
+    if claimed.lookup(path.clone()) is .Some(_) { fail Fail.Msg("bloodc: several inputs would write '$path'") }
+    claimed.insert(path, true)
 }
 
 pub fn main() -> u8 {
