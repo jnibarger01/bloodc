@@ -298,9 +298,12 @@ priv fn Cc.attr_stmt(mut c: Cc) -> bool fails { CErr } {
 }
 
 priv fn Cc.stmt(mut c: Cc) -> u32 fails { CErr } {
+    if c.nest >= NEST_LIMIT { fail c.err("statement is nested too deeply") }
+    c.nest += 1
     let nvla = c.nvla
     let live = c.live_vlas.len()
     let n = c.stmt_body()?
+    c.nest -= 1
     if c.vla_code.len() != 0 { fail c.err("variably-modified type is not supported here") }
     if c.at(n).k is .SFor | .SDo { c.live_vlas.truncate(live) }
     if c.nvla != nvla && c.at(n).k is .SFor | .SDo { c.nodes[n.to_u64()].v = 1 }

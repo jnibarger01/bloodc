@@ -320,6 +320,14 @@ priv fn Cc.compound(mut c: Cc, l: u32, k: N, r0: u32, post: bool) -> u32 fails {
 }
 
 pub fn Cc.assign_expr(mut c: Cc) -> u32 fails { CErr } {
+    if c.nest >= NEST_LIMIT { fail c.err("expression is nested too deeply") }
+    c.nest += 1
+    let r = c.assign_expr_body()?
+    c.nest -= 1
+    r
+}
+
+fn Cc.assign_expr_body(mut c: Cc) -> u32 fails { CErr } {
     let l = c.cond()?
     if c.eat(P_ASSIGN) { let r = c.assign_expr()?; return c.assign(l, r)? }
     let t = c.tk()
@@ -431,6 +439,14 @@ priv fn Cc.paren_type(mut c: Cc) -> bool {
 }
 
 priv fn Cc.cast_expr(mut c: Cc) -> u32 fails { CErr } {
+    if c.nest >= NEST_LIMIT { fail c.err("expression is nested too deeply") }
+    c.nest += 1
+    let r = c.cast_expr_body()?
+    c.nest -= 1
+    r
+}
+
+priv fn Cc.cast_expr_body(mut c: Cc) -> u32 fails { CErr } {
     if !c.paren_type() { return c.unary()? }
     let start = c.pos
     c.pos += 1
@@ -447,6 +463,14 @@ priv fn Cc.cast_expr(mut c: Cc) -> u32 fails { CErr } {
 }
 
 priv fn Cc.unary(mut c: Cc) -> u32 fails { CErr } {
+    if c.nest >= NEST_LIMIT { fail c.err("expression is nested too deeply") }
+    c.nest += 1
+    let r = c.unary_body()?
+    c.nest -= 1
+    r
+}
+
+priv fn Cc.unary_body(mut c: Cc) -> u32 fails { CErr } {
     let t = c.tk()
     if !(t.k is .Punct) { return c.postfix()? }
     if t.id == P_INC || t.id == P_DEC {

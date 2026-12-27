@@ -103,7 +103,7 @@ pub struct Cc {
     binds: Vec<Bind>, head: Vec<u32>, tags: Vec<u32>, depth: u32, objs: Vec<Obj>, tentative: Vec<u32>,
     nodes: Vec<Nd>, items: Vec<Item>, pending: u32,
     m: bcir.Module, f: bcir.Func, ret_ty: u32, sret: bcir.Opd, brk: u32, cont: u32, labels: Vec<Label>, switches: Vec<u32>,
-    glob: Map<u32, u32>, param_loc: Vec<bcir.Opd>, old: bcir.Opd, va_list: u32, fname: u32, nanon: u32, at_packed: bool, at_align: u64, at_mode: u64, at_weak: bool, at_vis: bcir.Vis, packs: Vec<Pragma>, viss: Vec<Pragma>, pack_stack: Vec<(str, u64)>, vis_stack: Vec<u64>, weaks: Vec<str>, at_vector: u64, at_tu: bool, at_ms: bool, at_gnu_inline: bool, at_ctor: Option<u64>, at_dtor: Option<u64>, in_params: bool, in_struct: bool, at_keep: bool, at_section: str, param_arr: bool, arr_vol: bool, arr_cst: bool, in_static: bool, vla_code: Vec<u32>, vsets: Vec<Vec<u32>>, nvla: u32, asms: Vec<AsmSrc>, at_noreturn: bool, warnings: Vec<Warn>, live_vlas: Vec<u32>, jumps: Vec<Jump>, sys: Vec<bool>,
+    glob: Map<u32, u32>, param_loc: Vec<bcir.Opd>, old: bcir.Opd, va_list: u32, fname: u32, nanon: u32, at_packed: bool, at_align: u64, at_mode: u64, at_weak: bool, at_vis: bcir.Vis, packs: Vec<Pragma>, viss: Vec<Pragma>, pack_stack: Vec<(str, u64)>, vis_stack: Vec<u64>, weaks: Vec<str>, at_vector: u64, at_tu: bool, at_ms: bool, at_gnu_inline: bool, at_ctor: Option<u64>, at_dtor: Option<u64>, in_params: bool, in_struct: bool, at_keep: bool, at_section: str, param_arr: bool, arr_vol: bool, arr_cst: bool, in_static: bool, vla_code: Vec<u32>, nest: u32, vsets: Vec<Vec<u32>>, nvla: u32, asms: Vec<AsmSrc>, at_noreturn: bool, warnings: Vec<Warn>, live_vlas: Vec<u32>, jumps: Vec<Jump>, sys: Vec<bool>,
 }
 
 priv fn int_ty(size: u64, signed: bool, rank: u8) -> Ty { Ty { k: .Int, size, align: size, signed, rank } }
@@ -119,7 +119,7 @@ pub fn Cc.new() -> Cc {
         files: ["<input>"], toks: [], pos: 0, names: [], ids: Map.new(), strs: [], str_ty: [], types, mems: [], prms: [], ptrs: Map.new(), vols: Map.new(),
         binds: [], head: [], tags: [], depth: 0, objs: [], tentative: [], nodes: [], items: [], pending: 0,
         m: bcir.Module.new(), f: bcir.Func.new(0, [], .Void, false), ret_ty: 0, sret: .None, brk: 0, cont: 0, labels: [], switches: [],
-        glob: Map.new(), param_loc: [], old: .None, va_list: 0, fname: 0, nanon: 0, at_packed: false, at_align: 0, at_mode: 0, at_weak: false, at_vis: .Unset, packs: [], viss: [], pack_stack: [], vis_stack: [], weaks: [], at_vector: 0, at_tu: false, at_ms: false, at_gnu_inline: false, at_ctor: .None, at_dtor: .None, in_params: false, in_struct: false, at_keep: false, at_section: "", param_arr: false, arr_vol: false, arr_cst: false, in_static: false, vla_code: [], vsets: [[]], nvla: 0, asms: [], at_noreturn: false, warnings: [], live_vlas: [], jumps: [], sys: [false],
+        glob: Map.new(), param_loc: [], old: .None, va_list: 0, fname: 0, nanon: 0, at_packed: false, at_align: 0, at_mode: 0, at_weak: false, at_vis: .Unset, packs: [], viss: [], pack_stack: [], vis_stack: [], weaks: [], at_vector: 0, at_tu: false, at_ms: false, at_gnu_inline: false, at_ctor: .None, at_dtor: .None, in_params: false, in_struct: false, at_keep: false, at_section: "", param_arr: false, arr_vol: false, arr_cst: false, in_static: false, vla_code: [], nest: 0, vsets: [[]], nvla: 0, asms: [], at_noreturn: false, warnings: [], live_vlas: [], jumps: [], sys: [false],
     }
     for s in FIXED { let _ = c.intern(s) }
     c.binds.push(Bind { name: 0, k: .Typedef, id: 0, v: 0, prev: 0, depth: 0, is_tag: false })
@@ -143,6 +143,12 @@ pub fn Cc.warn(mut c: Cc, kind: str, msg: str) {
     if c.sys[(line >> 20).to_u64()] { return }
     c.warnings.push(Warn { line, kind: kind.clone(), msg: msg.clone() })
 }
+/// How deeply expressions, statements and declarators may nest before the compiler stops with a diagnostic, rather
+/// than exhausting the stack. A parenthesis costs three units (assignment, cast and unary levels are each entered),
+/// other nesting one unit. C11 requires at least 63 levels; this accepts at least 256 levels of parentheses. clang's own limit
+/// is higher (2048).
+pub const NEST_LIMIT: u32 = 780
+
 pub fn Cc.err(c: Cc, m: str) -> CErr { CErr { line: c.toks[c.pos].line, msg: m.clone() } }
 
 /// `struct { unsigned gp, fp; void *overflow, *save; }[1]`

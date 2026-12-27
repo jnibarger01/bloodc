@@ -32,7 +32,8 @@ for f in "$D"/*.c; do
   must "reference build $n" clang -w -O0 -fwrapv "$f" -o "$T/$n/ref" -lm || continue
   for o in -O0 -O2; do
     mkdir -p "$T/$n/$o"
-    if "$B" $o "$f" -o "$T/$n/$o/out" -lm 2>"$T/err"; then check "$n $o" "$T/$n/ref" "$T/$n/$o/out"; else fail=$((fail+1)); echo "FAIL $n $o (compile)"; head -5 "$T/err"; fi
+    # A compile that hangs is a regression, not a stall: the limit is generous and is reported as a failure.
+    if timeout 120 "$B" $o "$f" -o "$T/$n/$o/out" -lm 2>"$T/err"; then check "$n $o" "$T/$n/ref" "$T/$n/$o/out"; else fail=$((fail+1)); echo "FAIL $n $o (compile)"; head -5 "$T/err"; fi
   done
 done
 
@@ -95,7 +96,7 @@ done
 for f in "$D"/bad_*.c; do
   n=$(basename "$f" .c); want=$(sed -n '1s,^// expect: ,,p' "$f")
   if [ -z "$want" ]; then infra=$((infra+1)); echo "INFRA $n: no '// expect:' line"; continue; fi
-  if "$B" -c "$f" -o "$T/x.o" 2>"$T/err"; then fail=$((fail+1)); echo "FAIL $n (accepted)"; elif grep -qF "$want" "$T/err"; then pass=$((pass+1)); echo "PASS $n"; else fail=$((fail+1)); echo "FAIL $n"; cat "$T/err"; fi
+  if timeout 120 "$B" -c "$f" -o "$T/x.o" 2>"$T/err"; then fail=$((fail+1)); echo "FAIL $n (accepted)"; elif grep -qF "$want" "$T/err"; then pass=$((pass+1)); echo "PASS $n"; else fail=$((fail+1)); echo "FAIL $n"; cat "$T/err"; fi
 done
 
 echo "$pass passed, $fail failed"

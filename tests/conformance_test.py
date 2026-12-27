@@ -12,6 +12,7 @@ import os, pathlib, shutil, stat, subprocess, sys, tempfile, textwrap, unittest
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPT = HERE / "conformance.py"
 HEADER = "test\tclang\tgcc\tbloodc\tclass\treason\n"
+ALLOW_HEADER = "test\tjustification\n"
 
 # A stand-in for BloodC. The mode for a program at a level comes from a file named <program>-<level>.
 FAKE = textwrap.dedent('''\
@@ -56,6 +57,8 @@ class Case(unittest.TestCase):
         self.fake.write_text(FAKE)
         self.fake.chmod(self.fake.stat().st_mode | stat.S_IEXEC)
         self.record = self.dir / "record.tsv"
+        self.allow = self.dir / "ub-allowlist.tsv"  # next to the record, as the canonical one is
+        self.allow.write_text(ALLOW_HEADER)
 
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -79,6 +82,9 @@ class Case(unittest.TestCase):
 
     def record_text(self):
         return self.record.read_text()
+
+    def approve(self, *tests):
+        self.allow.write_text(ALLOW_HEADER + "".join(f"{t}\tapproved by a test fixture\n" for t in tests))
 
     def bootstrap(self):
         """A record of the clean state, written by --update."""
@@ -135,6 +141,7 @@ class CompileRegressions(Case):
         self.assertEqual(self.record_text(), before)
 
     def test_undefined_behavior_test_that_stops_compiling_is_refused(self):
+        self.approve("t_ub")
         self.write_record(["t_ok", "pass", "pass", "pass", "", ""],
                           ["t_ub", "pass", "pass", "pass/exit-48", "undefined-behavior", "unspecified result"],
                           ["t_bad", "pass", "pass", "pass", "", ""])
@@ -167,6 +174,7 @@ class RuntimeRegressions(Case):
 
 class UndefinedBehavior(Case):
     def record_with_ub(self):  # sorted, as --update writes it, so a byte comparison means something
+        self.approve("t_ub")
         self.write_record(["t_bad", "pass", "pass", "pass", "", ""],
                           ["t_ok", "pass", "pass", "pass", "", ""],
                           ["t_ub", "pass", "pass", "pass/exit-48", "undefined-behavior", "unspecified result"])
@@ -184,6 +192,7 @@ class UndefinedBehavior(Case):
         self.assertEqual(self.record_text(), before, "the undefined-behavior row was rewritten")
 
     def test_runtime_variation_at_both_levels_is_allowed(self):
+        self.approve("t_ub")
         self.write_record(["t_bad", "pass", "pass", "pass", "", ""], ["t_ok", "pass", "pass", "pass", "", ""],
                           ["t_ub", "pass", "pass", "pass/pass", "undefined-behavior", "unspecified result"])
         self.mode("t_ub", "-O0", "exit48"); self.mode("t_ub", "-O2", "exit48")
@@ -360,6 +369,7 @@ class Hardening(Case):
         self.assertEqual(self.record_text(), before)
 
     def test_update_that_would_fail_its_own_check_is_refused(self):
+        self.approve("t_bad")
         # An undefined-behavior row keeps its human-written reason, so an empty one stays a problem.
         self.write_record(["t_ok", "pass", "pass", "pass", "", ""], ["t_ub", "pass", "pass", "pass", "", ""],
                           ["t_bad", "pass", "pass", "exit-48", "undefined-behavior", ""])
@@ -371,12 +381,83 @@ class Hardening(Case):
         self.assertEqual(self.record_text(), before)
 
     def test_undefined_behavior_class_survives_a_clean_rewrite(self):
+        self.approve("t_ub")
         self.write_record(["t_bad", "pass", "pass", "pass", "", ""],
                           ["t_ok", "pass", "pass", "pass", "", ""],
                           ["t_ub", "pass", "pass", "pass", "undefined-behavior", "unspecified result"])
         code, out = self.run_script("--update")
         self.assertEqual(code, 0, out)
         self.assertIn("t_ub\tpass\tpass\tpass\tundefined-behavior\tunspecified result", self.record_text())
+
+
+class Allowlist(Case):
+    """The undefined-behavior class is approved by ub-allowlist.tsv, never by the record's column alone."""
+    def hand_edited_passing_row(self):
+        self.write_record(["t_bad", "pass", "pass", "pass", "", ""],
+                          ["t_ok", "pass", "pass", "pass", "undefined-behavior", "unspecified result"],
+                          ["t_ub", "pass", "pass", "pass", "", ""])
+
+    def test_hand_edited_class_cannot_hide_a_regression(self):
+        self.hand_edited_passing_row()
+        self.mode("t_ok", "-O0", "wrong"); self.mode("t_ok", "-O2", "wrong")
+        code, out = self.run_script()
+        self.assertRefused(code, out, "unapproved class hiding a regression")
+        self.assertIn("t_ok: undefined-behavior class is not approved in ub-allowlist.tsv", out)
+        self.assertIn("FAIL regression: t_ok bloodc -O0: recorded pass, got wrong-output", out)
+        self.assertNotIn("note:", out)
+
+    def test_unapproved_undefined_behavior_row_fails_the_check(self):
+        self.hand_edited_passing_row()
+        code, out = self.run_script()
+        self.assertRefused(code, out, "unapproved class")
+        self.assertIn("FAIL record: t_ok: undefined-behavior class is not approved in ub-allowlist.tsv", out)
+
+    def test_approval_for_a_row_that_is_not_undefined_behavior_fails(self):
+        self.write_record(["t_bad", "pass", "pass", "pass", "", ""], ["t_ok", "pass", "pass", "pass", "", ""],
+                          ["t_ub", "pass", "pass", "pass", "", ""])
+        self.approve("t_bad")
+        code, out = self.run_script()
+        self.assertRefused(code, out, "approval without the class")
+        self.assertIn("ub-allowlist.tsv: entry for t_bad: its record row is not undefined-behavior", out)
+
+    def test_approval_for_no_test_fails(self):
+        self.write_record(["t_bad", "pass", "pass", "pass", "", ""], ["t_ok", "pass", "pass", "pass", "", ""],
+                          ["t_ub", "pass", "pass", "pass", "", ""])
+        self.approve("t_gone")
+        code, out = self.run_script()
+        self.assertRefused(code, out, "approval for no test")
+        self.assertIn("ub-allowlist.tsv: entry for t_gone: no such test", out)
+
+    def test_duplicate_approval_fails(self):
+        self.write_record(["t_bad", "pass", "pass", "pass", "", ""], ["t_ok", "pass", "pass", "pass", "", ""],
+                          ["t_ub", "pass", "pass", "pass/exit-48", "undefined-behavior", "unspecified result"])
+        self.approve("t_ub", "t_ub")
+        code, out = self.run_script()
+        self.assertRefused(code, out, "duplicate approval")
+        self.assertIn("ub-allowlist.tsv: duplicate entry for t_ub", out)
+
+    def test_approval_without_a_justification_fails(self):
+        self.write_record(["t_bad", "pass", "pass", "pass", "", ""], ["t_ok", "pass", "pass", "pass", "", ""],
+                          ["t_ub", "pass", "pass", "pass/exit-48", "undefined-behavior", "unspecified result"])
+        self.allow.write_text(ALLOW_HEADER + "t_ub\t\n")
+        code, out = self.run_script()
+        self.assertRefused(code, out, "approval without justification")
+        self.assertIn("ub-allowlist.tsv: entry for t_ub gives no justification", out)
+
+    def test_missing_allowlist_fails_closed(self):
+        self.write_record(["t_bad", "pass", "pass", "pass", "", ""], ["t_ok", "pass", "pass", "pass", "", ""],
+                          ["t_ub", "pass", "pass", "pass/exit-48", "undefined-behavior", "unspecified result"])
+        self.allow.unlink()
+        code, out = self.run_script()
+        self.assertRefused(code, out, "missing allowlist")
+        self.assertIn("ub-allowlist.tsv is missing", out)
+
+    def test_update_does_not_approve_an_unapproved_class(self):
+        self.hand_edited_passing_row()
+        before = self.record_text()
+        code, out = self.run_script("--update")
+        self.assertRefused(code, out, "update with an unapproved class")
+        self.assertEqual(self.record_text(), before, "the update wrote a record that has an unapproved class")
 
 
 if __name__ == "__main__":

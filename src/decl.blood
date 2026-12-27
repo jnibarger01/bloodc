@@ -495,8 +495,16 @@ pub fn Cc.find_mem(c: Cc, ty: u32, name: u32) -> Option<Found> {
     .None
 }
 
-/// Parses a declarator. A nested one is read twice: once to find its end, then with its real type.
+/// Parses a declarator. Its nesting counts against the same budget as expressions and statements.
 pub fn Cc.declarator(mut c: Cc, from: u32) -> Dcl fails { CErr } {
+    if c.nest >= NEST_LIMIT { fail c.err("declarator is nested too deeply") }
+    c.nest += 1
+    let d = c.declarator_body(from)?
+    c.nest -= 1
+    d
+}
+
+priv fn Cc.declarator_body(mut c: Cc, from: u32) -> Dcl fails { CErr } {
     let ty = from
     let param = c.param_arr
     c.param_arr = false
@@ -523,11 +531,21 @@ pub fn Cc.declarator(mut c: Cc, from: u32) -> Dcl fails { CErr } {
         c.at_packed = packed
         c.at_align = align
         if nested {
-            c.pos += 1
-            c.param_arr = param
-            let mark = c.vla_code.len()
-            let _ = c.declarator(TY_INT)?
-            c.vla_code.truncate(mark)
+            // The ')' that closes this declarator is found by counting parentheses, and the nested declarator is then
+            // parsed once, with its real type. Reading it twice, once to find its end, doubled the work at each level.
+            let depth: u32 = 0
+            let i = start
+            loop {
+                if i >= c.toks.len() { fail c.err("expected ')'") }
+                let t = c.toks[i]
+                if t.k is .Punct && t.id == P_LPAREN { depth += 1 }
+                if t.k is .Punct && t.id == P_RPAREN {
+                    depth -= 1
+                    if depth == 0 { break }
+                }
+                i += 1
+            }
+            c.pos = i
             c.want(P_RPAREN)?
             ty = c.suffix(ty, false)?
             let end = c.pos
