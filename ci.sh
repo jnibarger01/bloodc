@@ -20,6 +20,7 @@ step "output is deterministic"
 S=.ext/sqlite-3-51-3/sqlite3/sqlite3.c; D=$(mktemp -d)
 build/bloodc -S -DSQLITE_THREADSAFE=0 $S -o "$D/1.ll"; build/bloodc -S -DSQLITE_THREADSAFE=0 $S -o "$D/2.ll"; cmp "$D/1.ll" "$D/2.ll"; echo "ok   same input, same LLVM IR"
 step "regression tests"; tests/run.sh build/bloodc
+step "compiler driver: file ownership, output paths, cleanup"; tests/driver.sh build/bloodc
 step "c-testsuite"; tests/conformance.py
 step "warnings on the same lines as Clang"; tests/diagnostics.py; tests/diagnostics.py .ext/sqlite-3-51-3/sqlite3/sqlite3.c
 step "differential fuzzing, seeds 1..400"; tests/fuzz.py --start 1 --count 400
