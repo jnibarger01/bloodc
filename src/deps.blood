@@ -1,0 +1,52 @@
+/// Dependency files for `make`, laid out as Clang and GCC write them.
+namespace deps
+
+/// Quotes a target as `-MQ` does: blanks, `#` and `$` are special in a makefile.
+pub fn quote(s: str) -> str {
+    let r = std.bytes.Bytes.new()
+    let b = std.bytes.of_str(s)
+    for i in 0..b.len() {
+        if b[i] == ' ' || b[i] == '\t' {
+            // Backslashes right before a blank would quote it, so they are doubled.
+            let j = i
+            while j > 0 && b[j - 1] == '\\' { r.push_byte('\\'); j -= 1 }
+            r.push_byte('\\')
+        } else if b[i] == '$' { r.push_byte('$') } else if b[i] == '#' { r.push_byte('\\') }
+        r.push_byte(b[i])
+    }
+    r.to_str() ?? s.clone()
+}
+
+/// The rule `targets: files`. With `phony`, every file but the first gets an empty rule of its own,
+/// so that deleting a header does not stop `make`.
+pub fn rule(targets: Vec<str>, files: Vec<str>, phony: bool) -> str {
+    let r = std.bytes.Bytes.new()
+    let most: u64 = 75
+    let col: u64 = 0
+    for t in targets {
+        if col == 0 { col = t.len() } else if col + t.len() + 2 > most { col = t.len() + 2; r.push_str(" \\\n  ") } else { col += t.len() + 1; r.push_str(" ") }
+        r.push_str(t)
+    }
+    r.push_str(":")
+    col += 1
+    for f in files {
+        // Room for the ` \` that ends a line.
+        if col + f.len() + 3 > most { r.push_str(" \\\n "); col = 2 }
+        r.push_str(" ")
+        r.push_str(quote(f))
+        col += f.len() + 1
+    }
+    r.push_str("\n")
+    if phony { for i in 1..files.len() { r.push_str(quote(files[i])); r.push_str(":\n") } }
+    r.to_str() ?? ""
+}
+
+test "blanks, # and $ are quoted" {
+    assert quote("a b") == "a\\ b"
+    assert quote("a\\ b") == "a\\\\\\ b"
+    assert quote("c#d$$e") == "c\\#d$$$$e"
+}
+test "a rule and its phony targets" {
+    assert rule(["x.o"], ["x.c", "a.h"], true) == "x.o: x.c a.h\na.h:\n"
+    assert rule(["x.o", "y.o"], ["x.c"], true) == "x.o y.o: x.c\n"
+}

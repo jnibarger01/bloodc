@@ -22,7 +22,9 @@ pub struct Config {
     iso: bool = false,
     date: str = "??? ?? ????", time: str = "??:??:??",
 }
-pub struct Out { text: std.bytes.Bytes, warnings: Vec<Err>, files: Vec<str> }
+pub struct Out { text: std.bytes.Bytes, warnings: Vec<Err>, files: Vec<File> }
+/// A file the output depends on, in the order they were met. `system` is what `-MMD` leaves out.
+pub struct File { path: str, system: bool }
 
 @derive(Copy, Eq)
 priv enum K { Id, Num, Str, Chr, Punct, Other, Eol, Eof }
@@ -42,7 +44,8 @@ priv struct Buf { path: str, s: Vec<u8>, cuts: Vec<u64>, guard: u32, once: bool 
 /// A conditional: whether a branch was taken, whether this one is, and whether `#else` was seen.
 @derive(Copy)
 priv struct Cond { taken: bool, live: bool, other: bool, line: u32 }
-priv struct Src { buf: u64, i: u64, line: u32, cut: u64, dir: u64, conds: u64, name: str, bol: bool, shift: u32, guard: u32, state: u8 }
+/// `sys` marks a system header: found in a system directory, or included from such a header.
+priv struct Src { sys: bool, buf: u64, i: u64, line: u32, cut: u64, dir: u64, conds: u64, name: str, bol: bool, shift: u32, guard: u32, state: u8 }
 
 priv const NODIR: u64 = 0xffff_ffff
 
@@ -50,7 +53,7 @@ pub struct Pp {
     cfg: Config, names: Vec<str>, ids: Map<str, u32>, macros: Vec<u32>, macs: Vec<Macro>,
     bufs: Vec<Buf>, paths: Map<str, u64>, missing: Map<str, bool>, srcs: Vec<Src>, conds: Vec<Cond>, ctx: Vec<Ctx>,
     out: std.bytes.Bytes, oline: u32, ofile: str, last: Tok, at_bol: bool, vanished: bool, close: u32, counter: u32, in_if: bool, in_dir: bool,
-    saved: Vec<(u32, u32)>, warnings: Vec<Err>, depth: u32,
+    saved: Vec<(u32, u32)>, warnings: Vec<Err>, files: Vec<File>, met: Map<str, u8>, depth: u32,
 }
 
 // Names the preprocessor itself looks for, in the order of FIXED.
@@ -187,7 +190,7 @@ priv fn clean(move s: Vec<u8>, iso: bool) -> (Vec<u8>, Vec<u64>) {
 pub fn preprocess(path: str, move cfg: Config) -> Out needs { std.sys.Fs } fails { Err } {
     let c = Pp {
         cfg: move cfg, names: [], ids: Map.new(), macros: [], macs: [], bufs: [], paths: Map.new(), missing: Map.new(), srcs: [], conds: [], ctx: [],
-        out: std.bytes.Bytes.with_capacity(1 << 20), oline: 0, ofile: "", last: Tok { k: .Eol }, at_bol: true, vanished: false, close: 0, counter: 0, in_if: false, in_dir: false, saved: [], warnings: [], depth: 0,
+        out: std.bytes.Bytes.with_capacity(1 << 20), oline: 0, ofile: "", last: Tok { k: .Eol }, at_bol: true, vanished: false, close: 0, counter: 0, in_if: false, in_dir: false, saved: [], warnings: [], files: [], met: Map.new(), depth: 0,
     }
     for s in FIXED { let _ = c.intern(s) }
     // Entries 0 and 1 stand for "no macro" and "computed".
@@ -197,7 +200,8 @@ pub fn preprocess(path: str, move cfg: Config) -> Out needs { std.sys.Fs } fails
     c.macros[N_BUILDING.to_u64()] = DYNAMIC
     let main = c.open(path)
     let .Some(m) = main else { fail Err { file: path.clone(), line: 0, msg: "cannot read file" } }
-    c.enter(m, path, NODIR)
+    c.depend(path, false)
+    c.enter(m, path, NODIR, false)
     let f = c.cfg.first.len()
     while f > 0 {
         f -= 1
@@ -205,14 +209,15 @@ pub fn preprocess(path: str, move cfg: Config) -> Out needs { std.sys.Fs } fails
         let got = c.open(name)
         let at_dir = NODIR
         if got is .None {
-            for d in 0..c.cfg.dirs.len() { if got is .None { let p = "${c.cfg.dirs[d]}/$name"; got = c.open(p); if !(got is .None) { name = p; at_dir = d } } }
+            for d in 0..c.cfg.dirs.len() { if got is .None { let p = join(c.cfg.dirs[d], name); got = c.open(p); if !(got is .None) { name = p; at_dir = d } } }
         }
         let .Some(b) = got else { fail Err { file: path.clone(), line: 0, msg: "'$name' file not found" } }
-        c.enter(b, name, at_dir)
+        c.depend(name, c.is_system(at_dir))
+        c.enter(b, name, at_dir, c.is_system(at_dir))
     }
     let pre = clean(std.bytes.of_str(c.cfg.prelude), false)
     c.bufs.push(Buf { path: "<built-in>", s: pre.0.clone(), cuts: [], guard: 0, once: false })
-    c.enter(c.bufs.len() - 1, "<built-in>", NODIR)
+    c.enter(c.bufs.len() - 1, "<built-in>", NODIR, false)
     loop {
         let t = c.next()?
         if t.k is .Eof { break }
@@ -221,9 +226,7 @@ pub fn preprocess(path: str, move cfg: Config) -> Out needs { std.sys.Fs } fails
     }
     if c.conds.len() != 0 { let l = c.conds[c.conds.len() - 1].line; fail Err { file: path.clone(), line: l, msg: "unterminated conditional directive" } }
     c.out.push_str("\n")
-    let files: Vec<str> = []
-    for b in c.bufs { if b.path != "<built-in>" { files.push(b.path.clone()) } }
-    Out { text: std.mem.replace(mut c.out, std.bytes.Bytes.new()), warnings: std.mem.take(mut c.warnings), files }
+    Out { text: std.mem.replace(mut c.out, std.bytes.Bytes.new()), warnings: std.mem.take(mut c.warnings), files: std.mem.take(mut c.files) }
 }
 
 fn Pp.intern(mut c: Pp, s: str) -> u32 {
@@ -259,9 +262,22 @@ fn Pp.open(mut c: Pp, path: str) -> Option<u64> needs { std.sys.Fs } {
     c.paths.insert(path.clone(), c.bufs.len() - 1)
     .Some(c.bufs.len() - 1)
 }
-fn Pp.enter(mut c: Pp, b: u64, name: str, dir: u64) {
-    c.srcs.push(Src { buf: b, i: 0, line: 1, cut: 0, dir, conds: c.conds.len(), name: name.clone(), bol: true, shift: 0, guard: 0, state: 0 })
+fn Pp.is_system(c: Pp, dir: u64) -> bool { dir != NODIR && dir >= c.cfg.system }
+/// Records a file for the dependency list. One that was first met as a system header and then as
+/// a user's is listed again, because `-MMD` drops only the first.
+fn Pp.depend(mut c: Pp, path: str, system: bool) {
+    let p = path.clone()
+    while p.len() > 2 && p.starts_with("./") { let q = p[2..p.len()].clone(); p = q; while p.len() > 1 && p.starts_with("/") { let u = p[1..p.len()].clone(); p = u } }
+    let bit: u8 = if system { 1 } else { 2 }
+    let had: u8 = match c.met.lookup(p) { .Some(x) => x, .None => 0 }
+    if had & bit != 0 { return }
+    c.met.insert(p.clone(), had | bit)
+    c.files.push(File { path: p, system })
 }
+fn Pp.enter(mut c: Pp, b: u64, name: str, dir: u64, sys: bool) {
+    c.srcs.push(Src { sys, buf: b, i: 0, line: 1, cut: 0, dir, conds: c.conds.len(), name: name.clone(), bol: true, shift: 0, guard: 0, state: 0 })
+}
+priv fn join(d: str, f: str) -> str { if d.ends_with("/") { "$d$f" } else { "$d/$f" } }
 priv fn dir_of(p: str) -> str { match (try p.rfind("/")).ok() { .Some(i) => p[0..i].clone(), .None => "." } }
 
 /// Finds a header: its buffer, path and directory index.
@@ -275,7 +291,7 @@ fn Pp.find(mut c: Pp, name: str, quoted: bool, next: bool) -> Option<(u64, str, 
         if c.open(p) is .Some(b) { return .Some((b, p, cur)) }
     }
     for d in from..c.cfg.dirs.len() {
-        let p = "${c.cfg.dirs[d]}/$name"
+        let p = join(c.cfg.dirs[d], name)
         if c.open(p) is .Some(b) { return .Some((b, p, d)) }
     }
     .None
@@ -620,7 +636,10 @@ fn Pp.computed(mut c: Pp, t: Tok) -> Tok needs { std.sys.Fs } fails { Err } {
         let _ = c.raw()?
         let first = c.next()?
         let h = c.header(first, true)?
-        r.t = c.intern(if c.find(h.0, h.1, t.t == N_HAS_NEXT) is .Some(_) { "1" } else { "0" })
+        let got = c.find(h.0, h.1, t.t == N_HAS_NEXT)
+        // The answer depends on the header, even if it is never included.
+        if got is .Some(f) { c.depend(f.1, c.is_system(f.2)) }
+        r.t = c.intern(if got is .Some(_) { "1" } else { "0" })
         return r
     }
     // The other `__has_...(name)` queries. Their argument is not expanded.
@@ -791,8 +810,7 @@ fn Pp.define(mut c: Pp) fails { Err } {
     c.macros[n.t.to_u64()] = (c.macs.len() - 1).to_u32()
 }
 fn Pp.warn(mut c: Pp, m: str) {
-    let d = c.srcs[c.srcs.len() - 1].dir
-    if d != NODIR && d >= c.cfg.system { return }
+    if c.srcs[c.srcs.len() - 1].sys { return }
     let e = c.err(m)
     c.warnings.push(e)
 }
@@ -839,13 +857,15 @@ fn Pp.include(mut c: Pp, how: str) needs { std.sys.Fs } fails { Err } {
         if w { break }
     }
     let .Some(f) = c.find(h.0, h.1, how == "include_next") else { fail c.err("'${h.0}' file not found") }
+    let sys = c.srcs[c.srcs.len() - 1].sys || c.is_system(f.2)
+    c.depend(f.1, sys)
     if c.bufs[f.0].once || (how == "import" && c.bufs[f.0].guard != 0) { return }
     let g = c.bufs[f.0].guard
     if g != 0 && c.macros[g.to_u64()] != 0 { return }
     if c.srcs.len() > 200 { fail c.err("#include nested too deeply") }
     if how == "import" { c.bufs[f.0].once = true }
     // Read the newline that ended the directive before leaving this file.
-    c.enter(f.0, f.1, f.2)
+    c.enter(f.0, f.1, f.2, sys)
 }
 
 /// Skips to the branch that is taken, or past the matching `#endif`.
@@ -923,6 +943,12 @@ fn Pp.pragma_line(mut c: Pp, move v: Vec<Tok>, line: u32) needs { std.sys.Fs } f
         if w == "push_macro" { c.saved.push((id, c.macros[id.to_u64()])); return }
         let i = c.saved.len()
         while i > 0 { i -= 1; if c.saved[i].0 == id { c.macros[id.to_u64()] = c.saved[i].1; let _ = try c.saved.remove(i); return } }
+        return
+    }
+    if (w == "GCC" || w == "clang") && v.len() == 2 && c.name(v[1].t) == "system_header" {
+        // The rest of the file is a system header, which needs a new line marker.
+        let k = c.srcs.len() - 1
+        if k != 0 { c.srcs[k].sys = true; c.newline(); c.ofile = "" }
         return
     }
     // GCC and Clang expand macros in the pragmas that take values.
@@ -1106,8 +1132,7 @@ fn Pp.sync(mut c: Pp, line: u32) {
     if c.ofile == c.srcs[k].name && line >= c.oline && line - c.oline < 8 { while c.oline < line { c.out.push_str("\n"); c.oline += 1 }; return }
     c.ofile = c.srcs[k].name.clone()
     c.oline = line
-    let d = c.srcs[k].dir
-    c.out.push_str("# $line ${literal(c.ofile)}${if d != NODIR && d >= c.cfg.system { " 3" } else { "" }}\n")
+    c.out.push_str("# $line ${literal(c.ofile)}${if c.srcs[k].sys { " 3" } else { "" }}\n")
 }
 fn Pp.emit(mut c: Pp, t: Tok) {
     if t.bol || c.at_bol || (t.line != c.oline && !t.mac) { c.sync(t.line); c.last = Tok { k: .Eol } }

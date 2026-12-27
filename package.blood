@@ -4,5 +4,5 @@ Package {
     version: "0.3.0-dev"
     entry: "bloodc.main"
     toolchain: "0.0.23"
-    caps: [.Fs, .Process, .Env, .Stdio]
+    caps: [.Fs, .Process, .Env, .Stdio, .Clock]
 }
