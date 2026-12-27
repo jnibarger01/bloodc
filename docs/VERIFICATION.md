@@ -75,6 +75,12 @@ of these cases, which is why their results were right. `tests/fuzz_includes.py`,
 The workstation, where the gate does not run as root, then found one more, as old as 0.1: outputs are
 written by renaming a finished file, so `-o /dev/null` failed, and as root replaced the device.
 
+The review of the fix, pull request 5, led to an older and worse one. At `-O0`, a program crashed when a
+`goto` or `case` entered a block before the declaration of its variable-length array, which is valid C.
+0.2.0 has this bug. The stack pointer was saved at the start of the block, which the jump skipped. It
+is now saved where each array is allocated, and every way out of a scope restores it, `goto` included.
+`tests/fuzz_jumps.py` covers this; the 0.2.0 compiler fails 36 of its first 60 programs.
+
 ## Protection of main
 
 The repository is public, and ruleset 30597461 protects `main`. It requires a pull request, the checks

@@ -27,6 +27,7 @@ test "an argument is expanded once, however often it is used" {
 }
 test "a header name in angle brackets is not expanded" {
     assert last([("main.c", "#define a b\n#if __has_include(<a.h>)\n#include <a.h>\n#endif\nV\n"), ("inc/a.h", "#define V yes\n")])? == "yes"
+    assert last([("main.c", "#define HAS(x) __has_include(<x.h>)\n#if HAS(a) && !HAS(b)\nyes\n#endif\n"), ("inc/a.h", "")])? == "yes"
 }
 test "a byte order mark is skipped, also in an included file" {
     assert last([("main.c", "\u{feff}#include <a.h>\nV\n"), ("inc/a.h", "\u{feff}#define V yes\n")])? == "yes"

@@ -26,10 +26,11 @@ def one(cc, f, o, cwd):
 def options(cc):
     """Exit code and number of warnings and errors, for sequences of -W options."""
     import itertools, tempfile
-    W = "incompatible-pointer-types"; ws = [f"-W{W}", f"-Wno-{W}", f"-Werror={W}", f"-Wno-error={W}", "-Werror", "-Wno-error", "-w"]; bad = n = 0
+    W = "discarded-qualifiers"; ws = [f"-W{W}", f"-Wno-{W}", f"-Werror={W}", f"-Wno-error={W}", "-Werror", "-Wno-error", "-w"]; bad = n = 0
     with tempfile.TemporaryDirectory() as d:
-        pathlib.Path(d, "p.c").write_text("int *p; char *q; void f(void) { p = q; }\n"); pathlib.Path(d, "w.c").write_text("#warning hello\nint x;\n")
-        def go(c, o, f): q = subprocess.run([c, *o, "-c", f, "-o", f"{abs(hash((c, tuple(o), f)))}.o"], cwd=d, capture_output=True, text=True); return q.returncode != 0, len(re.findall(r"^\S+:\d+(?::\d+)?: warning:", q.stderr, re.M)), len(re.findall(r"^\S+:\d+(?::\d+)?: error:", q.stderr, re.M))
+        pathlib.Path(d, "p.c").write_text("int *p; const int *q; void f(void) { p = q; }\n"); pathlib.Path(d, "w.c").write_text("#warning hello\nint x;\n")
+        # Not incompatible-pointer-types: newer compilers make that one an error from the start.
+        def go(c, o, f): q = subprocess.run([c, *(x.replace(W, "incompatible-pointer-types-discards-qualifiers") if c == "clang" else x for x in o), "-c", f, "-o", f"{abs(hash((c, tuple(o), f)))}.o"], cwd=d, capture_output=True, text=True); return q.returncode != 0, len(re.findall(r"^\S+:\d+(?::\d+)?: warning:", q.stderr, re.M)), len(re.findall(r"^\S+:\d+(?::\d+)?: error:", q.stderr, re.M))
         jobs = [(o, f) for k in range(4) for o in itertools.product(ws, repeat=k) for f in ("p.c",)] + [(o, "w.c") for o in ([], ["-w"], ["-Werror"], ["-Werror", "-Wno-error=cpp"], ["-Werror=cpp"], ["-Wno-cpp"], ["-Wno-cpp", "-Werror"])]
         with cf.ThreadPoolExecutor(os.cpu_count()) as ex:
             for (o, f), a, b, c in ex.map(lambda j: (j, go("clang", *j), go("gcc", *j), go(cc, *j)), jobs):

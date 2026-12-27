@@ -59,7 +59,7 @@ pub struct Bind { name: u32, k: BK, id: u32, v: u64, prev: u32, depth: u32, is_t
 
 /// A declared object or function. `sym` is its BCIR symbol, or `NOSYM` for automatic variables.
 @derive(Copy)
-pub struct Obj { name: u32, ty: u32, sym: u32, loc: bcir.Opd = .None, defined: bool = false, tentative: bool = false, is_static: bool = false, align: u64 = 0, vla: bool = false }
+pub struct Obj { name: u32, ty: u32, sym: u32, loc: bcir.Opd = .None, defined: bool = false, tentative: bool = false, is_static: bool = false, align: u64 = 0, vla: bool = false, sp: bcir.Opd = .None }
 pub const NOSYM: u32 = 0xffff_ffff
 
 @derive(Copy, Eq)
@@ -93,7 +93,11 @@ pub fn vis_of(v: u64) -> bcir.Vis { match v { 1 => .Default, 2 => .Hidden, 3 => 
 /// A diagnostic that does not stop the compilation. `kind` is the name `-Wno-...` and `-Werror=...` use.
 pub struct Warn { line: u32, kind: str, msg: str }
 /// A label (`def`) or a jump to one, with the variable-length arrays in scope there.
-pub struct Jump { name: u32, def: bool, line: u32, live: Vec<u32> }
+pub struct Jump { name: u32, def: bool, line: u32, live: Vec<Scoped>, node: u32 = 0 }
+/// A variably modified name in scope. `arr` is its object plus one if it is an array, which has storage
+/// to release, and 0 otherwise.
+@derive(Copy)
+pub struct Scoped { id: u32, arr: u64 }
 /// A pragma's effect from token `at` until the next entry.
 @derive(Copy)
 pub struct Pragma { at: u64, v: u64 }
@@ -103,7 +107,7 @@ pub struct Cc {
     binds: Vec<Bind>, head: Vec<u32>, tags: Vec<u32>, depth: u32, objs: Vec<Obj>, tentative: Vec<u32>,
     nodes: Vec<Nd>, items: Vec<Item>, pending: u32,
     m: bcir.Module, f: bcir.Func, ret_ty: u32, sret: bcir.Opd, brk: u32, cont: u32, labels: Vec<Label>, switches: Vec<u32>,
-    glob: Map<u32, u32>, param_loc: Vec<bcir.Opd>, old: bcir.Opd, va_list: u32, fname: u32, nanon: u32, at_packed: bool, at_align: u64, at_mode: u64, at_weak: bool, at_vis: bcir.Vis, packs: Vec<Pragma>, viss: Vec<Pragma>, pack_stack: Vec<(str, u64)>, vis_stack: Vec<u64>, weaks: Vec<str>, at_vector: u64, at_tu: bool, at_ms: bool, at_gnu_inline: bool, at_ctor: Option<u64>, at_dtor: Option<u64>, in_params: bool, in_struct: bool, at_keep: bool, at_section: str, param_arr: bool, arr_vol: bool, arr_cst: bool, in_static: bool, vla_code: Vec<u32>, vsets: Vec<Vec<u32>>, nvla: u32, asms: Vec<AsmSrc>, at_noreturn: bool, warnings: Vec<Warn>, gnu89: bool, live_vlas: Vec<u32>, jumps: Vec<Jump>, sys: Vec<bool>,
+    glob: Map<u32, u32>, param_loc: Vec<bcir.Opd>, old: bcir.Opd, va_list: u32, fname: u32, nanon: u32, at_packed: bool, at_align: u64, at_mode: u64, at_weak: bool, at_vis: bcir.Vis, packs: Vec<Pragma>, viss: Vec<Pragma>, pack_stack: Vec<(str, u64)>, vis_stack: Vec<u64>, weaks: Vec<str>, at_vector: u64, at_tu: bool, at_ms: bool, at_gnu_inline: bool, at_ctor: Option<u64>, at_dtor: Option<u64>, in_params: bool, in_struct: bool, at_keep: bool, at_section: str, param_arr: bool, arr_vol: bool, arr_cst: bool, in_static: bool, vla_code: Vec<u32>, vsets: Vec<Vec<u32>>, nvla: u32, asms: Vec<AsmSrc>, at_noreturn: bool, warnings: Vec<Warn>, gnu89: bool, live_vlas: Vec<Scoped>, brk_live: u64, cont_live: u64, jumps: Vec<Jump>, sys: Vec<bool>,
 }
 
 priv fn int_ty(size: u64, signed: bool, rank: u8) -> Ty { Ty { k: .Int, size, align: size, signed, rank } }
@@ -119,7 +123,7 @@ pub fn Cc.new() -> Cc {
         files: ["<input>"], toks: [], pos: 0, names: [], ids: Map.new(), strs: [], str_ty: [], types, mems: [], prms: [], ptrs: Map.new(), vols: Map.new(),
         binds: [], head: [], tags: [], depth: 0, objs: [], tentative: [], nodes: [], items: [], pending: 0,
         m: bcir.Module.new(), f: bcir.Func.new(0, [], .Void, false), ret_ty: 0, sret: .None, brk: 0, cont: 0, labels: [], switches: [],
-        glob: Map.new(), param_loc: [], old: .None, va_list: 0, fname: 0, nanon: 0, at_packed: false, at_align: 0, at_mode: 0, at_weak: false, at_vis: .Unset, packs: [], viss: [], pack_stack: [], vis_stack: [], weaks: [], at_vector: 0, at_tu: false, at_ms: false, at_gnu_inline: false, at_ctor: .None, at_dtor: .None, in_params: false, in_struct: false, at_keep: false, at_section: "", param_arr: false, arr_vol: false, arr_cst: false, in_static: false, vla_code: [], vsets: [[]], nvla: 0, asms: [], at_noreturn: false, warnings: [], gnu89: false, live_vlas: [], jumps: [], sys: [false],
+        glob: Map.new(), param_loc: [], old: .None, va_list: 0, fname: 0, nanon: 0, at_packed: false, at_align: 0, at_mode: 0, at_weak: false, at_vis: .Unset, packs: [], viss: [], pack_stack: [], vis_stack: [], weaks: [], at_vector: 0, at_tu: false, at_ms: false, at_gnu_inline: false, at_ctor: .None, at_dtor: .None, in_params: false, in_struct: false, at_keep: false, at_section: "", param_arr: false, arr_vol: false, arr_cst: false, in_static: false, vla_code: [], vsets: [[]], nvla: 0, asms: [], at_noreturn: false, warnings: [], gnu89: false, live_vlas: [], brk_live: 0, cont_live: 0, jumps: [], sys: [false],
     }
     for s in FIXED { let _ = c.intern(s) }
     c.binds.push(Bind { name: 0, k: .Typedef, id: 0, v: 0, prev: 0, depth: 0, is_tag: false })

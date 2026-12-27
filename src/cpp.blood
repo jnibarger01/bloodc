@@ -723,11 +723,14 @@ fn Pp.header(mut c: Pp, t: Tok, close: bool) -> (str, bool) needs { std.sys.Fs }
 // ---- directives ----
 
 /// The rest of the directive line, unexpanded.
-fn Pp.rest(mut c: Pp) -> Vec<Tok> fails { Err } {
+fn Pp.rest(mut c: Pp) -> Vec<Tok> fails { Err } { c.line_rest(false)? }
+/// The same. In an `#if`, the header name in `__has_include(<...>)` is one token. In a macro body it is not,
+/// because a parameter may be part of it.
+fn Pp.line_rest(mut c: Pp, cond: bool) -> Vec<Tok> fails { Err } {
     let v: Vec<Tok> = []
     loop {
         let n = v.len()
-        if n >= 2 && v[n - 1].t == N_LPAREN && (v[n - 2].t == N_HAS_INCLUDE || v[n - 2].t == N_HAS_NEXT) { c.want_header = true }
+        if cond && n >= 2 && v[n - 1].t == N_LPAREN && (v[n - 2].t == N_HAS_INCLUDE || v[n - 2].t == N_HAS_NEXT) { c.want_header = true }
         let t = c.lex()?
         c.want_header = false
         if t.k is .Eol { return v }
@@ -1011,7 +1014,7 @@ fn Pp.pragma_op(mut c: Pp, t: Tok) needs { std.sys.Fs } fails { Err } {
 priv struct Val { v: u64, u: bool }
 
 fn Pp.eval(mut c: Pp) -> bool needs { std.sys.Fs } fails { Err } {
-    let v = c.rest()?
+    let v = c.line_rest(true)?
     if v.len() == 0 { fail c.err("#if with no expression") }
     c.ctx.push(Ctx { own: v, mac: 0, pos: 0, wall: true, sp: false, bol: false, line: 0 })
     c.in_if = true

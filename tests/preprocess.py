@@ -60,7 +60,7 @@ ANSWERS = same_answers()
 def predefined(cc):
     # Left out on purpose, or for the driver to define; the driver's are checked, except these.
     drop = re.compile(re.search(r'DROP = re.compile\(r"(.*)"\)', (ROOT / "tools/gen_predef.py").read_text())[1])
-    ours = re.compile(r"^(__STDC_VERSION__|__STRICT_ANSI__|__GNUC_(STDC|GNU)_INLINE__|linux|unix|__pic__|__PIC__|__pie__|__PIE__)$"); bad = n = 0; missing = set()
+    ours = re.compile(r"^(__STDC_VERSION__|__STRICT_ANSI__|__GNUC_(STDC|GNU)_INLINE__|linux|unix|__pic__|__PIC__|__pie__|__PIE__)$"); bad = n = 0; missing = set(); table = set(re.findall(r'^    "(\w+)', (ROOT / "src/predef.blood").read_text(), re.M))
     pinned = tomllib.loads((ROOT / "toolchain.toml").read_text())["host"][0]["clang"] in run(["clang", "--version"], ".").stdout.decode()
     with tempfile.TemporaryDirectory() as d:
         for std in ("gnu89", "gnu90", "c89", "c90", "gnu99", "c99", "gnu11", "c11", "gnu17", "c17", "gnu18"):
@@ -73,7 +73,7 @@ def predefined(cc):
                 if len(x) != len(y) or len(x) != len(names): bad += 1; print("FAIL", o, len(x), len(y)); continue
                 for i, (p, q) in enumerate(zip(x, y)):
                     # The table comes from the Clang of the "ci" host. A newer one defines more.
-                    if q.endswith("none") and not pinned: missing.add(names[i]); continue
+                    if q.endswith("none") and not pinned and names[i] not in table and not ours.match(names[i]): missing.add(names[i]); continue
                     if p.replace(" ", "") != q.replace(" ", ""): bad += 1; print("FAIL", o, names[i], p, "|", q)
     print(f"predefined macros: {n} compared, {bad} differ" + (f"; {len(missing)} are new in this Clang" if missing else "")); return bad or not n
 def main():

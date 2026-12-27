@@ -24,6 +24,7 @@ step "c-testsuite"; tests/conformance.py
 step "warnings on the same lines as Clang"; tests/diagnostics.py; tests/diagnostics.py .ext/sqlite-3-51-3/sqlite3/sqlite3.c
 step "differential fuzzing, seeds 1..400"; tests/fuzz.py --start 1 --count 400
 step "layout and ABI fuzzing, seeds 1..200"; tests/fuzz_layout.py --start 1 --count 200
+step "jumps around variable-length arrays, 400 programs"; tests/fuzz_jumps.py --start 1 --count 400
 step "Microsoft layout fuzzing, 8000 structs"; tests/fuzz_ms.py --start 1 --count 200
 step "dependency files"; tests/deps.py
 step "own preprocessor: system headers, SQLite, 1500 macro fuzz seeds"
