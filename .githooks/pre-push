@@ -2,8 +2,7 @@
 # Refuses a push to main unless GitHub's `full-gate` check passed on exactly that commit and main
 # only moves forward. Turn it on in a clone with: git config core.hooksPath .githooks
 #
-# This stands in for branch protection, which GitHub does not offer on private repositories without
-# a paid plan. It is weaker: it guards only clones that turn it on, and `--no-verify` skips it.
+# Only an early warning: a ruleset on GitHub enforces this and more (docs/VERIFICATION.md).
 z=0000000000000000000000000000000000000000
 while read -r _ new ref old; do
   [ "$ref" = refs/heads/main ] || continue

@@ -19,20 +19,21 @@ Work that is ready to pick up. Move a line to Done with the commit that finished
 
 ## Infrastructure
 
-- [ ] Own preprocessor: dependency files (`-MD`), then make it the default (roadmap 1)
 - [ ] Own `<stddef.h>`, `<stdarg.h>` and the other freestanding headers
 - [ ] Narrow the layout fuzzer: Clang and GCC disagree on almost half of its seeds, which are then skipped
 - [ ] Choose a rejection-testing suite and pin it (roadmap 2)
 - [ ] Line tables for `-g` (roadmap 3)
 - [ ] Warn when `-g` is ignored
 - [ ] Trace the four remaining extra test skips in CPython
-- [ ] Run the full gate with Clang 23 and GCC 16
-- [ ] Run the GitHub workflow for the first time; it has not run, because the repository has no remote
 
 ## Done
 
 - [x] Diagnose pointer conversions, conflicting redeclarations and jumps into variable-length arrays
-- [x] Preprocessor that matches Clang's on system headers, SQLite and CPython, behind a flag
+- [x] Dependency files, and the native preprocessor as the default
+- [x] Preprocessor that matches Clang's on system headers, SQLite and CPython
+- [x] `ms_struct` layouts match GCC or Clang, or are refused
+- [x] Full gate on GitHub, and with Clang 23 and GCC 16
+- [x] Public under Apache 2.0, with a ruleset on `main`
 - [x] Layout, visibility and argument-passing bugs, and the fuzzer that finds them
 - [x] Expression fuzzer and reducer
 - [x] CPython 3.15.3 builds and runs

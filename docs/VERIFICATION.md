@@ -32,7 +32,9 @@ of bugs that the other two machines could not see:
   changed to what GCC does
 - `ms_struct` bit-fields combined with packing. Clang 18 and GCC 13 each differ from the newer pair
 
-Both are fixed in 0.2.0. A wider run on the workstation, seeds 1 to 3000, gave 2,848 that agree and
+The first is fixed in 0.2.0, the second only in part: a review of pull request 1 found a struct that
+0.2.0 gives the wrong size without a message. 0.3 fixes it and adds `tests/fuzz_ms.py`, on which the
+0.2.0 compiler fails. A wider run on the workstation, seeds 1 to 3000, gave 2,848 that agree and
 no failure.
 
 **`test_gdb`.** It needs debug information, which BloodC does not write. It is skipped on GitHub,
@@ -61,31 +63,44 @@ Each of these was made to fail on purpose, and did:
   argument passing
 - A push to `main` of a commit without a green `full-gate`, and one that rewinds `main`
 
-## Branch protection
+## Protection of main
 
-GitHub offers neither branch protection nor rulesets for private repositories on the free plan (HTTP
-403, "Upgrade to GitHub Pro or make this repository public"). `.githooks/pre-push` stands in for it.
-It is weaker: it guards only clones that turn it on, `--no-verify` skips it, and it does not cover
-the merge button. With a paid plan, this turns the real thing on:
+The repository is public, and ruleset 30597461 protects `main`. It requires a pull request, the checks
+`gate`, `sqlite`, `cpython` and `full-gate` from GitHub Actions, a branch that is current, and resolved
+conversations. It forbids force pushes and deletion. Nobody can bypass it, administrators included, and
+no second reviewer is needed.
 
-```sh
-gh api -X PUT repos/jnibarger01/bloodc/branches/main/protection --input - <<'J'
-{"required_status_checks": {"strict": true, "checks": [{"context": "full-gate", "app_id": 15368}]},
- "enforce_admins": true, "required_pull_request_reviews": null, "restrictions": null,
- "allow_force_pushes": false, "allow_deletions": false}
-J
-```
+The rules were tested on 2026-12-26 with the owner's credentials, from a clone without a local hook. The
+attempts used empty commits, so that a failure of the rule could not have changed a file.
 
-## Audit of the tracked files
+| Attempt | Answer |
+|---|---|
+| Push a commit to `main` | Refused: pull request and 4 checks required |
+| Force push; the same through the API | Refused: cannot force-push |
+| Write a file through the API | Refused: pull request and 4 checks required |
+| Delete `main` | Refused, by GitHub's own rule for the default branch, before the ruleset is asked |
+| Merge with checks pending, also with `--admin` | Refused: 4 of 4 checks have not succeeded |
+| Merge a green pull request with an open conversation | Refused: a conversation must be resolved |
+| Merge a green pull request whose branch is behind | Refused: 4 of 4 checks are expected |
+| Merge a green, current, resolved pull request without a reviewer | Accepted |
 
-- **Credentials:** none, in any commit. Checked for the usual key and token formats and for
-  passwords in URLs. GitGuardian's check on pull request 1 agrees
-- **Logs and machine-specific files:** a Python cache file with the path of a cloud workspace was
-  committed by mistake. It is gone from the tree, and remains in the history before `5c0011f`. The
-  repository contains no other private path or host name
-- **Personal data:** the commit author's name and email address
-- **Licensing:** the repository has no license, so all rights are reserved. It contains no
-  third-party source: c-testsuite, SQLite and CPython are downloaded by `tools/pins.py` and never
-  committed. `tests/conformance/c-testsuite.tsv` holds only test numbers and results.
-  `src/predef.blood` lists macro names and values taken from Clang's output. The compiled program
-  contains parts of Blood's runtime, which is under the MIT license
+`gh api repos/jnibarger01/bloodc/rules/branches/main` shows the rules in force. `.githooks/pre-push`
+is now only an early warning.
+
+## Audit before publication
+
+Done on 2026-12-26 over all 18 commits that GitHub served (branches, tag, pull request refs), every
+file version in them, the logs of all 8 workflow runs, all 6 artifacts, check results, and the text of
+the pull requests.
+
+- **Credentials:** none. Gitleaks found nothing in the history, the logs or the artifacts, and does find
+  a planted token. A second search with other patterns agrees. The repository has no secrets, deploy
+  keys, webhooks or self-hosted runners, and workflows get a read-only token
+- **A Python cache file**, `tests/__pycache__/fuzz.cpython-313.pyc`, is in the history between `3119208`
+  and `5c0011f`. It is a compiled draft of `tests/fuzz.py` and names the folder of a cloud workspace.
+  Nothing else in it is missing from the source
+- **Personal data:** the author's name and email address, on every commit
+- **Third-party source:** none. Every tracked file was compared line by line with c-testsuite, SQLite,
+  CPython, Blood, and the headers of LLVM and GCC. Two casts in `tests/c/params.c` were close to
+  c-testsuite's 00210 and have been replaced. `src/predef.blood` lists macro names and values from
+  Clang's output. See [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)
