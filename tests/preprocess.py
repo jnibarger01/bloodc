@@ -16,16 +16,31 @@ def run(a, cwd): return subprocess.run(a, capture_output=True, cwd=cwd, timeout=
 def tokens(o):
     """Tokens, each with the source line it is on. System-header markers and pragmas are dropped."""
     r, line, name = [], 0, b""
-    # BloodC knows this attribute and says so to __has_attribute; Clang 18 does not.
-    o = re.sub(rb"__attribute__ *\(\( *(__)?nonstring(__)? *\)\)", b"", o)
     for l in o.split(b"\n"):
         m = re.match(rb'# (\d+) "(.*?)"', l)
         if m: line, name = int(m[1]), m[2]; continue
         if not re.match(rb"\s*#pragma (GCC|clang|STDC)\b", l): r += [(t, name, line) for t in TOK.findall(l)]
         line += 1
     return r
+def same_answers():
+    """Options that make Clang answer `__has_builtin` and the like as BloodC does.
+
+    BloodC answers for itself, so a header that asks takes another path than with Clang. That is
+    intended, and not what this test is about.
+    """
+    src = lambda n: (ROOT / "src" / n).read_text()
+    strs = lambda s: re.findall(r'"(\w+)"', s)
+    part = lambda s, a, b: s[s.index(a) + len(a):].split(b)[0]
+    has = {"__has_builtin": strs(part(src("expr.blood"), "pub const BUILTINS", "\n]"))}
+    d = src("decl.blood"); at = strs(part(d, "pub fn attributes()", "\n")) + strs(part(d, "priv const ATTRS", "\n]"))
+    has["__has_attribute"] = at + [f"__{x}__" for x in at]
+    ft = strs(part(src("main.blood"), "features: [", "]")); ft += [f"__{x}__" for x in ft]; has["__has_feature"] = has["__has_extension"] = ft
+    o = []
+    for q, names in has.items():
+        o += ["-D", f"{q}(x)=BLOODC_{q}_##x"] + [y for n in names for y in ("-D", f"BLOODC_{q}_{n}=1")]
+    return o + [y for q in ("__has_c_attribute", "__has_cpp_attribute", "__has_declspec_attribute", "__has_warning") for y in ("-D", f"{q}(x)=0")]
 def compare(cc, f, opts, cwd, ir=True):
-    a, b = (run([cc, f"-fpreprocessor={x}", "-E", *opts, f], cwd) for x in ("clang", "own"))
+    a, b = (run([cc, f"-fpreprocessor={x}", "-E", *(ANSWERS if x == "clang" else []), *opts, f], cwd) for x in ("clang", "own"))
     if a.returncode: return "both refuse" if b.returncode else "FAIL", "" if b.returncode else "only clang refuses: " + a.stderr.decode()[:300]
     if b.returncode: return "FAIL", b.stderr.decode()[:300]
     x, y = tokens(a.stdout), tokens(b.stdout)
@@ -34,11 +49,12 @@ def compare(cc, f, opts, cwd, ir=True):
     if len(x) != len(y): return "FAIL", f"clang gives {len(x)} tokens, BloodC {len(y)}"
     if not ir: return "same tokens", ""
     with tempfile.TemporaryDirectory() as d:
-        s = [run([cc, f"-fpreprocessor={k}", "-S", *opts, f, "-o", f"{d}/{k}"], cwd) for k in ("clang", "own")]
+        s = [run([cc, f"-fpreprocessor={k}", "-S", *(ANSWERS if k == "clang" else []), *opts, f, "-o", f"{d}/{k}"], cwd) for k in ("clang", "own")]
         if s[0].returncode != s[1].returncode or s[0].stderr != s[1].stderr: return "FAIL", "diagnostics differ:\n" + s[0].stderr.decode()[:200] + s[1].stderr.decode()[:200]
         if s[0].returncode: return "same tokens and error", ""
         if open(f"{d}/clang", "rb").read() != open(f"{d}/own", "rb").read(): return "FAIL", "the LLVM IR differs"
     return "same tokens and IR", ""
+ANSWERS = same_answers()
 def main():
     p = argparse.ArgumentParser(); p.add_argument("--bloodc", default=str(ROOT / "build/bloodc")); p.add_argument("--headers", action="store_true"); p.add_argument("--make-log"); p.add_argument("--cwd", default=".")
     a, rest = p.parse_known_args(); cc = os.path.abspath(a.bloodc); jobs = []
