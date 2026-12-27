@@ -8,13 +8,13 @@ The full gate, `./ci.sh --full`, on commit `79a136e` (tag `v0.2.0`), on three ma
 | System | Ubuntu 24.04, glibc 2.39 | `ubuntu:24.04` container | CachyOS, glibc 2.44 |
 | Clang / GCC | 18.1.3 / 13.3.0 | 18.1.3 / 13.3.0 | 23.1.7 / 16.2.1 |
 | Blood | 0.0.23 `304e45c1` | the same | the same |
-| Regression checks | CLOUD_RUN | 84 of 84 | 84 of 84 |
+| Regression checks | 84 of 84 | 84 of 84 | 84 of 84 |
 | c-testsuite | 219 of 220 | 219 of 220 | 220 of 220 |
 | Expression fuzzing, 400 seeds | 400 agree | 400 agree | 400 agree |
 | Layout and ABI fuzzing, 200 seeds | 105 agree, 95 not usable | 105 agree, 95 not usable | 193 agree, 7 not usable |
-| SQLite `veryquick` | CLOUD_SQL | 0 errors in 329,064 | 0 errors in 329,084 |
+| SQLite `veryquick` | 0 errors in 329,086 | 0 errors in 329,064 | 0 errors in 329,084 |
 | SQLite fuzz corpus | 0 errors in 46,388 | 0 errors in 46,388 | 0 errors in 46,388 |
-| CPython tests run / skipped | CLOUD_PY | 51,242 / 3,096 | 51,843 / 2,755 |
+| CPython tests run / skipped | 51,540 / 3,329 | 51,242 / 3,096 | 51,843 / 2,755 |
 | Test files that fail under BloodC and Clang | `test_socket`, `test_urllib` | none | `test_misc` of the three `test_multiprocessing_*` |
 | Test files that fail under BloodC only | `test_gdb` | none | `test_gdb` |
 
@@ -48,7 +48,7 @@ not been traced.
 leaves out what it cannot build: `_decimal` and `_zstd` are built only on the workstation, and two
 more modules are missing on GitHub than in the cloud workspace.
 
-**Different numbers of SQLite tests.** They differ by up to 23 between machines. The suite decides at run time
+**Different numbers of SQLite tests.** They differ by up to 22 between machines. The suite decides at run time
 what it can test. The cause of the exact numbers has not been traced; there are no errors on any.
 
 ## Checks on the gate itself
@@ -57,7 +57,8 @@ Each of these was made to fail on purpose, and did:
 
 - A compiler that refuses a c-testsuite program that is recorded as passing, or 00144
 - A CPython test log that ends early
-- The previous compiler, against every regression test added in 0.2.0 for a silent bug
+- The previous compiler, against the regression tests for struct layout, symbol visibility and
+  argument passing
 - A push to `main` of a commit without a green `full-gate`, and one that rewinds `main`
 
 ## Branch protection

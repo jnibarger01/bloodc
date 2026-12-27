@@ -44,5 +44,6 @@ When a fuzz seed fails, `tests/fuzz.py --emit SEED` prints the program and `tool
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it works and why
 - [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md): features, platforms, conformance results
 - [docs/CPYTHON.md](docs/CPYTHON.md): what compiling CPython takes
+- [docs/VERIFICATION.md](docs/VERIFICATION.md): the gate on three machines, and how they differ
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md): measured against Clang and GCC
 - [ROADMAP.md](ROADMAP.md) and [WORKBOARD.md](WORKBOARD.md): where it goes next

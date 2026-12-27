@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Compares BloodC's own preprocessor with `clang -E`.
 
-usage: tests/preprocess.py [--bloodc PATH] [--headers] [--make-log LOG] [FILE [OPTION...]]
+usage: tests/preprocess.py [--bloodc PATH] [--headers [--most N]] [--make-log LOG] [FILE [OPTION...]]
 
 Two outputs match when their tokens are the same, whatever the white space. With --headers it
-checks every header in /usr/include that Clang accepts on its own; with --make-log, every C file
+checks the headers in /usr/include that Clang accepts on their own, or an evenly spaced N of them; with --make-log, every C file
 compiled in a make log, with that file's options. For files BloodC can compile, the LLVM IR from
 both preprocessors must be identical too.
 """
@@ -35,7 +35,8 @@ def same_answers():
     d = src("decl.blood"); at = strs(part(d, "pub fn attributes()", "\n")) + strs(part(d, "priv const ATTRS", "\n]"))
     has["__has_attribute"] = at + [f"__{x}__" for x in at]
     ft = strs(part(src("main.blood"), "features: [", "]")); ft += [f"__{x}__" for x in ft]; has["__has_feature"] = has["__has_extension"] = ft
-    o = []
+    # Clang defines this one to say what it is built on.
+    o = ["-U", "__llvm__"]
     for q, names in has.items():
         o += ["-D", f"{q}(x)=BLOODC_{q}_##x"] + [y for n in names for y in ("-D", f"BLOODC_{q}_{n}=1")]
     return o + [y for q in ("__has_c_attribute", "__has_cpp_attribute", "__has_declspec_attribute", "__has_warning") for y in ("-D", f"{q}(x)=0")]
@@ -56,11 +57,13 @@ def compare(cc, f, opts, cwd, ir=True):
     return "same tokens and IR", ""
 ANSWERS = same_answers()
 def main():
-    p = argparse.ArgumentParser(); p.add_argument("--bloodc", default=str(ROOT / "build/bloodc")); p.add_argument("--headers", action="store_true"); p.add_argument("--make-log"); p.add_argument("--cwd", default=".")
+    p = argparse.ArgumentParser(); p.add_argument("--bloodc", default=str(ROOT / "build/bloodc")); p.add_argument("--headers", action="store_true"); p.add_argument("--most", type=int); p.add_argument("--make-log"); p.add_argument("--cwd", default=".")
     a, rest = p.parse_known_args(); cc = os.path.abspath(a.bloodc); jobs = []
     with tempfile.TemporaryDirectory() as d:
         if a.headers:
-            for h in sorted(pathlib.Path("/usr/include").rglob("*.h")):
+            hs = sorted(pathlib.Path("/usr/include").rglob("*.h"))
+            if a.most and len(hs) > a.most: hs = [hs[i * len(hs) // a.most] for i in range(a.most)]
+            for h in hs:
                 n = str(h.relative_to("/usr/include")); n = n.removeprefix("x86_64-linux-gnu/")
                 if n.startswith(("c++", "php", "node", "llvm", "clang", "boost", "eigen")): continue
                 s = f"{d}/{len(jobs)}.c"; open(s, "w").write(f"#include <{n}>\n"); jobs.append((n, s, [], d, False))

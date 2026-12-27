@@ -22,6 +22,9 @@ test "include guards, #pragma once and #include_next" {
     assert last([("main.c", "#include <a.h>\n#include <a.h>\nN\n"), ("inc/a.h", "#ifndef A\n#define A\n#define N __COUNTER__\nN\n#endif\n")])? == "1"
     assert last([("main.c", "#include \"a.h\"\nV\n"), ("inc/a.h", "#include_next <a.h>\n"), ("sys/a.h", "#define V found\n")])? == "found"
 }
+test "a byte order mark is skipped, also in an included file" {
+    assert last([("main.c", "\u{feff}#include <a.h>\nV\n"), ("inc/a.h", "\u{feff}#define V yes\n")])? == "yes"
+}
 test "errors name the file and line" {
     for c in [("#if 1\n", "unterminated conditional directive"), ("\n#error no\n", "#error no"), ("#if 1/0\n#endif\n", "division by zero in the #if expression"), ("#include <none.h>\n", "'none.h' file not found"), ("#define f(x) x\nf(1\n", "unterminated call of macro 'f'")] {
         let got = try { one(c.0)? } catch { Err { file, msg, .. } => "$file: $msg", std.sys.IoError { .. } => "io" }

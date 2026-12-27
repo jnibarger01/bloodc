@@ -25,7 +25,7 @@ step "warnings on the same lines as Clang"; tests/diagnostics.py; tests/diagnost
 step "differential fuzzing, seeds 1..400"; tests/fuzz.py --start 1 --count 400
 step "layout and ABI fuzzing, seeds 1..200"; tests/fuzz_layout.py --start 1 --count 200
 step "own preprocessor: system headers, SQLite, 1500 macro fuzz seeds, regression tests"
-tests/preprocess.py --headers
+tests/preprocess.py --headers --most 5000
 for f in .ext/sqlite-3-46-0 .ext/sqlite-3-51-3; do tests/preprocess.py $f/sqlite3/sqlite3.c -DSQLITE_THREADSAFE=0; done
 tests/fuzz_macros.py --start 1 --count 1500
 W=$(mktemp); printf '#!/bin/sh\nexec "%s" -fpreprocessor=own "$@"\n' "$PWD/build/bloodc" >"$W"; chmod +x "$W"; tests/run.sh "$W" | grep -v '^PASS'

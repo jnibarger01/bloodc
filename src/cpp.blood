@@ -138,8 +138,8 @@ priv fn scan(s: [u8], i: u64) -> (K, u64) {
     if q == '"' || q == '\'' {
         let j = i + pre + 1
         while j < s.len() && s[j] != q && s[j] != '\n' { j += if s[j] == '\\' && at(s, j + 1) != '\n' { 2 } else { 1 } }
-        // A lone quote, as in the text of an #error, is a token by itself.
-        if at(s, j) != q { return (.Other, i + pre + 1) }
+        // Without its partner, as in the text of an #error, a quote takes the rest of the line with it.
+        if at(s, j) != q { return (.Other, if j > s.len() { s.len() } else { j }) }
         return (if q == '"' { .Str } else { .Chr }, j + 1)
     }
     if is_id(ch) {
@@ -154,6 +154,8 @@ priv fn scan(s: [u8], i: u64) -> (K, u64) {
 /// Removes line splices, and in ISO mode replaces trigraphs.
 priv fn clean(move s: Vec<u8>, iso: bool) -> (Vec<u8>, Vec<u64>) {
     let cuts: Vec<u64> = []
+    // A byte order mark is not part of the text.
+    if s.len() >= 3 && s[0] == 0xef && s[1] == 0xbb && s[2] == 0xbf { s = s[3..s.len()].to_vec() }
     let dirty = false
     for i in 0..s.len() { if s[i] == '\\' && (at(s, i + 1) == '\n' || at(s, i + 1) == '\r' || at(s, i + 1) == ' ' || at(s, i + 1) == '\t') { dirty = true; break } }
     if !dirty && !iso {
