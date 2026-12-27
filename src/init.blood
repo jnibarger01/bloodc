@@ -14,6 +14,14 @@ priv fn Cc.more(mut c: Cc) -> bool {
 /// Reads one initializer for an object of type `ty` at `off`. Returns the element count when `ty`
 /// is an array, which is how an array of unknown bound gets its size.
 pub fn Cc.init(mut c: Cc, ty: u32, off: u64, mem: u32, mut out: Vec<Item>) -> u64 fails { CErr } {
+    if c.nest >= NEST_LIMIT { fail c.err("initializer is nested too deeply") }
+    c.nest += 1
+    let r = c.init_body(ty, off, mem, mut out)?
+    c.nest -= 1
+    r
+}
+
+fn Cc.init_body(mut c: Cc, ty: u32, off: u64, mem: u32, mut out: Vec<Item>) -> u64 fails { CErr } {
     let t = c.ty(ty)
     if t.k is .Arr {
         // `("text")` means the same as `"text"`.

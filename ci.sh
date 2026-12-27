@@ -21,6 +21,7 @@ S=.ext/sqlite-3-51-3/sqlite3/sqlite3.c; D=$(mktemp -d)
 build/bloodc -S -DSQLITE_THREADSAFE=0 $S -o "$D/1.ll"; build/bloodc -S -DSQLITE_THREADSAFE=0 $S -o "$D/2.ll"; cmp "$D/1.ll" "$D/2.ll"; echo "ok   same input, same LLVM IR"
 step "regression tests"; tests/run.sh build/bloodc
 step "compiler driver: file ownership, output paths, cleanup, fault injection"; tests/driver_all.sh build/bloodc
+step "nesting limits: each construct at its documented depth, at -O0 and -O2"; python3 tests/nesting_limits.py build/bloodc
 step "installation: install, upgrade, rollback, uninstall"; tests/install_test.sh build/bloodc
 step "c-testsuite"; tests/conformance.py
 step "conformance record: state transitions"; python3 tests/conformance_test.py

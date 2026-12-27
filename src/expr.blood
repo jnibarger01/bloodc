@@ -363,7 +363,12 @@ pub fn Cc.cond(mut c: Cc) -> u32 fails { CErr } {
         }
     } else { a = c.expr()? }
     c.want(P_COLON)?
+    // Only the else branch recurses through the conditional itself, so only it spends a nesting unit. Other
+    // entries pass through the expression guard already.
+    if c.nest >= NEST_LIMIT { fail c.err("expression is nested too deeply") }
+    c.nest += 1
     let b = c.cond()?
+    c.nest -= 1
     a = c.rv(a)
     b = c.rv(b)
     let ta = c.nty(a)
@@ -572,7 +577,11 @@ priv fn Cc.member(mut c: Cc, s: u32, name: u32) -> u32 fails { CErr } {
 
 priv fn Cc.postfix(mut c: Cc) -> u32 fails { CErr } {
     let n = c.primary()?
+    // Each operator in the chain adds a level to the tree the later passes walk, so a chain is bounded like nesting.
+    let ops: u32 = 0
     loop {
+        ops += 1
+        if ops >= NEST_LIMIT { fail c.err("postfix chain is nested too deeply") }
         if c.eat(P_LBRACK) {
             let i = c.expr()?
             c.want(P_RBRACK)?

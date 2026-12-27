@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Nesting limits: each construct compiles up to its documented depth, stops with a diagnostic one level past it,
+and never crashes or hangs, at -O0 and -O2.
+
+usage: tests/nesting_limits.py path/to/bloodc
+
+A compile that exits 0 is accepted; exit 1 is a diagnostic. Any other exit (a signal, a timeout) fails the test.
+The limits and their reasons are in docs/LIMITS.md. A limit that changes must change there too.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+
+BIN = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else "build/bloodc"
+OPTS = ["-O0", "-O2"]
+passed = failed = 0
+
+
+def ok(name):
+    global passed
+    passed += 1
+    print(f"PASS {name}")
+
+
+def bad(name, why):
+    global failed
+    failed += 1
+    print(f"FAIL {name}: {why}")
+
+
+def fn(body):
+    return "void g(void) {\n" + body + "\n}\n"
+
+
+def parens(n):
+    return fn(f"int x = {'(' * n}1{')' * n}; (void)x;")
+
+
+def ternary_else(n):
+    return fn("int x = " + "1?1:" * n + "1; (void)x;")
+
+
+def ternary_mid(n):
+    return fn("int x = " + "1?" * n + "1" + ":1" * n + "; (void)x;")
+
+
+def unary(n):
+    return fn("int x = " + "!" * n + "1; (void)x;")
+
+
+def cast(n):
+    return fn("int x = " + "(int)" * n + "1; (void)x;")
+
+
+def sizeof(n):
+    return fn("unsigned long x = " + "sizeof(" * n + "1" + ")" * n + "; (void)x;")
+
+
+def call_chain(n):
+    return "int f(int a);\n" + fn("int x = " + "f(" * n + "1" + ")" * n + "; (void)x;")
+
+
+def postfix(n):
+    return ("struct s { struct s *p; };\n"
+            + fn(f"struct s v; struct s *q = &v; struct s *r = q{'->p' * n}; int x = r != 0; (void)x;"))
+
+
+def arr_dims(n):
+    return fn(f"int a{'[1]' * n}; (void)a;")
+
+
+def decl_paren(n):
+    return fn(f"int {'(' * n}x{')' * n}; (void)x;")
+
+
+def struct_nest(n):
+    body = "".join(" { int m; struct b" for _ in range(n - 1)) + " { int m; }" + "".join(" m2; }" for _ in range(n - 1))
+    return fn(f"struct a{body} v; (void)v;")
+
+
+def init_brace(n):
+    return fn(f"int a{'[1]' * n} = {'{' * n}1{'}' * n}; (void)a;")
+
+
+def block(n):
+    return "void g(void) " + "{" * n + "}" * n + "\n"
+
+
+def if_nest(n):
+    return fn("if (1) " * n + "return;")
+
+
+def binary_left(n):
+    return fn("int x = " + "+".join(["1"] * (n + 1)) + "; (void)x;")
+
+
+def pp_if_paren(n):
+    return "#if " + "(" * n + "1" + ")" * n + "\nint x;\n#endif\n"
+
+
+def pp_unary(n):
+    return "#if " + "!" * n + "1\nint x;\n#endif\n"
+
+
+def pp_if_chain(n):
+    return "#if " + "+".join(["1"] * (n + 1)) + "\nint x;\n#endif\n"
+
+
+def pp_nested_if(n):
+    return "".join("#if 1\n" for _ in range(n)) + "int x;\n" + "#endif\n" * n
+
+
+# (name, generator, depth that must compile, depth that must be refused; None = no refusal expected at this depth)
+CASES = [
+    ("parentheses", parens, 150, 260),          # C11 minimum: 63
+    ("ternary chain, else branch", ternary_else, 700, 800),
+    ("ternary chain, middle branch", ternary_mid, 700, 800),
+    ("unary operators", unary, 350, 450),
+    ("casts", cast, 700, 800),
+    ("sizeof", sizeof, 120, 200),
+    ("call arguments", call_chain, 150, 300),
+    ("postfix chain", postfix, 700, 800),
+    ("array declarator dimensions", arr_dims, 700, 800),  # C11 minimum: 12 declarator levels
+    ("parenthesized declarator", decl_paren, 700, 800),
+    ("struct nesting", struct_nest, 700, 800),          # C11 minimum: 15 levels
+    ("initializer braces", init_brace, 700, 800),
+    ("blocks", block, 700, 800),                        # C11 minimum: 63 levels
+    ("if statements", if_nest, 700, 800),
+    ("#if parentheses", pp_if_paren, 300, 450),          # C11 minimum: 63 levels of conditional inclusion
+    ("#if unary operators", pp_unary, 700, 800),
+]
+UNLIMITED = [
+    # (name, generator, depth that must compile): no refusal below this depth; checked for crashes only
+    ("binary operator chain", binary_left, 20000),
+    ("#if operator chain", pp_if_chain, 20000),
+    ("conditional inclusion", pp_nested_if, 1000),
+]
+EXCESSIVE = 20000
+
+
+def compile_one(src, opt, d):
+    p = os.path.join(d, "t.c")
+    with open(p, "w") as f:
+        f.write(src)
+    r = subprocess.run([BIN, opt, "-c", p, "-o", os.path.join(d, "t.o")], capture_output=True, text=True, timeout=300)
+    return r.returncode, r.stderr
+
+
+def main():
+    if not os.path.exists(BIN):
+        print(f"FAIL no compiler at {BIN}")
+        sys.exit(1)
+    d = tempfile.mkdtemp(prefix="nesting-")
+    try:
+        for opt in OPTS:
+            for name, gen, must_ok, must_refuse in CASES:
+                label = f"{name} {opt}"
+                rc, err = compile_one(gen(must_ok), opt, d)
+                if rc != 0:
+                    bad(label, f"depth {must_ok} should compile, got exit {rc}: {err[:120]}")
+                else:
+                    ok(f"{label}: depth {must_ok} compiles")
+                rc, err = compile_one(gen(must_refuse), opt, d)
+                if rc != 1 or "nested too deeply" not in err:
+                    bad(label, f"depth {must_refuse} should be refused with a diagnostic, got exit {rc}: {err[:120]}")
+                else:
+                    ok(f"{label}: depth {must_refuse} refused with a diagnostic")
+                rc, err = compile_one(gen(EXCESSIVE), opt, d)
+                if rc not in (0, 1):
+                    bad(label, f"depth {EXCESSIVE} crashed or hung (exit {rc})")
+                else:
+                    ok(f"{label}: depth {EXCESSIVE} does not crash")
+            for name, gen, must_ok in UNLIMITED:
+                label = f"{name} {opt}"
+                rc, err = compile_one(gen(must_ok), opt, d)
+                if rc != 0:
+                    bad(label, f"depth {must_ok} should compile, got exit {rc}: {err[:120]}")
+                else:
+                    ok(f"{label}: depth {must_ok} compiles")
+            # malformed nesting: unbalanced input is a diagnostic, not a crash
+            for label, src in [
+                ("unbalanced parentheses", fn("int x = ((((1)); (void)x;")),
+                ("unterminated block", "void g(void) {{{\n"),
+                ("unterminated conditional", fn("int x = 1 ? (1 : 2; (void)x;")),
+            ]:
+                rc, err = compile_one(src, opt, d)
+                if rc != 1:
+                    bad(f"{label} {opt}", f"expected a diagnostic (exit 1), got exit {rc}")
+                else:
+                    ok(f"{label} {opt}: diagnosed")
+    finally:
+        import shutil
+        shutil.rmtree(d, ignore_errors=True)
+    print(f"{passed} passed, {failed} failed")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -1002,6 +1002,14 @@ fn Pp.eval(mut c: Pp) -> bool needs { std.sys.Fs } fails { Err } {
     r.v != 0
 }
 fn Pp.cond(mut c: Pp, mut t: Tok, on: bool) -> Val needs { std.sys.Fs } fails { Err } {
+    if c.depth >= bloodc.NEST_LIMIT { fail c.err("the #if expression is nested too deeply") }
+    c.depth += 1
+    let r = c.cond_body(mut t, on)?
+    c.depth -= 1
+    r
+}
+
+fn Pp.cond_body(mut c: Pp, mut t: Tok, on: bool) -> Val needs { std.sys.Fs } fails { Err } {
     let a = c.binary(mut t, 1, on)?
     if c.names[t.t.to_u64()] != "?" || t.k is .Eof { return a }
     t = c.next()?
@@ -1054,8 +1062,16 @@ fn Pp.binary(mut c: Pp, mut t: Tok, min: u64, on: bool) -> Val needs { std.sys.F
         a = Val { v: if op == "+" { a.v + b.v } else if op == "-" { a.v - b.v } else if op == "*" { a.v * b.v } else if op == "&" { a.v & b.v } else if op == "|" { a.v | b.v } else { a.v ^ b.v }, u }
     }
 }
-@overflow(wrap)
 fn Pp.unary(mut c: Pp, mut t: Tok, on: bool) -> Val needs { std.sys.Fs } fails { Err } {
+    if c.depth >= bloodc.NEST_LIMIT { fail c.err("the #if expression is nested too deeply") }
+    c.depth += 1
+    let r = c.unary_body(mut t, on)?
+    c.depth -= 1
+    r
+}
+
+@overflow(wrap)
+fn Pp.unary_body(mut c: Pp, mut t: Tok, on: bool) -> Val needs { std.sys.Fs } fails { Err } {
     if t.k is .Eof { fail c.err("the #if expression ends early") }
     let s = c.name(t.t)
     if t.k is .Punct {
