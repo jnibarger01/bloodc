@@ -32,6 +32,25 @@ priv fn run(argv: Vec<str>, verbose: bool) -> str needs { std.sys.Process, std.s
     }
 }
 
+/// Runs `argv` with `ir` on its standard input. A failed write means clang stopped reading; its exit status and
+/// stderr are still reported, and a clean exit after a failed write is an error too.
+priv fn run_ir(argv: Vec<str>, ir: [u8], verbose: bool) -> () needs { std.sys.Process, std.sys.Stdio } fails { Fail } {
+    if verbose { std.sys.Stdio.eprintln(std.text.join(argv, " ")) }
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let child = try { std.sys.spawn_stdin(cmd)? } catch { std.sys.IoError { .. } => { fail Fail.Msg("bloodc: cannot run ${argv[0]}") } }
+    let wrote = try { child.write_all(ir)?; true } catch { std.sys.IoError { .. } => false };
+    child.close_stdin();
+    let out = try { child.close()? } catch { std.sys.IoError { .. } => { fail Fail.Msg("bloodc: cannot wait for ${argv[0]}") } };
+    match out.status {
+        .Code { code } => { if code != 0 { fail Fail.Msg("${out.stderr}bloodc: ${argv[0]} failed") } },
+        .Signal { .. } => { fail Fail.Msg("${out.stderr}bloodc: ${argv[0]} was killed") },
+        .Unknown => { fail Fail.Msg("${out.stderr}bloodc: ${argv[0]} failed") },
+    }
+    if !wrote { fail Fail.Msg("bloodc: ${argv[0]} stopped reading its input") }
+}
+
 /// Which warnings to show, and which are errors. `none` is `-w`.
 pub struct Warnings { none: bool = false, all_errors: bool = false, off: Vec<str> = [], errors: Vec<str> = [] }
 priv fn listed(v: Vec<str>, s: str) -> bool { for x in v { if x == s { return true } }; false }
@@ -346,14 +365,19 @@ priv fn compile(o: Opts, ws: str) needs { std.sys.Process, std.sys.Stdio, std.sy
         let ll = done.0
         let base = if o.c || o.s { if o.out.len() != 0 { o.out.clone() } else { "${stem(f)}.${if o.s { "ll" } else { "o" }}" } } else { "$scratch.o" }
         if o.s { if base == "-" { std.sys.Stdio.write_out(ll.view_of())? } else { std.sys.Fs.write_atomic(base, ll.view_of())? }; continue }
-        let tmp = "$scratch.tmp.ll"
-        std.sys.Fs.write_atomic(tmp, ll.view_of())?
-        let cc: Vec<str> = ["clang", "-c", "-Wno-override-module", o.opt.clone(), tmp.clone(), "-o", base.clone()]
+        // The IR goes to clang through a pipe, so no intermediate file exists that an interrupted compile could leave behind.
+        // With -c the object is built in the scratch directory and moved into place only after clang succeeds. A clang
+        // that outlives a killed driver then cannot leave a finished-looking object in the user's directory.
+        let staged = if o.c && base != "-" { "$scratch.part.o" } else { base.clone() };
+        let cc: Vec<str> = ["clang", "-c", "-Wno-override-module", o.opt.clone(), "-x", "ir", "-", "-o", staged.clone()]
         if o.pic { cc.push("-fPIC") }
         if o.fp { cc.push("-fno-omit-frame-pointer"); cc.push("-mno-omit-leaf-frame-pointer") }
-        let r = try run(cc, o.v)
-        std.sys.Fs.remove(tmp)?
-        match r { .Err(e) => match e { Fail.Msg(m) => fail Fail.Msg(m.clone()) }, .Ok(_) => () }
+        run_ir(cc, ll.view_of(), o.v)?
+        if staged != base {
+            let bytes = std.sys.Fs.read(staged.clone())?;
+            std.sys.Fs.write_atomic(base.clone(), bytes.view_of())?;
+            std.sys.Fs.remove(staged)?
+        }
         objs.push(base)
     }
     if o.c || o.s || o.e || o.d.only { return }

@@ -140,5 +140,23 @@ i=0; while [ $i -lt 8 ]; do ( "$B" a.c main.c -o "prog$i" >"log$i" 2>&1; echo $?
 all=1; i=0; while [ $i -lt 8 ]; do if [ "$(cat status$i)" != 0 ] || [ ! -x "prog$i" ] || ! "./prog$i"; then all=0; fi; i=$((i+1)); done
 if [ $all = 1 ]; then ok "BC-01 eight concurrent links succeed"; else bad "BC-01 eight concurrent links succeed" "$(cat log0 log1 2>/dev/null)"; fi
 
+# IR goes to clang through a pipe. A clang that exits without reading must fail the compile, report its
+# stderr, and leave no output behind, even though the IR is far larger than the pipe buffer.
+fresh clang_stops_reading
+mkdir -p bin
+printf '#!/bin/sh\necho stub-clang-refused >&2\nexit 3\n' > bin/clang && chmod +x bin/clang
+i=0; printf 'int main(void){return 0;}\n' > big.c
+while [ $i -lt 4000 ]; do printf 'int f%d(int x){return x+%d;}\n' $i $i >> big.c; i=$((i+1)); done
+if PATH="$PWD/bin:$PATH" "$B" -c big.c -o big.o >out.txt 2>&1; then bad "clang that stops reading fails the compile" "exit 0"; elif [ -e big.o ]; then bad "clang that stops reading leaves no output" "$(ls)"; elif ! grep -q 'stub-clang-refused' out.txt; then bad "clang stderr is reported" "$(cat out.txt)"; else ok "clang that stops reading fails with its stderr and no output"; fi
+
+# An interrupted -c compile must not leave an object in the user's directory, even if clang outlives the driver.
+fresh interrupted_compile
+i=0; printf 'int main(void){return 0;}\n' > big.c
+while [ $i -lt 20000 ]; do printf 'int f%d(int x){return x+%d;}\n' $i $i >> big.c; i=$((i+1)); done
+"$B" -c big.c -o out.o >/dev/null 2>&1 &
+pid=$!; sleep 0.2; kill -TERM $pid 2>/dev/null; wait $pid 2>/dev/null
+sleep 3
+if [ -e out.o ] || [ -n "$(ls | grep -v -e big.c)" ]; then bad "interrupted -c leaves no output in the user's directory" "$(ls)"; else ok "interrupted -c leaves no output in the user's directory"; fi
+
 echo "$pass passed, $fail failed"
 [ $fail = 0 ]
