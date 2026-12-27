@@ -302,10 +302,18 @@ changes no file under `src/`, and its compiler binary is byte-identical to the o
 - CPython and SQLite in the pinned container, and the mutation re-run on `3893a18`: pending when this section
   was written.
 
-**Open.** Known limit, not fixed, found by review A (medium, pre-existing): several recursive paths are not counted by
-`NEST_LIMIT`, so very deep input can crash the compiler instead of giving a diagnostic. The uncounted paths are the
-ternary chain, array suffix dimensions and struct specifiers (about 2,000 `?:` levels, 20,000 `[1]` dimensions or
-20,000 nested structs crash). The own preprocessor has the same problem with deep `#if` expressions and nested macro
-calls. Each is a compile failure, not a hang. Owner decision needed: fix before release, or ship with this limit.
-The CI-pinned SQLite and CPython parts in the container, the performance repeat on the final SHA, and the final
-independent reviews are tracked in the ledger.
+**Nesting (fixed in `02c8c86`).** The open limit from review A round 1 is fixed. Every recursive parse path now
+spends a unit of the shared `NEST_LIMIT` budget: conditional else branches, array suffixes, struct and union bodies,
+initializer braces, the postfix chain, and the `#if` evaluator. Probes that crashed at 20,000 levels (ternary chains,
+array dimensions, nested structs and unions, `#if` parentheses and unary operators) now give a diagnostic at both
+`-O0` and `-O2`. A postfix chain that crashed at 1,282 levels inside a function is refused at 779. The measured limits
+and the C11 minimums they satisfy are in `docs/LIMITS.md`; `tests/nesting_limits.py` checks them. Parentheses keep
+their earlier depth: 259 accepted, which satisfies the project's requirement of 256.
+
+**Installation (replaced in `fc795ad`).** The installer now installs each version into `lib/bloodc/V/` and makes it
+active with one rename of the relative symlink `bin/bloodc`. Rollback re-points the link, so it copies nothing. The
+earlier in-place design was reviewed in rounds 3 to 5, and each round found a new window for interruption in its
+rollback; the new layout has no in-place file replacement. `tests/install_test.sh` runs 17 cases.
+
+**Gates for the current candidate.** See the candidate record at the end of this section. Earlier gate and mutation
+results name the commits they ran on and are not evidence for later commits.
