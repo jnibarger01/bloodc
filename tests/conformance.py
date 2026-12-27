@@ -63,6 +63,9 @@ def attempt(cc, flags, src, opt):
             # A compiler killed by a signal has a negative status: report it as 128 + signal, the shell's convention.
             code = c.returncode if c.returncode > 0 else 128 - c.returncode
             return "refused" if code == 1 else f"compiler-crash-{code}", err[0].replace(str(src), src.name)
+        if not os.path.exists(exe):
+            # A compiler that reports success without producing a program: a compile loss, not a crash of this script.
+            return "refused", "no executable produced"
         try:
             r = run_group([exe], 20, text=False, cwd=d)
         except subprocess.TimeoutExpired:
@@ -206,9 +209,11 @@ def main():
         elif cls not in CLASSES:
             bad.append(f"{k}: unclassified: {recorded['bloodc']} {diag}")
             cls = cls or "?"; why = why or diag
-        if recorded["bloodc"] != "pass" and diag:
-            # A compiler diagnostic is the current reason; a reason that no longer matches it is stale and is reported.
-            why = diag
+        if recorded["bloodc"] != "pass":
+            # A compiler diagnostic is the current reason. Without one, a non-passing outcome is its own reason,
+            # so a stale reason is reported. An undefined-behavior row keeps its human-written reason.
+            if diag: why = diag
+            elif cls != "undefined-behavior": why = recorded["bloodc"]
         rows[k] = [k, recorded["clang"], recorded["gcc"], recorded["bloodc"], cls, why]
         if prev_row and (prev_row[4], prev_row[5]) != (cls, why):
             # The class and reason are part of the record too: a stale reason is a change to report.

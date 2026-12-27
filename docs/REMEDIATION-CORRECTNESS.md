@@ -32,7 +32,7 @@ Evidence lives in `~/projects/_evidence/bloodc-remediation/` on the workstation,
 | BC-08 | Medium | Reproduced by mutation: removing a row, duplicating a row, and adding a malformed row each printed "matches the record" and exited 0 | Fixed: the whole record is checked against the suite; malformed, duplicate, missing and unexpected rows fail; `--update` refuses to hide a regression | Mutation runs (`repro/bc08`, `repro/bc08-fixed`): all three now exit 1 with the exact reason | `repro/bc08-fixed/*.log`, `conf-update/` |
 | BC-09 | Medium | Reproduced by fault injection: a failed `-O2` reference compile reused stale `-O0` objects and `run.sh` exited 0 with the ABI cases marked PASS | Fixed: every reference build is checked; C reference objects are per test and level, and the gcc ABI reference objects are built once, since they do not depend on the level; missing executables are infrastructure failures (exit 2); `ci.sh` no longer hides `run.sh`'s status behind a pipeline (also demonstrated) | Fault-injected run: `INFRA` reported, exit 2, no ABI PASS (`repro/bc09`) | `repro/bc09/run-fakeclang.log`, `run-fault-fixed.log`, `run-clean-fixed.log` |
 | BC-10 | High | Reproduced: with a failing `nm`, both visibility export checks printed PASS and the run exited 0 (`pipeline status = sort`) | Fixed: each extraction step is checked and written to a file; two readers (nm, readelf) must agree; the list must contain the names each build must export; any failure is infrastructure (exit 2). Adjacent pipelines audited and fixed: `sqlite.sh` speedtest status, `sqlite_full.sh` fuzz result (`errors out` lines were not checked for zero), `sqlite_full.sh` testfixture listing, `driver.sh` BC-05 stdout checks, `cpython.sh` failure list | `tests/run_selftest.sh`: red on `HEAD` (original `run.sh`: exit 0, both PASS); green on fix (exit 2, INFRA) | `~/projects/_evidence/bloodc-remediation/` run_selftest outputs (see Revision 2 section) |
-| BC-11 | High | Reproduced with the unmodified script: `--update` accepted a BloodC compile regression at `-O0` for `t_ub` (recorded `pass/exit-48`) and exited 0; the undefined-behavior branch skipped the regression check whenever runtime outcomes differed | Fixed: compile-state is judged per compiler and per level; a program that compiled and no longer compiles fails the check and is never written by `--update` (even with `--accept-regressions`); runtime regressions need the flag; undefined-behavior rows keep their recorded runtime value and print a note | `tests/conformance_test.py` (25 mutation tests: refused, crash, compile timeout, per-level, UB compile loss, UB runtime variation, unclassified, improvement, malformed, missing) | Scratch reproduction (old script); `tests/conformance_test.py` output in the gate log |
+| BC-11 | High | Reproduced with the unmodified script: `--update` accepted a BloodC compile regression at `-O0` for `t_ub` (recorded `pass/exit-48`) and exited 0; the undefined-behavior branch skipped the regression check whenever runtime outcomes differed | Fixed: compile-state is judged per compiler and per level; a program that compiled and no longer compiles fails the check and is never written by `--update` (even with `--accept-regressions`); runtime regressions need the flag; undefined-behavior rows keep their recorded runtime value and print a note | `tests/conformance_test.py` (29 mutation tests: refused, crash, compile timeout, per-level, UB compile loss, UB runtime variation, unclassified, improvement, malformed, missing) | Scratch reproduction (old script); `tests/conformance_test.py` output in the gate log |
 
 Findings BC-10 and BC-11 were raised by the second review of `04d3fd1` and are dispositioned in the Revision 2 section below. Two further findings in the review were static. Both are now reproduced or ruled out as above
 (BC-08 and BC-09 by mutation and fault injection).
@@ -221,3 +221,27 @@ and cleanup.
 
 The second round is recorded in the section below once the fresh reviewers have reported on the new
 candidate. Its verdicts apply only to the revision they name.
+
+## Review round 5 (frozen at `8332b8b`): Reviewer A BLOCK, Reviewer B PASS
+
+Reviewer A (build from the frozen commit, sha256 `6602ec7e…`) blocked on:
+- **F1 (medium, BC-08):** a wrong-output row kept a stale reason. Fixed: a non-passing BloodC row without a
+  diagnostic takes its outcome as its reason; an undefined-behaviour row keeps its human reason. Test
+  `test_stale_reason_on_a_wrong_output_fails_the_check`.
+- **F2 (medium, BC-01):** a compiler killed by a signal (SIGSEGV on deeply nested input) leaves its empty 0700
+  scratch directory behind. No user file is touched. Blood 0.0.23's standard library exposes only `signalfd`,
+  not a signal-handler API, so this is the same signal-time limitation as SIGINT and SIGTERM. **Open:** it
+  needs an owner decision (accept as a limitation, or a sweep of stale directories on the next run).
+- **F3 (low):** a compiler that exits 0 without writing an executable crashed the checker. Fixed: a compile loss.
+
+Reviewer B passed with no critical or high findings and raised:
+- **F1 (medium):** the same stale-reason gap. Fixed as above.
+- **F2 (medium, BC-08/BC-11):** the checker trusts a record's `undefined-behavior` class. A hand-edited class on a
+  previously passing row would silence a regression. The check cannot tell an edit from a real classification;
+  the record's git history is the guard. **Limitation, not fixed.**
+- **F4 (low, pre-existing, not in the contract):** link mode with `-o -` behaves differently from `-E`/`-S`.
+  Not changed.
+- **F5/F6/F7 (low, test strength):** a failed-compile path after the intermediate exists, the missing-program
+  branch of the BC-03 runtime case, and the run.sh missing-name branch have no direct test. Not changed.
+- **F9 (low):** the compile-timeout test would pass with the process-group kill removed, so the kill is
+  unverified by a repository test. Already declared.

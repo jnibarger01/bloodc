@@ -162,7 +162,7 @@ class RuntimeRegressions(Case):
                           ["t_ub", "pass", "pass", "pass", "", ""], ["t_bad", "pass", "pass", "pass", "", ""])
         code, out = self.run_script("--update")
         self.assertEqual(code, 0, out)
-        self.assertIn("t_ok\tpass\tpass\twrong-output/pass\tdefect\tstand-in output", self.record_text())
+        self.assertIn("t_ok\tpass\tpass\twrong-output/pass\tdefect\twrong-output", self.record_text())
 
 
 class UndefinedBehavior(Case):
@@ -326,6 +326,14 @@ class Hardening(Case):
         self.assertEqual(code, 0, out)
         self.assertIn("error: refused by the stand-in", self.record_text())
 
+    def test_stale_reason_on_a_wrong_output_fails_the_check(self):
+        self.write_record(["t_ok", "pass", "pass", "pass", "", ""], ["t_ub", "pass", "pass", "pass", "", ""],
+                          ["t_bad", "pass", "pass", "wrong-output", "defect", "last week diagnostic text"])
+        self.mode("t_bad", "-O0", "wrong"); self.mode("t_bad", "-O2", "wrong")
+        code, out = self.run_script()
+        self.assertRefused(code, out, "stale reason on wrong output")
+        self.assertIn("class and reason recorded", out)
+
     def test_non_passing_row_without_a_reason_fails_the_check(self):
         self.write_record(["t_ok", "pass", "pass", "refused", "defect", ""],
                           ["t_ub", "pass", "pass", "pass", "", ""], ["t_bad", "pass", "pass", "pass", "", ""])
@@ -352,9 +360,9 @@ class Hardening(Case):
         self.assertEqual(self.record_text(), before)
 
     def test_update_that_would_fail_its_own_check_is_refused(self):
-        # A run-time failure has no compiler diagnostic to give it a reason, so the record must supply one.
+        # An undefined-behavior row keeps its human-written reason, so an empty one stays a problem.
         self.write_record(["t_ok", "pass", "pass", "pass", "", ""], ["t_ub", "pass", "pass", "pass", "", ""],
-                          ["t_bad", "pass", "pass", "exit-48", "defect", ""])
+                          ["t_bad", "pass", "pass", "exit-48", "undefined-behavior", ""])
         self.mode("t_bad", "-O0", "exit48"); self.mode("t_bad", "-O2", "exit48")
         before = self.record_text()
         code, out = self.run_script("--update", "--accept-regressions")
