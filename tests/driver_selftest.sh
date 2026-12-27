@@ -92,11 +92,9 @@ out=a.out; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 printf '#!/bin/sh\nexit 0\n' > "$out"; chmod +x "$out"
 EOF2
 
-# Two inputs for one -c object: accepted without complaint (D12).
+# Two inputs for one -c object: accepted without complaint, so driver.sh must report the acceptance (D12, D13).
 cat > "$T/accepts-two-inputs" <<'EOF2'
 #!/bin/sh
-case " $* " in *" -c "*) n=0; for a in "$@"; do case $a in *.c) n=$((n+1));; esac; done
-  if [ $n -gt 1 ]; then echo "stand-in: too many files" >&2; exit 1; fi ;; esac
 out=a.out; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 printf 'object' > "$out"
 EOF2
@@ -116,7 +114,7 @@ expect_caught "object written after an unusable TMPDIR" "-c fails cleanly with a
 expect_caught "dependency run overwrites a.o" "-M on assembly input keeps a user's a.o" "$T/overwrites-a-o-under-M"
 expect_caught "failed compile deletes a source" "BC-06 failed compile leaves no intermediate" "$T/deletes-source-on-failure"
 expect_caught "-E -o also prints to stdout" "BC-05 -E -o writes the requested file" "$T/prints-preprocessed-output"
-expect_caught "second input for one object accepted" "rejected -c keeps x.o" "$T/accepts-two-inputs"
+expect_caught "second input for one object accepted" "rejected -c keeps x.o: accepted two inputs" "$T/accepts-two-inputs"
 
 echo "$pass passed, $fail failed"
 [ $fail = 0 ]

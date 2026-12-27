@@ -27,22 +27,25 @@ make_copy() {
     sh -n "$d/tests/run.sh" || { echo "internal error: broken stand-in $1" >&2; exit 2; }
 }
 
-# fault NAME CLAUSE LABEL: the self-test must exit non-zero with the broken run.sh.
+# fault NAME CLAUSE LABEL EXPECT: the self-test must exit non-zero, and must print the FAIL line for this fault
+# (EXPECT is its text). A non-zero exit for any other reason would not show that the fault was caught.
 fault() {
     make_copy "$1" "$2"
     out=$(sh "$T/$1/tests/run_selftest.sh" "$B" 2>&1); s=$?
-    if [ "$s" != 0 ]; then ok "self-test catches: $3"; else bad "self-test catches: $3" "exit 0 with run.sh faulty"; fi
+    if [ "$s" = 0 ]; then bad "self-test catches: $3" "exit 0 with run.sh faulty"
+    elif printf '%s\n' "$out" | grep -qF "FAIL: $4"; then ok "self-test catches: $3"
+    else bad "self-test catches: $3" "exit $s, but no 'FAIL: $4' line"; fi
 }
 
 make_copy control ""
 out=$(sh "$T/control/tests/run_selftest.sh" "$B" 2>&1); s=$?
 if [ "$s" = 0 ]; then ok "unchanged run.sh: self-test passes"; else bad "unchanged run.sh: self-test fails" "$(printf '%s' "$out" | tail -n 3)"; fi
 
-fault failing-status 'case "$PATH" in */failing:*) s=1;; esac' "failing nm exits 1 instead of 2"
-fault truncated-status 'case "$PATH" in */truncated:*) s=0;; esac' "truncated nm reported as success"
-fault empty-status 'case "$PATH" in */empty:*) s=0;; esac' "empty nm output reported as success"
-fault readelf-status 'case "$PATH" in */noreadelf:*) s=0;; esac' "failing readelf reported as success"
-fault real-status 'case "$PATH" in */failing:*|*/truncated:*|*/empty:*|*/noreadelf:*) ;; *) s=2;; esac' "real run reports infrastructure (2)"
+fault failing-status 'case "$PATH" in */failing:*) s=1;; esac' "failing nm exits 1 instead of 2" "failing nm: exit 1, expected 2"
+fault truncated-status 'case "$PATH" in */truncated:*) s=0;; esac' "truncated nm reported as success" "truncated nm: exit 0"
+fault empty-status 'case "$PATH" in */empty:*) s=0;; esac' "empty nm output reported as success" "empty nm output: exit 0, expected 2"
+fault readelf-status 'case "$PATH" in */noreadelf:*) s=0;; esac' "failing readelf reported as success" "failing readelf: exit 0, expected 2"
+fault real-status 'case "$PATH" in */failing:*|*/truncated:*|*/empty:*|*/noreadelf:*) ;; *) s=2;; esac' "real run reports infrastructure (2)" "real nm: exit 2"
 
 # The same question for run.sh's own comparisons, with stand-in compilers and nm that misbehave for one input each.
 if sh "$HERE/run_faults.sh" "$B"; then ok "run.sh comparisons reject every injected fault"; else bad "run.sh comparisons reject every injected fault"; fi

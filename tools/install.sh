@@ -76,7 +76,9 @@ if [ "$ACTION" = uninstall ]; then
     manifest_entries | while read -r digest version rel; do
         f="$TARGET/$rel"
         if [ ! -e "$f" ]; then say "missing  $rel (already gone)"
-        elif [ "$(sha "$f")" = "$digest" ]; then run rm -f "$f"; say "removed  $rel"
+        elif [ "$(sha "$f")" = "$digest" ]; then
+            run rm -f "$f"
+            if [ "$DRY" = 1 ]; then say "would remove $rel"; else say "removed  $rel"; fi
         else say "changed  $rel: contents differ from the manifest, kept"; fi
     done
     [ "$DRY" = 1 ] && { say "would remove manifest and empty directories"; exit 0; }
@@ -92,17 +94,34 @@ fi
 if [ "$ACTION" = rollback ]; then
     [ -f "$PREVIOUS/MANIFEST" ] || die "nothing to roll back: no previous install is kept at $PREVIOUS"
     prev_version=$(sed -n '1s/^[^ ]* \([^ ]*\) .*/\1/p' "$PREVIOUS/MANIFEST")
+    # Check every backup before the first file is touched, so a bad backup leaves everything as it was.
+    while read -r digest version rel; do
+        [ -f "$PREVIOUS/$rel" ] || die "backup of $rel is missing; the rollback was not attempted"
+        [ "$(sha "$PREVIOUS/$rel")" = "$digest" ] || die "backup of $rel does not match its checksum; the rollback was not attempted"
+    done < "$PREVIOUS/MANIFEST"
+    if [ -f "$PREVIOUS/REPLACED" ]; then
+        while read -r rel; do
+            [ -n "$rel" ] || continue
+            [ -f "$PREVIOUS/$rel" ] || die "backup of $rel (replaced with --force) is missing; the rollback was not attempted"
+        done < "$PREVIOUS/REPLACED"
+    fi
     [ "$DRY" = 1 ] || cp "$PREVIOUS/MANIFEST" "$MANIFEST.rollback.tmp"
     # Files the current install wrote are replaced by the backups; anything else is not touched.
     while read -r digest version rel; do
-        b="$PREVIOUS/$rel"
-        [ -f "$b" ] || die "backup of $rel is missing; the rollback was not attempted"
-        [ "$(sha "$b")" = "$digest" ] || die "backup of $rel does not match its checksum; not restored"
         run mkdir -p "$(dirname "$TARGET/$rel")"
-        run cp -p "$b" "$TARGET/$rel.rollback.tmp"
+        run cp -p "$PREVIOUS/$rel" "$TARGET/$rel.rollback.tmp"
         run mv -f "$TARGET/$rel.rollback.tmp" "$TARGET/$rel"
         say "restored $rel"
     done < "$PREVIOUS/MANIFEST"
+    if [ -f "$PREVIOUS/REPLACED" ]; then
+        while read -r rel; do
+            [ -n "$rel" ] || continue
+            run mkdir -p "$(dirname "$TARGET/$rel")"
+            run cp -p "$PREVIOUS/$rel" "$TARGET/$rel.rollback.tmp"
+            run mv -f "$TARGET/$rel.rollback.tmp" "$TARGET/$rel"
+            say "restored $rel (a file bloodc did not install, replaced with --force)"
+        done < "$PREVIOUS/REPLACED"
+    fi
     [ "$DRY" = 1 ] || { mv -f "$MANIFEST.rollback.tmp" "$MANIFEST"; rm -rf "$PREVIOUS"; }
     say "rolled back to bloodc $prev_version"; exit 0
 fi
@@ -133,7 +152,9 @@ while IFS="$TAB" read -r src rel; do
     [ -n "$rel" ] || continue
     dst="$TARGET/$rel"
     if [ -e "$dst" ] || [ -L "$dst" ]; then
-        if [ -f "$MANIFEST" ] && grep -q " $rel\$" "$MANIFEST" && [ "$(sha "$dst")" = "$(grep " $rel\$" "$MANIFEST" | cut -d' ' -f1)" ]; then
+        if [ -L "$dst" ] || [ ! -f "$dst" ]; then
+            die "$dst is not a regular file; move it aside (--force does not replace links or directories)"
+        elif [ -f "$MANIFEST" ] && grep -q " $rel\$" "$MANIFEST" && [ "$(sha "$dst")" = "$(grep " $rel\$" "$MANIFEST" | cut -d' ' -f1)" ]; then
             :   # ours, unchanged: an upgrade may replace it
         elif [ "$FORCE" = 1 ]; then
             echo "install: warning: replacing $rel, which bloodc did not install (--force)" >&2
@@ -156,42 +177,51 @@ fi
 # Stage the new files beside their destinations, then rename them into place. Keep whatever they replace.
 NEW_LIST=$(mktemp)
 OLD_LIST=$(mktemp)
+DONE_LIST=$(mktemp)
 manifest_entries > "$OLD_LIST"
 rollback_install() {
-    # Undo a partial install: remove what this run added and restore what it replaced.
-    while IFS="$TAB" read -r src rel; do
+    # Undo a partial install. Only files this run has renamed into place are touched: each is
+    # restored from its backup, or removed if there was nothing there before.
+    while IFS= read -r rel; do
         [ -n "$rel" ] || continue
         rm -f "$TARGET/$rel.new.tmp" 2>/dev/null || true
-        if grep -q " $rel\$" "$OLD_LIST" 2>/dev/null; then
-            [ -f "$PREVIOUS/$rel" ] && cp -p "$PREVIOUS/$rel" "$TARGET/$rel" 2>/dev/null || true
+        if [ -f "$PREVIOUS/$rel" ]; then
+            cp -p "$PREVIOUS/$rel" "$TARGET/$rel.restore.tmp" 2>/dev/null && mv -f "$TARGET/$rel.restore.tmp" "$TARGET/$rel" 2>/dev/null || true
         else
             rm -f "$TARGET/$rel" 2>/dev/null || true
         fi
-    done < "$NEW_LIST"
-    [ -f "$OLD_LIST" ] && [ -s "$OLD_LIST" ] && cp -p "$OLD_LIST" "$MANIFEST" 2>/dev/null || true
+    done < "$DONE_LIST"
     echo "install: failed; the previous state was restored" >&2
 }
-trap 'rc=$?; if [ $rc -ne 0 ]; then rollback_install; fi; rm -f "$NEW_LIST" "$OLD_LIST"; exit $rc' EXIT INT TERM
+cleanup_install() { rm -f "$NEW_LIST" "$OLD_LIST" "$DONE_LIST"; }
+trap 'rc=$?; if [ $rc -ne 0 ]; then rollback_install; fi; cleanup_install; exit $rc' EXIT INT TERM
 
 while IFS="$TAB" read -r src rel; do [ -n "$rel" ] && printf '%s\t%s\n' "$src" "$rel"; done <<LIST > "$NEW_LIST"
 $SOURCES
 LIST
 
-# Keep the replaced files of the old install, so rollback can restore them.
+# Keep every file this install is about to replace, owned or not, so rollback can restore it.
+# REPLACED names the ones bloodc did not install (--force); the rollback action restores them too.
 rm -rf "$PREVIOUS"
-if [ -s "$OLD_LIST" ]; then
-    mkdir -p "$PREVIOUS"
-    cp -p "$OLD_LIST" "$PREVIOUS/MANIFEST"
-    while read -r digest oldv rel; do
-        if [ -f "$TARGET/$rel" ]; then mkdir -p "$(dirname "$PREVIOUS/$rel")"; cp -p "$TARGET/$rel" "$PREVIOUS/$rel"; fi
-    done < "$OLD_LIST"
-fi
+mkdir -p "$PREVIOUS"
+[ -s "$OLD_LIST" ] && cp -p "$OLD_LIST" "$PREVIOUS/MANIFEST"
+: > "$PREVIOUS/REPLACED"
+while IFS="$TAB" read -r src rel; do
+    [ -n "$rel" ] || continue
+    dst="$TARGET/$rel"
+    if [ -f "$dst" ]; then
+        mkdir -p "$(dirname "$PREVIOUS/$rel")"
+        cp -p "$dst" "$PREVIOUS/$rel"
+        grep -q " $rel\$" "$OLD_LIST" || printf '%s\n' "$rel" >> "$PREVIOUS/REPLACED"
+    fi
+done < "$NEW_LIST"
 
 while IFS="$TAB" read -r src rel; do
     dst="$TARGET/$rel"
     mkdir -p "$(dirname "$dst")"
     cp -p "$src" "$dst.new.tmp"
     mv -f "$dst.new.tmp" "$dst"
+    printf '%s\n' "$rel" >> "$DONE_LIST"
 done < "$NEW_LIST"
 
 # The manifest is written last and atomically: it only ever describes files that are fully in place.

@@ -35,8 +35,8 @@ Paths may contain spaces: the manifest records the path last on each line.
 
 - `--bin FILE`: the compiler to install (default `build/bloodc`).
 - `--prefix DIR`: the install prefix, an absolute path (default `$HOME/.local`).
-- `--destdir DIR`: prepended to every path the manifest records, to stage a package in a directory that is not
-  the real root. Nothing is written outside `DESTDIR`.
+- `--destdir DIR`: prepended to the prefix, so the files go to `DESTDIR$PREFIX/...`. The manifest records paths
+  relative to the prefix, so it is the same with or without `DESTDIR`. Nothing is written outside `DESTDIR`.
 - `--force`: allows the install to replace files that exist but are not in the manifest. Without it, such a
   file is a conflict, and the install stops before changing anything.
 - `--dry-run`: prints what would change.
@@ -46,8 +46,12 @@ Paths may contain spaces: the manifest records the path last on each line.
 - The target must be writable, and no unowned file may be in the way, before anything is changed.
 - New files are staged next to their destinations and renamed into place. The manifest is written last, so it
   only describes files that are fully in place.
-- A failed install puts back what it changed before exiting.
-- Only files the manifest lists are ever replaced or removed.
+- A failed install puts back what it changed before exiting. It touches only the files it has already renamed
+  into place.
+- Without `--force`, the install replaces only files the manifest lists. With `--force`, it also replaces files
+  that bloodc did not install, after backing them up; `rollback` restores them. Links and directories are never
+  replaced.
+- `uninstall` removes only manifest files whose checksum still matches.
 
 ## Verifying an installation
 

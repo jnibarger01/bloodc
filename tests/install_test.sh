@@ -81,5 +81,27 @@ chmod 755 "$d/ro"
 fresh nothing_to_remove
 if sh "$INST" --prefix "$d/p" uninstall >"$T/out.txt" 2>&1; then bad "uninstall without manifest" "succeeded"; else ok "uninstall without a manifest refuses"; fi
 
+# 12. A failed --force install restores the user's file it replaced, and touches nothing else.
+# The dangling link makes the copy of LICENSE fail after README has already been replaced.
+fresh force_fail
+P="$d/prefix"; mkdir -p "$P/share/doc/bloodc"; printf 'USER README\n' > "$P/share/doc/bloodc/README.md"
+printf 'notes\n' > "$P/share/doc/bloodc/notes.txt"; ln -s "$d/no such dir/x" "$P/share/doc/bloodc/LICENSE.new.tmp"
+if sh "$INST" --bin "$B" --prefix "$P" --force install >"$T/out.txt" 2>&1; then bad "--force install with a blocked copy" "succeeded"
+elif [ "$(cat "$P/share/doc/bloodc/README.md")" = "USER README" ] && [ "$(cat "$P/share/doc/bloodc/notes.txt")" = notes ] && [ ! -e "$P/bin/bloodc" ] && [ ! -e "$P/share/bloodc/MANIFEST" ]; then ok "failed --force install restores the file it replaced and keeps unrelated files"; else bad "failed --force install" "$(cat "$T/out.txt")"; fi
+
+# 13. Rollback with a missing backup refuses before touching anything.
+fresh rollback_missing
+P="$d/prefix"; fake_bin "$d/old-bloodc" 0.2.9
+sh "$INST" --bin "$d/old-bloodc" --prefix "$P" install >/dev/null 2>&1
+sh "$INST" --bin "$B" --prefix "$P" install >/dev/null 2>&1; new_sum=$(sha256sum "$P/bin/bloodc" | cut -d' ' -f1)
+rm -f "$P/share/bloodc/previous/share/doc/bloodc/LICENSE"
+if sh "$INST" --prefix "$P" rollback >"$T/out.txt" 2>&1; then bad "rollback with a missing backup" "succeeded"
+elif [ "$(sha256sum "$P/bin/bloodc" | cut -d' ' -f1)" = "$new_sum" ] && [ "$(ver "$P")" = "$("$B" --version | sed -n 's/^bloodc \([^ ]*\).*/\1/p')" ]; then ok "rollback with a missing backup changes nothing"; else bad "rollback with a missing backup" "partially restored"; fi
+
+# 14. uninstall --dry-run says what it would remove, not what it removed.
+fresh uninstall_dry
+P="$d/prefix"; sh "$INST" --bin "$B" --prefix "$P" install >/dev/null 2>&1
+if sh "$INST" --prefix "$P" --dry-run uninstall >"$T/out.txt" 2>&1 && grep -q 'would remove bin/bloodc' "$T/out.txt" && ! grep -q '^removed' "$T/out.txt" && [ -x "$P/bin/bloodc" ]; then ok "uninstall --dry-run reports 'would remove' and removes nothing"; else bad "uninstall --dry-run wording" "$(cat "$T/out.txt")"; fi
+
 echo "$pass passed, $fail failed"
 [ $fail = 0 ]

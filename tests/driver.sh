@@ -154,9 +154,16 @@ fresh interrupted_compile
 i=0; printf 'int main(void){return 0;}\n' > big.c
 while [ $i -lt 20000 ]; do printf 'int f%d(int x){return x+%d;}\n' $i $i >> big.c; i=$((i+1)); done
 "$B" -c big.c -o out.o >/dev/null 2>&1 &
-pid=$!; sleep 0.2; kill -TERM $pid 2>/dev/null; wait $pid 2>/dev/null
-sleep 3
-if [ -e out.o ] || [ -n "$(ls | grep -v -e big.c)" ]; then bad "interrupted -c leaves no output in the user's directory" "$(ls)"; else ok "interrupted -c leaves no output in the user's directory"; fi
+pid=$!; sleep 0.2
+# The interrupt only means something if the compile is still running. A compiler that already exited (or a
+# missing /proc entry) would pass for the wrong reason, so the test requires a running state first.
+state=$(awk '{print $3}' "/proc/$pid/stat" 2>/dev/null)
+case "$state" in R|S|D) ;; *) bad "interrupted -c: compile was still running when the interrupt was sent" "state was '$state'"; state=gone ;; esac
+if [ "$state" != gone ]; then
+    kill -TERM $pid 2>/dev/null; wait $pid 2>/dev/null
+    sleep 3
+    if [ -e out.o ] || [ -n "$(ls | grep -v -e big.c)" ]; then bad "interrupted -c leaves no output in the user's directory" "$(ls)"; else ok "interrupted -c leaves no output in the user's directory"; fi
+fi
 
 echo "$pass passed, $fail failed"
 [ $fail = 0 ]

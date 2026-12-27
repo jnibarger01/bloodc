@@ -246,29 +246,53 @@ Reviewer B passed with no critical or high findings and raised:
 - **F9 (low):** the compile-timeout test would pass with the process-group kill removed, so the kill is
   unverified by a repository test. Already declared.
 
-## Round 6: installer, fault injection, mutation, sanitizers (candidate `04242d6`)
+## Round 6: installer, fault injection, mutation, sanitizers
 
-Evidence is in the evidence tree, not in the repository: `final/mutation/`, `final/sanitizers/`, `ci-container/`.
+Evidence is in the evidence tree, not in the repository: `final/mutation/`, `final/sanitizers/`,
+`final/gate-frozen/`, `final/cpython-*.log`, `final/perf-*/`. The commits are listed in the ledger.
 
-**Interrupted compilation (item 1).** Unchanged from round 5. The residue limitation below still applies.
+**Interrupted compilation (item 1).** Changed after round 5 (`50682b6` moved IR to a pipe and staged `-c` output
+in scratch; `tests/driver.sh` gained the matching cases). The interrupted-compile check now requires the compile to
+still be running when the signal is sent, so an instantly-exiting compiler cannot pass it. The residue limitation
+below still applies.
 
-**Mutation testing (item 4).** Full harness (conformance, selftest and driver groups): 87 of 87 valid
-non-equivalent mutants killed, starting from 41 of 87. The denominator is fixed by the survey. Four mutants are
-equivalent and excluded, each with a recorded reason: C41 (rows are already inserted in sorted order), C47
-(the later self-check refuses the same state), S12 (the required-name loop fails on an empty list), and T06
-(`run.sh` exits 0 only when both visibility checks pass). Each killed mutant is killed by a test that fails for
-its own fault. The `run.sh` and driver checks are exercised by fault injection (`tests/run_faults.sh`,
-`tests/driver_selftest.sh`): stand-in compilers, clang, gcc and nm misbehave for one input each, and the checks
-must report the status and message they promise.
+**Mutation testing (item 4).** Full harness (conformance, selftest and driver groups), run on the candidate before
+the review fixes: 87 of 87 valid non-equivalent mutants killed, from 41 of 87 at the start of this round. The
+denominator is the survey's (91 rows, 4 equivalent, 87 valid) and was not changed.
+
+Four rows are excluded as equivalent, each with a reason:
+- C41: rows are already inserted in sorted order, so the file content is the same.
+- C47: the later self-check refuses the same state.
+- S12: the required-name loop fails on an empty list.
+- T06: `run.sh` exits 0 only when both export checks print PASS. This depends on the guard at `run.sh:104-106`;
+  if that guard were also removed, T06 would survive. That double fault is not tested.
+
+Disclosures about the harness:
+- C15 was first defined as a 20 s to 200 s timeout change. That mutant survived in a run that used a stale copy of
+  the tree. It was then redefined as `RUN_TIMEOUT * 10`, which the new test kills. The row keeps its number and the
+  count is unchanged. The original definition is recorded here and in the ledger.
+- Round 6 added the `run_faults.sh` and `driver_selftest.sh` stand-ins. Each one names the `FAIL` line it must
+  produce, and the meta-test checks for that line. This closes a gap where a stand-in could fail for a different
+  reason and still count as caught.
 
 **Installation (item 6).** `tools/install.sh` installs, upgrades, rolls back and uninstalls, with a manifest of
-owned files. `tests/install_test.sh` runs 14 cases, including a mid-copy failure that must roll back. Usage and
-limits are in `docs/INSTALL.md`.
+owned files. `tests/install_test.sh` runs 17 cases. Review fixes: a failed `--force` install now restores only
+the files it renamed; rollback validates every backup before its first change; `--force` backs up the files it
+replaces; links and directories are refused; `uninstall --dry-run` says "would remove". Usage and limits are in
+`docs/INSTALL.md`.
 
-**Sanitizers (item 7).** Valgrind memcheck on the compiler built in the pinned container: 150 runs, 0 errors;
-on 62 generated programs: 0 errors. Not done: AddressSanitizer and UndefinedBehaviorSanitizer on the compiler
-(`blood build` has no sanitizer flags) and on generated code (the driver does not forward `-fsanitize`).
+**Sanitizers (item 7).** Valgrind memcheck on the compiler built in the pinned container from `04242d6`: 150 runs,
+0 errors; on 62 generated programs: 0 errors. Not done: AddressSanitizer and UndefinedBehaviorSanitizer on the
+compiler (`blood build` has no sanitizer flags) and on generated code (the driver does not forward `-fsanitize`).
 
-**Open for this candidate.** The default gate passes on `04242d6` and in the pinned container. Still to run on the
-frozen SHA: the CPython gate, the SQLite gate, the performance repeat, and the independent reviews. The
-test_subprocess failure of CPython on `9dee786` remains unreproduced and is documented as such.
+**Pinned container and host gates.** The default gate passes in the `ubuntu:24.04` container on the frozen commit
+(`final/gate-frozen/`). The CPython gate passes on the host on the frozen commit: 51,843 tests run, and the only
+BloodC-only failure is the known `test_gdb.test_pretty_print`.
+
+**Open.** Known limit, not fixed, found by review A (medium, pre-existing): several recursive paths are not counted by
+`NEST_LIMIT`, so very deep input can crash the compiler instead of giving a diagnostic. The uncounted paths are the
+ternary chain, array suffix dimensions and struct specifiers (about 2,000 `?:` levels, 20,000 `[1]` dimensions or
+20,000 nested structs crash). The own preprocessor has the same problem with deep `#if` expressions and nested macro
+calls. Each is a compile failure, not a hang. Owner decision needed: fix before release, or ship with this limit.
+The CI-pinned SQLite and CPython parts in the container, the performance repeat on the final SHA, and the final
+independent reviews are tracked in the ledger.
