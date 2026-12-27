@@ -495,7 +495,7 @@ priv fn Cc.unary(mut c: Cc) -> u32 fails { CErr } {
         c.pos += 1
         let ty: u32 = 0
         let own: u64 = 0
-        // The operand of a `sizeof` expression is not evaluated, unless its type is variably modified (C11 6.5.3.4p2).
+        // The operand of a `sizeof` expression is not evaluated, unless its type is a variable length array type (C11 6.5.3.4p2).
         let operand: u32 = 0
         if c.paren_type() {
             let start = c.pos

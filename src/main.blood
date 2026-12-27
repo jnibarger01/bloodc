@@ -293,7 +293,15 @@ priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, st
 /// named by input position, so distinct inputs with the same basename never collide.
 priv fn compile(o: Opts, ws: str) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Fail, std.sys.IoError } {
     let objs: Vec<str> = []
-    let claimed: Map<str, bool> = Map.new()
+    // With -c or -S every output is named before any input is compiled, so a rejected invocation
+    // never overwrites a file that an earlier input has already written.
+    if o.c || o.s {
+        let planned: Map<str, bool> = Map.new()
+        for f in o.inputs {
+            let out = if o.out.len() != 0 { o.out.clone() } else { "${stem(f)}.${if o.c { "o" } else { "ll" }}" }
+            claim(mut planned, out)?
+        }
+    }
     let k: u64 = 0
     for f in o.inputs {
         let scratch = "$ws/$k-${stem(f)}"
@@ -303,7 +311,6 @@ priv fn compile(o: Opts, ws: str) needs { std.sys.Process, std.sys.Stdio, std.sy
             // Assembler input is not C; the host assembler takes it as is.
             if o.s || o.e { fail Fail.Msg("bloodc: $f is already assembly") }
             let obj = if o.c { if o.out.len() != 0 { o.out.clone() } else { "${stem(f)}.o" } } else { "$scratch.o" }
-            if o.c { claim(mut claimed, obj.clone())? }
             let cc: Vec<str> = ["clang", "-c"]
             for x in o.pp { cc.push(x.clone()) }
             if f.ends_with(".S") { for x in dep_options(o, f) { cc.push(x.clone()) } }
@@ -332,7 +339,6 @@ priv fn compile(o: Opts, ws: str) needs { std.sys.Process, std.sys.Stdio, std.sy
         for m in done.1 { std.sys.Stdio.eprintln(m) }
         let ll = done.0
         let base = if o.c || o.s { if o.out.len() != 0 { o.out.clone() } else { "${stem(f)}.${if o.s { "ll" } else { "o" }}" } } else { "$scratch.o" }
-        if o.c || o.s { claim(mut claimed, base.clone())? }
         if o.s { if base == "-" { std.sys.Stdio.write_out(ll.view_of())? } else { std.sys.Fs.write_atomic(base, ll.view_of())? }; continue }
         let tmp = "$scratch.tmp.ll"
         std.sys.Fs.write_atomic(tmp, ll.view_of())?

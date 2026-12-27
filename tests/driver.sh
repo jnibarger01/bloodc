@@ -51,6 +51,21 @@ if "$B" a/foo.c b/foo.c -o prog >out.txt 2>&1 && [ -x prog ]; then ok "BC-03 ide
 # BC-03: the program's result is correct, so the two units are not confused with each other.
 if [ -x prog ]; then ./prog; r=$?; if [ $r = 0 ]; then ok "BC-03 the two units are used correctly"; else bad "BC-03 the two units are used correctly" "exit $r, want 0"; fi; fi
 
+# A rejected invocation must not overwrite a pre-existing output, even when the collision is found after
+# an earlier input has been compiled. The outputs are named before any input is compiled.
+fresh rejected_collision_keeps_outputs
+mkdir a b
+printf 'int f(void){return 1;}\n' > a/x.c
+printf 'int f(void){return 2;}\n' > b/x.c
+printf SENTINEL > x.o
+printf SENTINEL > x.ll
+if "$B" -c a/x.c b/x.c >out.txt 2>&1; then bad "rejected -c keeps x.o" "accepted two inputs for x.o"
+elif [ "$(cat x.o)" = SENTINEL ] && grep -q "several inputs would write 'x.o'" out.txt; then ok "rejected -c keeps x.o"
+else bad "rejected -c keeps x.o" "x.o is now $(wc -c < x.o) bytes: $(cat out.txt)"; fi
+if "$B" -S a/x.c b/x.c >out.txt 2>&1; then bad "rejected -S keeps x.ll" "accepted two inputs for x.ll"
+elif [ "$(cat x.ll)" = SENTINEL ]; then ok "rejected -S keeps x.ll"
+else bad "rejected -S keeps x.ll" "x.ll is now $(wc -c < x.ll) bytes"; fi
+
 # BC-06: a failed compile leaves no intermediate behind, and the user's files are left alone.
 fresh failed_compile
 printf 'int main(void){return 0;}\n' > inc.c
