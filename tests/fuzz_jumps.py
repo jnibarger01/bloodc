@@ -57,6 +57,7 @@ def one(seed, cc, d):
     f, e = f"{d}/{seed}.c", f"{d}/{seed}.x"; pathlib.Path(f).write_text(gen(seed)); r = []
     for c in (["clang", "-O1"], ["gcc", "-O2"], [cc, "-O0"], [cc, "-O2"]):
         q = subprocess.run([*c, "-w", f, "-o", e], capture_output=True, text=True)
+        if c[0] == cc and q.returncode not in (0, 1): return seed, "FAIL", f"compiler crash, exit {q.returncode}: {q.stderr[:200]}"
         if q.returncode: r.append(("refused", q.stderr)); continue
         p = subprocess.run([e], capture_output=True, text=True, timeout=30, preexec_fn=small); r.append((p.returncode, p.stdout))
     a, b = r[0], r[1]

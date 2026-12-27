@@ -62,6 +62,7 @@ def one(seed, cc, keep):
         d = pathlib.Path(keep or t) / str(seed); d.mkdir(parents=True); o = plant(seed, d); r, deps = [], []
         for c in ("clang", "gcc", cc):
             q = subprocess.run([c, "-w", "-E", *o, "-MD", "-MF", "d", "m.c"], cwd=d, capture_output=True, timeout=60)
+            if c == cc and q.returncode not in (0, 1): return seed, "FAIL", f"compiler crash, exit {q.returncode}: {q.stderr.decode()[:200]}"
             # They spell __FILE__ differently for a header next to its includer.
             r.append(None if q.returncode else [b'"' + os.path.normpath(x[0][1:-1]) + b'"' if x[0][:1] == b'"' else x[0] for x in tokens(q.stdout)]); deps.append({os.stat(d / x).st_ino for x in (d / "d").read_text().split(":", 1)[1].replace("\\\n", " ").split()} if (d / "d").exists() and not q.returncode else None)
             if (d / "d").exists(): (d / "d").unlink()

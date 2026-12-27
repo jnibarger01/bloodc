@@ -61,6 +61,7 @@ def one(seed, cc, d):
     f = f"{d}/{seed}.c"; open(f, "w").write(gen(seed)); r = []
     for x in (["clang", "-w", "-E"], ["gcc", "-w", "-E"], [cc, "-E", "-fpreprocessor=own"]):
         q = subprocess.run([*x, f], capture_output=True, timeout=60)
+        if x[0] == cc and q.returncode not in (0, 1): return seed, "FAIL", f"compiler crash, exit {q.returncode}: {q.stderr.decode()[:200]}"
         # Pasting two tokens into something that is not one is undefined; GCC goes on, so compare refusals only.
         r.append(None if q.returncode else [t[0] for t in tokens(q.stdout)])
     if r[0] != r[1]: return seed, "references differ" if r[0] and r[1] else "refused by a reference", ""
