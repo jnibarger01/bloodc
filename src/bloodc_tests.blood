@@ -1,5 +1,6 @@
 namespace bloodc
 
+priv fn translate(src: [u8], opt: bcir.llvm.Options) -> std.bytes.Bytes fails { Diag } { translate_with(src, opt, Warnings {})?.0 }
 priv fn ir(s: str) -> str fails { Diag, std.Malformed } { translate(s, bcir.llvm.Options {})?.to_str()? }
 
 test "constants fold during parsing" {

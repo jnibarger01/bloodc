@@ -30,12 +30,10 @@ priv fn run(argv: Vec<str>, verbose: bool) -> str needs { std.sys.Process, std.s
     }
 }
 
-/// Compiles preprocessed C to LLVM IR.
-pub fn translate(src: [u8], opt: bcir.llvm.Options) -> std.bytes.Bytes fails { Diag } { translate_with(src, opt, Warnings {})?.0 }
 /// Which warnings to show, and which are errors. `none` is `-w`.
 pub struct Warnings { none: bool = false, all_errors: bool = false, off: Vec<str> = [], errors: Vec<str> = [] }
 priv fn listed(v: Vec<str>, s: str) -> bool { for x in v { if x == s { return true } }; false }
-/// Also returns the warnings as text.
+/// Compiles preprocessed C to LLVM IR. Also returns the warnings as text.
 pub fn translate_with(src: [u8], opt: bcir.llvm.Options, w: Warnings) -> (std.bytes.Bytes, Vec<str>) fails { Diag } {
     let c = Cc.new()
     try { c.lex(src)?; c.unit()? } catch { e => { let m = c.show_err(e); fail Diag { text: m } } }
