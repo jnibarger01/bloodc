@@ -51,6 +51,24 @@ if "$B" a/foo.c b/foo.c -o prog >out.txt 2>&1 && [ -x prog ]; then ok "BC-03 ide
 # BC-03: the program's result is correct, so the two units are not confused with each other.
 if [ -x prog ]; then ./prog; r=$?; if [ $r = 0 ]; then ok "BC-03 the two units are used correctly"; else bad "BC-03 the two units are used correctly" "exit $r, want 0"; fi; fi
 
+# Scratch files go to a dedicated TMPDIR and none is left behind, on success or failure.
+fresh tmpdir_clean
+mkdir tmpd; printf 'int main(void){return 0;}\n' > ok.c; printf 'int main(void){ return ; +; }\n' > bad.c
+TMPDIR="$PWD/tmpd" "$B" ok.c -o okp >/dev/null 2>&1; a=$?
+TMPDIR="$PWD/tmpd" "$B" bad.c -o badp >/dev/null 2>&1; b=$?
+TMPDIR="$PWD/tmpd" "$B" ok.c -lno_such_library_xyz -o lf >/dev/null 2>&1; c=$?
+if [ $a = 0 ] && [ $b != 0 ] && [ $c != 0 ] && [ -z "$(ls -A tmpd)" ]; then ok "TMPDIR is empty after success, compile failure and link failure"; else bad "TMPDIR is empty after success, compile failure and link failure" "statuses $a $b $c, left: $(ls -A tmpd)"; fi
+
+# -E and -S do not need a scratch directory, so an unusable TMPDIR must not stop them.
+fresh preprocess_without_tmpdir
+printf 'int x = 42;\n' > pp.c
+if TMPDIR="$PWD/missing" "$B" -E pp.c >pp.txt 2>err.txt && grep -q 'int x = 42' pp.txt; then ok "-E works with an unusable TMPDIR"; else bad "-E works with an unusable TMPDIR" "$(cat err.txt)"; fi
+
+# An object cannot be written to stdout by this compiler, so -c -o - is refused rather than silently dropped.
+fresh object_to_stdout
+printf 'int main(void){return 0;}\n' > s.c
+if "$B" -c s.c -o - >out.bin 2>err.txt; then bad "-c -o - is refused" "exit 0, wrote $(wc -c < out.bin) bytes"; elif grep -q 'not supported' err.txt; then ok "-c -o - is refused"; else bad "-c -o - is refused" "$(cat err.txt)"; fi
+
 # A rejected invocation must not overwrite a pre-existing output, even when the collision is found after
 # an earlier input has been compiled. The outputs are named before any input is compiled.
 fresh rejected_collision_keeps_outputs

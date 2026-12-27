@@ -133,6 +133,8 @@ priv fn parse_args(raw: Vec<str>) -> Opts fails { Fail } {
     if o.version { return o }
     if o.inputs.len() == 0 && o.ld.len() == 0 { fail Fail.Msg(USAGE) }
     if o.out.len() != 0 && (o.c || o.s || o.e) && o.inputs.len() > 1 { fail Fail.Msg("bloodc: -o with several inputs needs a link step") }
+    // An object cannot be written to stdout: the assembler's output is captured, not passed through.
+    if o.c && o.out == "-" { fail Fail.Msg("bloodc: -c -o - is not supported; name an output file") }
     if !o.d.on && (o.d.file.len() != 0 || o.d.targets.len() != 0 || o.d.phony) { fail Fail.Msg("bloodc: -MF, -MT, -MQ and -MP need -M, -MM, -MD or -MMD") }
     if o.d.on && o.inputs.len() > 1 && (o.d.file.len() != 0 || o.d.targets.len() != 0 || o.out.len() != 0) { fail Fail.Msg("bloodc: several inputs would share one dependency file or target") }
     o
@@ -278,14 +280,16 @@ priv fn scratch_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std
 priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Fail, std.sys.IoError } {
     let o = parse_args(std.os.args())?
     if o.version { std.sys.Stdio.write_out("bloodc $VERSION (C11 subset, x86_64-unknown-linux-gnu, LLVM backend via clang)\n")?; return }
-    let ws = scratch_dir()?
+    // Only the modes that write intermediates need a scratch directory: -E, -S and -M write their output directly.
+    let needs_ws = !(o.e || o.s || o.d.only)
+    let ws = if needs_ws { scratch_dir()? } else { "" }
     // Every intermediate lives in `ws`. The directory is removed whatever happened, and a failure to
     // remove it is reported without hiding the compile's own error.
     let msg: str = try { compile(o, ws)?; "" } catch {
         Fail.Msg(m) => m.clone()
         std.sys.IoError { path, .. } => "bloodc: I/O error on $path"
     }
-    if (try std.sys.Fs.remove_tree(ws)).is_err() { std.sys.Stdio.eprintln("bloodc: cannot remove temporary directory $ws") }
+    if needs_ws && (try std.sys.Fs.remove_tree(ws)).is_err() { std.sys.Stdio.eprintln("bloodc: cannot remove temporary directory $ws") }
     if msg.len() != 0 { fail Fail.Msg(msg) }
 }
 

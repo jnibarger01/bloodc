@@ -32,6 +32,17 @@ for v in hidden default; do
   case "$out" in *"PASS visibility $v: exports"*) bad "truncated nm: $v exports reported as a pass";; *) ;; esac
 done
 
+mkdir "$T/empty" "$T/noreadelf"
+printf '#!/bin/sh\nexit 0\n' >"$T/empty/nm"; printf '#!/bin/sh\necho "readelf: simulated failure" >&2\nexit 4\n' >"$T/noreadelf/readelf"
+chmod +x "$T/empty/nm" "$T/noreadelf/readelf"
+# nm that succeeds with no output, and a readelf that fails: both are infrastructure, never a pass.
+out=$(PATH="$T/empty:$PATH" REAL_NM="$REAL_NM" "$R/tests/run.sh" "$B" 2>&1); s=$?
+[ "$s" = 2 ] && expect "empty nm output: exit 2" || bad "empty nm output: exit $s, expected 2"
+case "$out" in *"PASS visibility"*exports*) bad "empty nm output: an export check passed";; *) expect "empty nm output: no export check passed";; esac
+out=$(PATH="$T/noreadelf:$PATH" "$R/tests/run.sh" "$B" 2>&1); s=$?
+[ "$s" = 2 ] && expect "failing readelf: exit 2" || bad "failing readelf: exit $s, expected 2"
+case "$out" in *"PASS visibility"*exports*) bad "failing readelf: an export check passed";; *) expect "failing readelf: no export check passed";; esac
+
 out=$("$R/tests/run.sh" "$B" 2>&1); s=$?
 [ "$s" = 0 ] && expect "real nm: exit 0, both export checks pass" || bad "real nm: exit $s"
 case "$out" in *"PASS visibility hidden: exports"*"PASS visibility default: exports"*|*"PASS visibility default: exports"*"PASS visibility hidden: exports"*) ;; *) bad "real nm: export checks did not both pass";; esac

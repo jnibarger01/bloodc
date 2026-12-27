@@ -4,8 +4,8 @@
 usage: tests/conformance.py [--bloodc PATH] [--update [--accept-regressions]]
 
 A test passes when it compiles, exits 0 and prints exactly its .expected file. The gate fails on
-any change from tests/conformance/c-testsuite.tsv, including a test that starts passing, so the
-record cannot go stale.
+any change from tests/conformance/c-testsuite.tsv, including a test that starts passing. The one
+exception is the runtime outcome of an undefined-behavior test (see below), which is reported as a note.
 
 Each compiler and each optimization level (-O0, -O2) is judged on its own:
 
@@ -62,11 +62,11 @@ def attempt(cc, flags, src, opt):
         return ("pass", "") if r.stdout + r.stderr == want else ("wrong-output", "")
 
 def read_record(path):
-    """The well-formed rows by identifier, and every problem found while reading."""
+    """The well-formed rows by identifier, the problems found while reading, and the duplicated identifiers."""
     if not path.exists():
-        return {}, [f"{path.name}: record is missing"]
+        return {}, [f"{path.name}: record is missing"], set()
     lines = path.read_text().splitlines()
-    errors, rows = [], {}
+    errors, rows, duplicated = [], {}, set()
     if not lines or lines[0].split("\t") != HEADER:
         errors.append("record header is not " + "\t".join(HEADER))
     for n, line in enumerate(lines[1:], 2):
@@ -75,9 +75,10 @@ def read_record(path):
             errors.append(f"line {n}: malformed row with {len(f)} fields, expected {len(HEADER)}")
         elif f[0] in rows:
             errors.append(f"line {n}: duplicate identifier {f[0]}")
+            duplicated.add(f[0])
         else:
             rows[f[0]] = f
-    return rows, errors
+    return rows, errors, duplicated
 
 def check_rows(rows, expected):
     """Problems with the record's contents, judged against the tests on disk."""
@@ -165,12 +166,13 @@ def main():
     jobs = [(t, n, o, cc, f) for t in tests for n, cc, f in ccs for o in LEVELS]
     with cf.ThreadPoolExecutor(os.cpu_count()) as ex:
         res = dict(zip([(t.stem, n, o) for t, n, o, _, _ in jobs], ex.map(lambda j: attempt(j[3], j[4], j[0], j[2]), jobs)))
-    old, problems = read_record(record)
+    old, problems, duplicated = read_record(record)
     problems += check_rows(old, expected)
     rows, bad, changes, compile_regs, runtime_regs, notes = {}, [], [], [], [], []
     for t in tests:
         k = t.stem
-        prev_row = old.get(k)
+        # A duplicated identifier has no single trustworthy history, so it is judged as having none.
+        prev_row = None if k in duplicated else old.get(k)
         cls, why = (prev_row[4], prev_row[5]) if prev_row else ("", "")
         recorded = {}
         for ci, (n, _, _) in enumerate(ccs, 1):
@@ -187,6 +189,9 @@ def main():
             bad.append(f"{k}: unclassified: {recorded['bloodc']} {diag}")
             cls = cls or "?"; why = why or diag
         rows[k] = [k, recorded["clang"], recorded["gcc"], recorded["bloodc"], cls, why]
+        if prev_row and (prev_row[4], prev_row[5]) != (cls, why):
+            # The class and reason are part of the record too: a stale reason is a change to report.
+            changes.append(f"{k}: class and reason recorded {(prev_row[4], prev_row[5])}, computed {(cls, why)}")
     if a.update:
         for c in changes: print("changed", c)
         for c in notes: print("note:", c)

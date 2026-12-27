@@ -13,7 +13,7 @@ clang "$D"/fz/*.o -o "$D/fuzzcheck" -lm
 for db in "$T"/test/fuzzdata*.db; do
   "$D/fuzzcheck" --limit-mem 1000M "$db" >"$D/fz.out" 2>&1 || { echo "FAIL: fuzzcheck exited with an error on $db"; tail -3 "$D/fz.out"; exit 1; }
   tr '\r' '\n' <"$D/fz.out" >"$D/fz.txt"
-  n=$(grep -c 'errors out' "$D/fz.txt"); z=$(grep -c '^fuzzcheck: 0 errors out of' "$D/fz.txt")
+  n=$(grep -c 'errors out' "$D/fz.txt" || true); z=$(grep -c '^fuzzcheck: 0 errors out of' "$D/fz.txt" || true)
   [ "$n" -ge 1 ] && [ "$n" = "$z" ] || { echo "FAIL: fuzzcheck reported errors on $db"; grep 'errors out' "$D/fz.txt"; exit 1; }
   grep 'errors out' "$D/fz.txt"
 done

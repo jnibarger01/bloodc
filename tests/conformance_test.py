@@ -262,6 +262,42 @@ class Hardening(Case):
         self.assertRefused(code, out, "signal update")
         self.assertEqual(self.record_text(), before)
 
+    def test_duplicate_identifier_fails_the_check(self):
+        self.write_record(["t_ok", "pass", "pass", "pass", "", ""], ["t_ok", "pass", "pass", "pass", "", ""],
+                          ["t_ub", "pass", "pass", "pass", "", ""], ["t_bad", "pass", "pass", "pass", "", ""])
+        code, out = self.run_script()
+        self.assertRefused(code, out, "duplicate check")
+        self.assertIn("duplicate identifier t_ok", out)
+
+    def test_unexpected_identifier_fails_the_check(self):
+        self.write_record(["t_ok", "pass", "pass", "pass", "", ""], ["t_ub", "pass", "pass", "pass", "", ""],
+                          ["t_bad", "pass", "pass", "pass", "", ""], ["zz", "pass", "pass", "pass", "", ""])
+        code, out = self.run_script()
+        self.assertRefused(code, out, "unexpected check")
+        self.assertIn("zz: unexpected identifier", out)
+
+    def test_stale_reason_on_a_passing_row_fails_the_check(self):
+        self.write_record(["t_ok", "pass", "pass", "pass", "defect", "stale reason"],
+                          ["t_ub", "pass", "pass", "pass", "", ""], ["t_bad", "pass", "pass", "pass", "", ""])
+        code, out = self.run_script()
+        self.assertRefused(code, out, "stale reason check")
+        self.assertIn("class and reason recorded", out)
+        code, out = self.run_script("--update")
+        self.assertEqual(code, 0, out)
+        self.assertIn("t_ok\tpass\tpass\tpass\t\t", self.record_text())
+
+    def test_duplicate_row_with_a_compile_loss_is_refused(self):
+        # The first copy says the program is refused; the second says it passes. Neither is trustworthy history.
+        self.write_record(["t_ok", "pass", "pass", "refused", "defect", "planted"],
+                          ["t_ok", "pass", "pass", "pass", "", ""],
+                          ["t_ub", "pass", "pass", "pass", "", ""], ["t_bad", "pass", "pass", "pass", "", ""])
+        self.mode("t_ok", "-O2", "refuse")
+        before = self.record_text()
+        code, out = self.run_script("--update", "--accept-regressions")
+        self.assertRefused(code, out, "duplicate update")
+        self.assertIn("no usable recorded outcome", out)
+        self.assertEqual(self.record_text(), before)
+
     def test_undefined_behavior_class_survives_a_clean_rewrite(self):
         self.write_record(["t_bad", "pass", "pass", "pass", "", ""],
                           ["t_ok", "pass", "pass", "pass", "", ""],

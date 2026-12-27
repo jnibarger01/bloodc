@@ -12,8 +12,8 @@ one() { # directory, compiler
   # Every run is fresh. A previous run's logs are archived, never reused and never deleted.
   mkdir -p "$W/$1"; cd "$W/$1" || exit 1
   if [ -e test.log ] || [ -e make.log ]; then
-    a="archive/$(date -u +%Y%m%dT%H%M%SZ)"; mkdir -p "$a"
-    for f in test.log make.log failed failed.names; do [ -e "$f" ] && mv "$f" "$a/"; done
+    a="archive/$(date -u +%Y%m%dT%H%M%S.%NZ)"; mkdir -p "$a" || exit 1
+    for f in test.log make.log junit.xml failed.section failed failed.all failed.names; do [ -e "$f" ] && mv "$f" "$a/"; done
   fi
   [ -f Makefile ] || CC=$2 "$SRC/configure" --without-ensurepip >configure.log 2>&1
   make -j"$J" >make.log 2>&1 || { echo "FAIL: $1 build"; tail -5 make.log; exit 1; }
