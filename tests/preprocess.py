@@ -9,7 +9,7 @@ compiled in a make log, with that file's options. For files BloodC can compile, 
 both preprocessors must be identical too. With --predefined it compares the predefined macros of every
 dialect, except those that tools/gen_predef.py leaves out on purpose.
 """
-import argparse, concurrent.futures as cf, os, pathlib, re, shlex, subprocess, sys, tempfile
+import argparse, concurrent.futures as cf, os, pathlib, re, shlex, subprocess, sys, tempfile, tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOK = re.compile(rb'''(?:u8|[LuU])?"(?:\\.|[^"\\\n])*"|(?:u8|[LuU])?'(?:\\.|[^'\\\n])*'|\.?\d(?:[eEpP][+-]|[\w.$])*|[\w$\x80-\xff]+|\.\.\.|<<=|>>=|->|\+\+|--|<<|>>|[<>=!]=|&&|\|\||[*/%+\-&^|]=|##?|\S''')
@@ -60,7 +60,8 @@ ANSWERS = same_answers()
 def predefined(cc):
     # Left out on purpose, or for the driver to define; the driver's are checked, except these.
     drop = re.compile(re.search(r'DROP = re.compile\(r"(.*)"\)', (ROOT / "tools/gen_predef.py").read_text())[1])
-    ours = re.compile(r"^(__STDC_VERSION__|__STRICT_ANSI__|__GNUC_(STDC|GNU)_INLINE__|linux|unix|__pic__|__PIC__|__pie__|__PIE__)$"); bad = n = 0
+    ours = re.compile(r"^(__STDC_VERSION__|__STRICT_ANSI__|__GNUC_(STDC|GNU)_INLINE__|linux|unix|__pic__|__PIC__|__pie__|__PIE__)$"); bad = n = 0; missing = set()
+    pinned = tomllib.loads((ROOT / "toolchain.toml").read_text())["host"][0]["clang"] in run(["clang", "--version"], ".").stdout.decode()
     with tempfile.TemporaryDirectory() as d:
         for std in ("gnu89", "gnu90", "c89", "c90", "gnu99", "c99", "gnu11", "c11", "gnu17", "c17", "gnu18"):
             for pic in ([], ["-fPIC"]):
@@ -71,8 +72,10 @@ def predefined(cc):
                 x, y = ([l for l in run([c, *o, "-E", "p.c"], d).stdout.decode().split("\n") if l[:1].isdigit() or l[:1] == "<"] for c in ("clang", cc)); n += len(x)
                 if len(x) != len(y) or len(x) != len(names): bad += 1; print("FAIL", o, len(x), len(y)); continue
                 for i, (p, q) in enumerate(zip(x, y)):
+                    # The table comes from the Clang of the "ci" host. A newer one defines more.
+                    if q.endswith("none") and not pinned: missing.add(names[i]); continue
                     if p.replace(" ", "") != q.replace(" ", ""): bad += 1; print("FAIL", o, names[i], p, "|", q)
-    print(f"predefined macros: {n} compared, {bad} differ"); return bad or not n
+    print(f"predefined macros: {n} compared, {bad} differ" + (f"; {len(missing)} are new in this Clang" if missing else "")); return bad or not n
 def main():
     p = argparse.ArgumentParser(); p.add_argument("--bloodc", default=str(ROOT / "build/bloodc")); p.add_argument("--headers", action="store_true"); p.add_argument("--most", type=int); p.add_argument("--make-log"); p.add_argument("--predefined", action="store_true"); p.add_argument("--cwd", default=".")
     a, rest = p.parse_known_args(); cc = os.path.abspath(a.bloodc); jobs = []

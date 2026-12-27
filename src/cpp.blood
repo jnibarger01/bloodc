@@ -537,6 +537,8 @@ fn Pp.fill(mut c: Pp, mi: u64, body: Vec<Tok>, args: Vec<Vec<Tok>>, mut done: Ve
     // Set after `##`: what follows joins the last token of `out`, unless the left side was empty.
     let join = false
     let empty_left = false
+    // The space before a parameter that turned out empty goes to the next token, for a later `#`.
+    let owed = false
     while i < body.len() {
         let b = body[i]
         if b.k is .Punct && b.t == N_PASTE && b.p == 0 && i != 0 && i + 1 < body.len() { join = true; i += 1; continue }
@@ -574,9 +576,12 @@ fn Pp.fill(mut c: Pp, mi: u64, body: Vec<Tok>, args: Vec<Vec<Tok>>, mut done: Ve
                 piece = v
                 fused = true
             } else if join || glue { piece = v } else if have { piece = c.once(args, a, mut done)? }
-            if piece.len() != 0 { piece[0].sp = b.sp && !fused }
+            // After `, ##` the argument keeps the space it was written with.
+            if piece.len() != 0 && !fused { piece[0].sp = b.sp }
         } else { piece.push(b) }
         i += 1
+        if !join && !glue && piece.len() == 0 && b.sp { owed = true }
+        if owed && !join && piece.len() != 0 { piece[0].sp = true; owed = false }
         if !join { empty_left = piece.len() == 0; for t in piece { out.push(t) }; continue }
         join = false
         if piece.len() == 0 { continue }

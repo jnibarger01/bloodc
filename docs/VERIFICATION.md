@@ -72,6 +72,9 @@ of these cases, which is why their results were right. `tests/fuzz_includes.py`,
 `tests/fuzz_macros.py`, `tests/preprocess.py --predefined` and the option check in
 `tests/diagnostics.py` cover them now, and all fail on the compiler from before the fix.
 
+The workstation, where the gate does not run as root, then found one more, as old as 0.1: outputs are
+written by renaming a finished file, so `-o /dev/null` failed, and as root replaced the device.
+
 ## Protection of main
 
 The repository is public, and ruleset 30597461 protects `main`. It requires a pull request, the checks

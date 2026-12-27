@@ -50,6 +50,17 @@ priv fn verdict(w: Warnings, kind: str) -> (bool, bool) {
 }
 priv fn listed(v: Vec<str>, s: str) -> bool { for x in v { if x == s { return true } }; false }
 
+priv fn is_device(path: str) -> bool needs { std.sys.Fs } { match (try std.sys.Fs.stat(path)).ok() { .Some(s) => s.kind is .Other, .None => false } }
+/// Writes a file in one step. A device such as /dev/null is written to and never replaced.
+priv fn save(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !is_device(path) { std.sys.Fs.write_atomic(path, bytes)?; return }
+    // Not Fs.write: it, too, puts a new file in the place of the old one.
+    let fd = std.sys.Fs.open(path, .WriteOnly)?
+    let r = try std.sys.Fs.write_all(fd, bytes)
+    std.sys.Fs.close(move fd)?
+    r?
+}
+
 /// Compiles preprocessed C to LLVM IR. Also returns the warnings as text.
 pub fn translate_with(src: [u8], opt: bcir.llvm.Options, w: Warnings, gnu89: bool = false) -> (std.bytes.Bytes, Vec<str>) fails { Diag } {
     let c = Cc.new()
@@ -244,7 +255,7 @@ priv fn own_cpp(f: str, o: Opts) -> str needs { std.sys.Process, std.sys.Stdio, 
         let had: Map<str, bool> = Map.new()
         for x in r.files { if !(o.d.users && x.system) && had.lookup(x.path) is .None { had.insert(x.path.clone(), true); names.push(x.path.clone()) } }
         let text = deps.rule(targets, names, o.d.phony)
-        try { if file == "-" { std.sys.Stdio.write_out(text)? } else { std.sys.Fs.write_atomic(file, std.bytes.of_str(text))? } } catch { _ => fail Fail.Msg("bloodc: cannot write $file") }
+        try { if file == "-" { std.sys.Stdio.write_out(text)? } else { save(file, std.bytes.of_str(text))? } } catch { _ => fail Fail.Msg("bloodc: cannot write $file") }
     }
     r.text.to_str() ?? { fail Fail.Msg("bloodc: internal: preprocessed text is not UTF-8") }
 }
@@ -321,13 +332,15 @@ priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, st
             }
         }
         if o.d.only { std.sys.Stdio.write_out(if needs_clang(o) || !o.own_cpp { src } else { "" })?; continue }
-        if o.e { if o.out.len() == 0 || o.out == "-" { std.sys.Stdio.write_out(src)? } else { std.sys.Fs.write_atomic(o.out, std.bytes.of_str(src))? }; continue }
+        if o.e { if o.out.len() == 0 || o.out == "-" { std.sys.Stdio.write_out(src)? } else { save(o.out, std.bytes.of_str(src))? }; continue }
         let done = try { translate_with(src, bcir.llvm.Options { pic: o.pic, frame_pointer: o.fp, hidden: o.hidden }, o.w, (std_version(o.std) ?? "new") == "")? } catch { Diag { text } => fail Fail.Msg(text.clone()) }
         for m in done.1 { std.sys.Stdio.eprintln(m) }
         let ll = done.0
         let base = if o.out.len() != 0 && (o.s || o.c) { o.out.clone() } else if o.out.len() != 0 { "${o.out}.${stem(f)}.o" } else { "${stem(f)}.${if o.s { "ll" } else { "o" }}" }
-        if o.s { if base == "-" { std.sys.Stdio.write_out(ll.view_of())? } else { std.sys.Fs.write_atomic(base, ll.view_of())? }; continue }
+        if o.s { if base == "-" { std.sys.Stdio.write_out(ll.view_of())? } else { save(base, ll.view_of())? }; continue }
+        // Next to a device there is no place for a temporary file.
         let tmp = "$base.tmp.ll"
+        if is_device(base) { let s = std.sys.Fs.temp_seed("bloodc"); tmp = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/bloodc.${s.0}.${s.1}.ll" }
         std.sys.Fs.write_atomic(tmp, ll.view_of())?
         let cc: Vec<str> = ["clang", "-c", "-Wno-override-module", o.opt.clone(), tmp.clone(), "-o", base.clone()]
         if o.pic { cc.push("-fPIC") }
