@@ -43,6 +43,8 @@ LEVELS = ("-O0", "-O2")
 TESTS = 220
 # Tests may shorten this to exercise a compile timeout without waiting a minute.
 COMPILE_TIMEOUT = float(os.environ.get("BLOODC_CONFORMANCE_COMPILE_TIMEOUT", 60))
+# Likewise for a program that runs too long: 20 seconds in the gate.
+RUN_TIMEOUT = float(os.environ.get("BLOODC_CONFORMANCE_RUN_TIMEOUT", 20))
 
 def run_group(args, timeout, **kw):
     """Runs a command in its own process group, so a timeout kills the compiler's children too (clang's linker, say)."""
@@ -71,7 +73,7 @@ def attempt(cc, flags, src, opt):
             # A compiler that reports success without producing a program: a compile loss, not a crash of this script.
             return "refused", "no executable produced"
         try:
-            r = run_group([exe], 20, text=False, cwd=d)
+            r = run_group([exe], RUN_TIMEOUT, text=False, cwd=d)
         except subprocess.TimeoutExpired:
             return "run-timeout", ""
         if r.returncode:

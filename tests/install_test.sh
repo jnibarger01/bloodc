@@ -1,0 +1,85 @@
+#!/bin/sh
+# Installation lifecycle tests for tools/install.sh. usage: tests/install_test.sh path/to/bloodc
+# Every case installs into its own directory whose name contains a space, so paths with spaces are always tested.
+set -u
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+B=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+INST="$ROOT/tools/install.sh"
+T=$(mktemp -d "${TMPDIR:-/tmp}/bloodc install test.XXXXXX"); pass=0; fail=0
+trap 'chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
+
+ok() { pass=$((pass+1)); echo "PASS $1"; }
+bad() { fail=$((fail+1)); echo "FAIL $1${2:+: $2}"; }
+fresh() { d="$T/$1 case"; rm -rf "$d"; mkdir -p "$d"; }
+# A fake compiler whose --version names a different version, for upgrade and rollback tests.
+fake_bin() { printf '#!/bin/sh\necho "bloodc %s (fake)"\n' "$2" > "$1"; chmod +x "$1"; }
+ver() { sed -n '1s/^[^ ]* \([^ ]*\) .*/\1/p' "$1/share/bloodc/MANIFEST" 2>/dev/null; }
+
+# 1. Fresh install into a prefix with spaces; the installed compiler works outside the checkout.
+fresh fresh
+P="$d/prefix dir"
+if sh "$INST" --bin "$B" --prefix "$P" install >"$T/out.txt" 2>&1 && [ -x "$P/bin/bloodc" ] && [ -f "$P/share/bloodc/MANIFEST" ]; then
+    cd "$d" && printf 'int main(void){ return 41; }\n' > t.c && "$P/bin/bloodc" t.c -o t && ./t; rc=$?
+    if [ $rc = 41 ]; then ok "fresh install into a path with spaces compiles and runs a program"; else bad "fresh install compiles and runs" "rc=$rc"; fi
+else bad "fresh install" "$(cat "$T/out.txt")"; fi
+
+# 2. Reinstalling the same files is repeatable and leaves the manifest unchanged.
+cp "$P/share/bloodc/MANIFEST" before.txt
+if sh "$INST" --bin "$B" --prefix "$P" install >"$T/out.txt" 2>&1 && cmp -s before.txt "$P/share/bloodc/MANIFEST"; then ok "reinstall is repeatable and keeps the manifest"; else bad "reinstall repeatable" "$(cat "$T/out.txt")"; fi
+
+# 3. An unowned file in the way is a conflict; nothing is changed.
+fresh conflict
+P="$d/prefix"; mkdir -p "$P/bin"; printf 'USER\n' > "$P/bin/bloodc"
+if sh "$INST" --bin "$B" --prefix "$P" install >"$T/out.txt" 2>&1; then bad "unowned file blocks install" "install succeeded"
+elif [ "$(cat "$P/bin/bloodc")" = USER ] && [ ! -e "$P/share/bloodc/MANIFEST" ] && grep -q conflict "$T/out.txt"; then ok "unowned bin/bloodc is a conflict; the user's file is kept"; else bad "conflict handling" "$(cat "$T/out.txt")"; fi
+
+# 4. --force replaces an unowned file, with a warning.
+if sh "$INST" --bin "$B" --prefix "$P" --force install >"$T/out.txt" 2>&1 && grep -q 'replacing' "$T/out.txt" && "$P/bin/bloodc" --version >/dev/null; then ok "--force replaces an unowned file and warns"; else bad "--force" "$(cat "$T/out.txt")"; fi
+
+# 5. Upgrade keeps the previous install; rollback restores it exactly.
+fresh upgrade
+P="$d/prefix"; fake_bin "$d/old-bloodc" 0.2.9
+sh "$INST" --bin "$d/old-bloodc" --prefix "$P" install >/dev/null 2>&1
+old_sum=$(sha256sum "$P/bin/bloodc" | cut -d' ' -f1)
+if sh "$INST" --bin "$B" --prefix "$P" install >"$T/out.txt" 2>&1 && [ "$(ver "$P")" = "$("$B" --version | sed -n 's/^bloodc \([^ ]*\).*/\1/p')" ] && [ -f "$P/share/bloodc/previous/bin/bloodc" ]; then ok "upgrade replaces the binary and keeps the previous install"; else bad "upgrade" "$(cat "$T/out.txt")"; fi
+if sh "$INST" --prefix "$P" rollback >"$T/out.txt" 2>&1 && [ "$(sha256sum "$P/bin/bloodc" | cut -d' ' -f1)" = "$old_sum" ] && [ "$(ver "$P")" = 0.2.9 ]; then ok "rollback restores the previous binary byte for byte"; else bad "rollback" "$(cat "$T/out.txt")"; fi
+
+# 6. Uninstall removes only what the manifest lists, keeps a modified file and an unrelated file.
+fresh uninstall
+P="$d/prefix"; sh "$INST" --bin "$B" --prefix "$P" install >/dev/null 2>&1
+printf 'my notes\n' > "$P/share/doc/bloodc/README.md"
+mkdir -p "$P/share/other" && printf 'unrelated\n' > "$P/share/other/keep.txt"
+if sh "$INST" --prefix "$P" uninstall >"$T/out.txt" 2>&1 && [ ! -e "$P/bin/bloodc" ] && [ ! -e "$P/share/bloodc" ] && [ "$(cat "$P/share/doc/bloodc/README.md")" = "my notes" ] && [ -f "$P/share/other/keep.txt" ] && grep -q 'changed  share/doc/bloodc/README.md' "$T/out.txt"; then
+    ok "uninstall removes owned files, keeps a modified file and unrelated files"; else bad "uninstall" "$(cat "$T/out.txt")"; fi
+
+# 7. Failed install leaves no partial installation: a directory in the way makes the copy fail midway.
+fresh interrupted
+# share/doc is a file, so the copy of bin/bloodc succeeds and the documentation copy fails midway.
+P="$d/prefix"; mkdir -p "$P/share"; printf 'x\n' > "$P/share/doc"
+if sh "$INST" --bin "$B" --prefix "$P" install >"$T/out.txt" 2>&1; then bad "install into a blocked path" "install succeeded"
+elif grep -q 'failed; the previous state was restored' "$T/out.txt" && [ ! -e "$P/bin/bloodc" ] && [ ! -e "$P/share/bloodc/MANIFEST" ] && [ "$(cat "$P/share/doc")" = x ]; then ok "failed install rolls back the binary it had already copied and writes no manifest"; else bad "failed install cleanup" "$(ls -R "$P" | head -n 20)"; fi
+
+# 8. DESTDIR stages files under $DESTDIR$PREFIX; the manifest records prefix-relative paths.
+fresh destdir
+PFX="$d/usr/local"; DST="$d/stage"
+if sh "$INST" --bin "$B" --prefix "$PFX" --destdir "$DST" install >"$T/out.txt" 2>&1 && [ -x "$DST$PFX/bin/bloodc" ] && [ ! -e "$PFX/bin/bloodc" ] && grep -q ' bin/bloodc$' "$DST$PFX/share/bloodc/MANIFEST"; then ok "DESTDIR staging writes under DESTDIR and records prefix-relative paths"; else bad "DESTDIR" "$(cat "$T/out.txt")"; fi
+
+# 9. Dry run changes nothing.
+fresh dryrun
+P="$d/prefix"
+if sh "$INST" --bin "$B" --prefix "$P" --dry-run install >"$T/out.txt" 2>&1 && [ ! -e "$P/bin/bloodc" ] && [ ! -e "$P/share/bloodc" ] && grep -q 'would write' "$T/out.txt"; then ok "--dry-run writes nothing"; else bad "--dry-run" "$(cat "$T/out.txt")"; fi
+
+# 10. Missing compiler, unwritable prefix and a relative prefix are refused before anything is written.
+fresh refusals
+if sh "$INST" --bin "$d/nope" --prefix "$d/p" install >/dev/null 2>&1 || [ -e "$d/p" ]; then bad "missing compiler is refused" "wrote or succeeded"; else ok "missing compiler is refused and nothing is created"; fi
+if sh "$INST" --bin "$B" --prefix relative/dir install >/dev/null 2>&1; then bad "relative prefix is refused" "succeeded"; else ok "relative prefix is refused"; fi
+mkdir -p "$d/ro"; chmod 555 "$d/ro"
+if [ "$(id -u)" = 0 ]; then ok "unwritable prefix (skipped as root)"; elif sh "$INST" --bin "$B" --prefix "$d/ro/p" install >/dev/null 2>&1; then bad "unwritable prefix refused" "succeeded"; else ok "unwritable prefix is refused with no partial install"; fi
+chmod 755 "$d/ro"
+
+# 11. Uninstall without a manifest says so and changes nothing.
+fresh nothing_to_remove
+if sh "$INST" --prefix "$d/p" uninstall >"$T/out.txt" 2>&1; then bad "uninstall without manifest" "succeeded"; else ok "uninstall without a manifest refuses"; fi
+
+echo "$pass passed, $fail failed"
+[ $fail = 0 ]

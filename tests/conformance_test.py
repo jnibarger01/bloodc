@@ -7,7 +7,7 @@ Each test runs the real script against a three-program suite, a record in a temp
 and a stand-in for BloodC whose behavior per program and per optimization level is chosen by the test.
 The canonical record is never read or written by these tests.
 """
-import os, pathlib, shutil, stat, subprocess, sys, tempfile, textwrap, unittest
+import importlib.util, os, pathlib, shutil, stat, subprocess, sys, tempfile, textwrap, unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPT = HERE / "conformance.py"
@@ -135,6 +135,7 @@ class CompileRegressions(Case):
         code, out = self.run_script(timeout_s=1)
         self.assertRefused(code, out, "timeout check")
         self.assertIn("compile-timeout", out)
+        self.assertIn("compile regression", out)
         before = self.record_text()
         code, out = self.run_script("--update", "--accept-regressions", timeout_s=1)
         self.assertRefused(code, out, "timeout update")
@@ -459,6 +460,84 @@ class Allowlist(Case):
         self.assertRefused(code, out, "update with an unapproved class")
         self.assertEqual(self.record_text(), before, "the update wrote a record that has an unapproved class")
 
+
+class RecordProblems(Case):
+    """A record that is malformed, incomplete or inconsistent is refused by the check, and the message says why."""
+
+    def test_wrong_header_is_refused(self):
+        self.bootstrap()
+        self.record.write_text(self.record_text().replace("\treason\n", "\twhy\n", 1))
+        code, out = self.run_script()
+        self.assertRefused(code, out, "header")
+        self.assertIn("record header is not", out)
+
+    def test_row_with_an_extra_field_is_refused(self):
+        self.bootstrap()
+        self.record.write_text(self.record_text() + "t_ok\tpass\tpass\tpass\t\t\textra\n")
+        code, out = self.run_script()
+        self.assertRefused(code, out, "extra field")
+        self.assertIn("malformed row with 7 fields", out)
+
+    def test_malformed_recorded_cell_is_refused(self):
+        self.bootstrap()
+        self.record.write_text(self.record_text().replace("t_ok\tpass\tpass\tpass", "t_ok\tgarbage!\tpass\tpass", 1))
+        code, out = self.run_script()
+        self.assertRefused(code, out, "malformed cell")
+        self.assertIn("malformed clang outcome", out)
+
+    def test_unclassified_bloodc_failure_is_refused(self):
+        self.bootstrap()
+        self.record.write_text(HEADER + "t_ok\tpass\tpass\twrong-output\t\t\n" + "t_bad\tpass\tpass\tpass\t\t\nt_ub\tpass\tpass\tpass\t\t\n")
+        code, out = self.run_script()
+        self.assertRefused(code, out, "unclassified")
+        self.assertIn("failure is unclassified", out)
+
+    def test_infrastructure_class_is_accepted_for_a_failure(self):
+        self.bootstrap(); self.mode("t_ok", "-O2", "refuse")
+        self.record.write_text(HEADER + "t_ok\tpass\tpass\tpass/refused\tinfrastructure\tpass/refused\n" + "t_bad\tpass\tpass\tpass\t\t\nt_ub\tpass\tpass\tpass\t\t\n")
+        code, out = self.run_script()
+        self.assertEqual(code, 0, out)
+        self.assertIn("conformance: matches the record", out)
+
+    def test_a_compiler_crash_cell_round_trips(self):
+        # A recorded crash is a classified failure; the check must accept its own cell, and reject a malformed one.
+        self.mode("t_ok", "-O2", "signal")
+        self.write_record(("t_ok", "pass", "pass", "pass/compiler-crash-139", "defect", "pass/compiler-crash-139"),
+                          ("t_bad", "pass", "pass", "pass", "", ""), ("t_ub", "pass", "pass", "pass", "", ""))
+        code, out = self.run_script()
+        self.assertEqual(code, 0, out)
+        self.assertIn("conformance: matches the record", out)
+
+
+
+class MalformedHistory(Case):
+    """A malformed recorded cell is not history: a change from it is not a regression, and the update repairs it."""
+
+    def test_update_does_not_use_a_malformed_cell_as_history(self):
+        # The malformed cell is repaired, not reported as a recorded outcome that changed.
+        self.write_record(("t_ok", "pass", "pass", "pass/not-an-outcome", "defect", "pass/refused"),
+                          ("t_bad", "pass", "pass", "pass", "", ""), ("t_ub", "pass", "pass", "pass", "", ""))
+        code, out = self.run_script("--update")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("recorded not-an-outcome", out)
+        self.assertIn("repaired record: t_ok: malformed bloodc outcome", out)
+
+
+class CanonicalRecord(unittest.TestCase):
+    """The canonical record has one row per test of the pinned c-testsuite, which the checker expects."""
+
+    def test_the_expected_count_matches_the_canonical_record(self):
+        spec2 = importlib.util.spec_from_file_location("conf_count", HERE / "conformance.py")
+        conf_mod = importlib.util.module_from_spec(spec2)
+        spec2.loader.exec_module(conf_mod)
+        rows = [l for l in (HERE / "conformance" / "c-testsuite.tsv").read_text().splitlines()[1:] if l.strip()]
+        self.assertEqual(len(rows), conf_mod.TESTS)
+        self.assertEqual(conf_mod.TESTS, 220)
+
+
+# The attempt() classification tests run with these, so one command covers the whole checker.
+sys.path.insert(0, str(HERE))
+from conformance_attempt_test import Attempt  # noqa: E402,F401
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
