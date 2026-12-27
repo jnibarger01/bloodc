@@ -74,6 +74,8 @@ def predefined(cc):
                 for i, (p, q) in enumerate(zip(x, y)):
                     # The table comes from the Clang of the "ci" host. A newer one defines more.
                     if q.endswith("none") and not pinned and names[i] not in table and not ours.match(names[i]): missing.add(names[i]); continue
+                    # Clang 18 says 8 here and later ones 1, as C23 asks.
+                    if names[i] == "__BOOL_WIDTH__" and not pinned: continue
                     if p.replace(" ", "") != q.replace(" ", ""): bad += 1; print("FAIL", o, names[i], p, "|", q)
     print(f"predefined macros: {n} compared, {bad} differ" + (f"; {len(missing)} are new in this Clang" if missing else "")); return bad or not n
 def main():
