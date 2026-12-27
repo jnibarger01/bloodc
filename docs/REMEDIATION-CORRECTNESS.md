@@ -31,8 +31,10 @@ Evidence lives in `~/projects/_evidence/bloodc-remediation/` on the workstation,
 | BC-07 | Medium | Reproduced: `_Generic(0, default: 1, default: 2)` accepted, returns 2 | Fixed: a second `default` is a diagnostic | `tests/c/bad_generic_default.c`; `tests/c/generic_default.c` (valid selections still work) | `repro/bc07` |
 | BC-08 | Medium | Reproduced by mutation: removing a row, duplicating a row, and adding a malformed row each printed "matches the record" and exited 0 | Fixed: the whole record is checked against the suite; malformed, duplicate, missing and unexpected rows fail; `--update` refuses to hide a regression | Mutation runs (`repro/bc08`, `repro/bc08-fixed`): all three now exit 1 with the exact reason | `repro/bc08-fixed/*.log`, `conf-update/` |
 | BC-09 | Medium | Reproduced by fault injection: a failed `-O2` reference compile reused stale `-O0` objects and `run.sh` exited 0 with the ABI cases marked PASS | Fixed: every reference build is checked; artifacts are per test and level; missing executables are infrastructure failures (exit 2); `ci.sh` no longer hides `run.sh`'s status behind a pipeline (also demonstrated) | Fault-injected run: `INFRA` reported, exit 2, no ABI PASS (`repro/bc09`) | `repro/bc09/run-fakeclang.log`, `run-fault-fixed.log`, `run-clean-fixed.log` |
+| BC-10 | High | Reproduced: with a failing `nm`, both visibility export checks printed PASS and the run exited 0 (`pipeline status = sort`) | Fixed: each extraction step is checked and written to a file; two readers (nm, readelf) must agree; the list must contain the names each build must export; any failure is infrastructure (exit 2). Adjacent pipelines audited and fixed: `sqlite.sh` speedtest status, `sqlite_full.sh` fuzz result (`errors out` lines were not checked for zero), `sqlite_full.sh` testfixture listing, `driver.sh` BC-05 stdout checks, `cpython.sh` failure list | `tests/run_selftest.sh`: red on `HEAD` (original `run.sh`: exit 0, both PASS); green on fix (exit 2, INFRA) | `~/projects/_evidence/bloodc-remediation/` run_selftest outputs (see Revision 2 section) |
+| BC-11 | High | Reproduced with the unmodified script: `--update` accepted a BloodC compile regression at `-O0` for `t_ub` (recorded `pass/exit-48`) and exited 0; the undefined-behavior branch skipped the regression check whenever runtime outcomes differed | Fixed: compile-state is judged per compiler and per level; a program that compiled and no longer compiles fails the check and is never written by `--update` (even with `--accept-regressions`); runtime regressions need the flag; undefined-behavior rows keep their recorded runtime value and print a note | `tests/conformance_test.py` (14 mutation tests: refused, crash, compile timeout, per-level, UB compile loss, UB runtime variation, unclassified, improvement, malformed, missing) | Scratch reproduction (old script); `tests/conformance_test.py` output in the gate log |
 
-Two further findings in the review were static. Both are now reproduced or ruled out as above
+Findings BC-10 and BC-11 were raised by the second review of `04d3fd1` and are dispositioned in the Revision 2 section below. Two further findings in the review were static. Both are now reproduced or ruled out as above
 (BC-08 and BC-09 by mutation and fault injection).
 
 ## Behavior changes
@@ -91,3 +93,91 @@ and the BC-01 to BC-09 reproductions are in `repro/`.
 - Version: **provisional**. Nothing is tagged, merged or published. The candidate is branch
   `rc/correctness-candidate` at `04d3fd1`, plus this document.
 - Rollback: discard the candidate branch, or revert its merge commits. `v0.2.0` and `main` are untouched.
+
+## Revision 2: candidate with BC-10 and BC-11
+
+The second review (`04d3fd1`) was accepted. The candidate was extended with BC-10 and BC-11 and the
+CPython gate was made fresh. Earlier sections describe `04d3fd1` and remain as recorded.
+
+| Role | Revision |
+|---|---|
+| Visibility and extraction fix (BC-10) | `43ef7a6` |
+| Conformance per-level judgment and mutation tests (BC-11) | `1d86076` |
+| Fresh CPython runs, failure-list checks, junit output | `3b60bcc` |
+| Default gate on `3b60bcc` | `CI PASS (gate)`, exit 0 (`candidate-gate-run2-3b60bcc.log`) |
+
+### Default gate on `3b60bcc`
+
+- Blood unit tests 14 of 14; differential 104 passed, 0 failed; driver 11 passed, 0 failed.
+- c-testsuite: clang, gcc and bloodc 220/220 at `-O0` and `-O2`; `conformance: matches the record`, with the
+  `00144` note.
+- New: conformance state-transition tests (`tests/conformance_test.py`) and run.sh self-tests
+  (`tests/run_selftest.sh`) both pass.
+- Dependency files 796 option sets, 0 failed; warnings vs Clang 0 files differ; layout fuzz 193 agree,
+  7 references differ (unchanged); Microsoft layout fuzz unchanged; macro fuzz 791 agree, 627 both refuse,
+  82 references differ (unchanged).
+- Lint: 20 advisories, the same as the baseline.
+- SQLite (short) PASS for both versions. SQLite long: see the SQLite result below.
+
+### CPython: unresolved
+
+The first full CPython comparison (`candidate-cpython.log`) ended with `FAIL cpython` (exit 1). Failures
+under BloodC only: `test_gdb.test_pretty_print` (known: BloodC emits no debug information) and
+**`test_subprocess`** (not previously recorded).
+
+What is known:
+- The original summary says `test_subprocess failed (1 error, 2 failures)` at load average about 6.7, with
+  no tracebacks: the non-verbose log does not name the assertions.
+- Isolated runs of `test_subprocess` on the BloodC-built interpreter passed 4 of 4 (one verbose, three
+  repeats); the Clang-built interpreter passed in the full run and in isolation. An isolated pass is not
+  evidence that the full run is flaky; the failure is unexplained.
+- The original logs are still in `.ext/cpython-gate/` in this worktree (`bloodc-a34d55ebc32b/test.log`, `failed`)
+  and in `~/projects/_evidence/bloodc-remediation/candidate-cpython.log`. They have not yet been copied to the
+  evidence directory.
+
+What was changed to investigate: `tests/cpython.sh` now runs fresh (earlier logs are archived under
+`.ext/cpython-gate/<build>/archive/`, never reused), writes a `junit.xml` with each failure's traceback, and checks
+its failure list against the summary's `failed=` count.
+
+**Not done:** the fresh full CPython comparison. The command that starts it was denied by the automatic
+action check in this session, so it was not run and no fresh result exists for `3b60bcc`. Until it passes,
+CPython is **not verified** for this candidate. The cause of `test_subprocess` is **unresolved uncertainty**.
+
+### Row `00144` (undefined behavior): proposed disposition
+
+Program (c-testsuite `single-exec/00144.c`, pinned commit): `int i; i = i ? 0 : 0l;` reads `i` before it
+is initialized. The object's address is never taken. C11 6.3.2.1p2 makes an indeterminate-value read of
+such an object undefined behavior. The result of `main` therefore depends on a stack value, and the test
+has no defined expected exit status.
+
+Observed on this workstation (Clang 23.1.7, GCC 16.2.1):
+
+| Build | `-O0` exit | `-O2` exit |
+|---|---|---|
+| baseline `991f07f` BloodC | 0 | 0 |
+| candidate `3b60bcc` BloodC | 0 | 0 |
+| clang 23.1.7 | 0 | 0 |
+| gcc 16.2.1 | 0 | 0 |
+
+The environment was varied from 0 to 144 times 37 bytes of padding for both BloodC `-O2` binaries and both
+reference binaries: exit 0 every time. The recorded `pass/exit-48` came from `fb664e8`, a commit that also
+records a CI host profile run (Clang 18.1.3). That is consistent with LLVM-version dependence, but it is a
+**hypothesis**: Clang 18.1.3 is not installed here and was not run.
+
+Proposal, not applied (the owner decides): keep the row unchanged. The class `undefined-behavior` is
+correct. The new `--update` keeps the recorded runtime value and reports a note, so the gate passes. Optionally
+amend the reason text to say the value depends on the LLVM version. Do not change the value without owner
+approval.
+
+### SQLite long gate
+
+`./ci.sh sqlite` on `3b60bcc`: `CI PASS (sqlite)`, exit 0 (`candidate-sqlite-run2-3b60bcc.log`). Eight fuzz
+databases each report `0 errors out of N tests`. The TCL `veryquick` suite reports `0 errors out of 329084 tests`.
+The short SQLite workloads and speedtest1 pass for both versions.
+
+### Gaps before any release decision
+
+1. CPython fresh comparison not run (denied in this session); `test_subprocess` cause unexplained.
+2. CI host profile (Clang 18.1.3, GCC 13.3.0) not installed; not run.
+3. GitHub Actions not run; no push has been made.
+4. Independent reviewer verdicts: see the review section (added after the review).
