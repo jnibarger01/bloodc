@@ -96,17 +96,26 @@ if [ "$ACTION" = rollback ]; then
     # Check everything before the first file is touched, so a bad record or a changed file leaves all as it was.
     while read -r rel; do
         [ -n "$rel" ] || continue
+        for suf in rollback.tmp restore.tmp; do
+            if [ -e "$TARGET/$rel.$suf" ] || [ -L "$TARGET/$rel.$suf" ]; then
+                die "$TARGET/$rel.$suf exists and bloodc needs that name; move it aside"
+            fi
+        done
         if grep -qxF "$rel" "$PREVIOUS/ABSENT" 2>/dev/null; then continue; fi
         [ -f "$PREVIOUS/$rel" ] || die "backup of $rel is missing; the rollback was not attempted"
         want=$(awk -v r="$rel" '$2==r {print $1; exit}' "$PREVIOUS/SUMS" 2>/dev/null || true)
         [ -n "$want" ] && [ "$(sha "$PREVIOUS/$rel")" = "$want" ] || die "backup of $rel does not match its record; the rollback was not attempted"
     done < "$PREVIOUS/WRITTEN"
+    # A file is unchanged if it is still the installed version or the backed-up one (a rollback that failed part way
+    # left it already restored); anything else was changed by the user since the install.
     changed=""
     if [ -f "$PREVIOUS/NEWSUMS" ]; then
         while read -r rel; do
             [ -n "$rel" ] && [ -f "$TARGET/$rel" ] || continue
-            want=$(awk -v r="$rel" '$2==r {print $1; exit}' "$PREVIOUS/NEWSUMS")
-            [ "$(sha "$TARGET/$rel")" = "$want" ] || changed="$changed $rel"
+            cur=$(sha "$TARGET/$rel")
+            new=$(awk -v r="$rel" '$2==r {print $1; exit}' "$PREVIOUS/NEWSUMS")
+            old=$(awk -v r="$rel" '$2==r {print $1; exit}' "$PREVIOUS/SUMS" 2>/dev/null || true)
+            if [ "$cur" != "$new" ] && [ "$cur" != "$old" ]; then changed="$changed $rel"; fi
         done < "$PREVIOUS/WRITTEN"
     fi
     if [ -n "$changed" ] && [ "$FORCE" != 1 ]; then
@@ -118,8 +127,8 @@ if [ "$ACTION" = rollback ]; then
         [ -n "$rel" ] || continue
         if [ -f "$PREVIOUS/$rel" ]; then
             mkdir -p "$(dirname "$TARGET/$rel")" || die "cannot create the directory for $rel"
-            cp -p "$PREVIOUS/$rel" "$TARGET/$rel.rollback.tmp" || die "could not copy the backup of $rel; the record is kept, run rollback again"
-            mv -f "$TARGET/$rel.rollback.tmp" "$TARGET/$rel" || die "could not put back $rel; the record is kept, run rollback again"
+            cp -p "$PREVIOUS/$rel" "$TARGET/$rel.rollback.tmp" || { rm -f "$TARGET/$rel.rollback.tmp"; die "could not copy the backup of $rel; the record is kept, run rollback again"; }
+            mv -f "$TARGET/$rel.rollback.tmp" "$TARGET/$rel" || { rm -f "$TARGET/$rel.rollback.tmp"; die "could not put back $rel; the record is kept, run rollback again"; }
             say "restored $rel"
         else
             rm -f "$TARGET/$rel" || die "could not remove $rel; the record is kept, run rollback again"
@@ -127,7 +136,7 @@ if [ "$ACTION" = rollback ]; then
         fi
     done < "$PREVIOUS/WRITTEN"
     if [ -s "$PREVIOUS/MANIFEST" ]; then
-        cp "$PREVIOUS/MANIFEST" "$MANIFEST.rollback.tmp" && mv -f "$MANIFEST.rollback.tmp" "$MANIFEST" || die "could not restore the old manifest; the record is kept, run rollback again"
+        { cp "$PREVIOUS/MANIFEST" "$MANIFEST.rollback.tmp" && mv -f "$MANIFEST.rollback.tmp" "$MANIFEST"; } || { rm -f "$MANIFEST.rollback.tmp"; die "could not restore the old manifest; the record is kept, run rollback again"; }
     else
         rm -f "$MANIFEST" || die "could not remove the manifest; the record is kept, run rollback again"
     fi
@@ -160,15 +169,14 @@ LIST
 
 # Refuse before changing anything. Each destination is absent, an unchanged owned file, a modified owned file,
 # an unowned file, or something that is not a regular file. Links and directories are never replaced.
-if [ "$DRY" != 1 ]; then
-    mkdir -p "$TARGET" 2>/dev/null || die "cannot create $TARGET (permission?)"
-fi
 [ -e "$TARGET" ] && [ ! -w "$TARGET" ] && die "$TARGET is not writable; choose a --prefix you own"
 for rel in $(rels); do
     dst="$TARGET/$rel"
-    if [ -e "$dst.new.tmp" ] || [ -L "$dst.new.tmp" ]; then
-        die "$dst.new.tmp exists and bloodc needs that name for a temporary copy; move it aside"
-    fi
+    for suf in new.tmp restore.tmp rollback.tmp; do
+        if [ -e "$dst.$suf" ] || [ -L "$dst.$suf" ]; then
+            die "$dst.$suf exists and bloodc needs that name for a temporary copy; move it aside"
+        fi
+    done
     anc=$(dirname "$dst"); while [ ! -d "$anc" ]; do anc=$(dirname "$anc"); done
     [ -w "$anc" ] || die "$anc is not writable; choose a --prefix you own"
     if [ ! -e "$dst" ] && [ ! -L "$dst" ]; then continue; fi
@@ -203,6 +211,7 @@ cleanup() { rm -f "$DONE_LIST" "$MANIFEST_TMP"; }
 # Undo a failed or interrupted install from the record. Only files this run renamed are touched. If a restore
 # fails, the record of the failed install becomes the rollback record, and the user is told to run rollback.
 rollback_install() {
+    [ -d "$STAGED" ] || return 0   # the record was already moved into place: the install is complete
     failed=0
     while IFS= read -r rel; do
         [ -n "$rel" ] || continue
@@ -241,6 +250,7 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 trap on_exit EXIT
 
+mkdir -p "$TARGET" 2>/dev/null || die "cannot create $TARGET (permission?)"
 rm -rf "$STAGED"; mkdir -p "$STAGED"
 : > "$STAGED/WRITTEN"; : > "$STAGED/ABSENT"; : > "$STAGED/SUMS"
 [ -f "$MANIFEST" ] && cp "$MANIFEST" "$STAGED/MANIFEST"
@@ -278,12 +288,17 @@ for rel in $(rels); do
     printf '%s %s\n' "$digest" "$rel" >> "$STAGED/NEWSUMS"
 done
 mv -f "$MANIFEST_TMP" "$MANIFEST"
-if [ -d "$PREVIOUS" ]; then mv "$PREVIOUS" "$PREVIOUS.old"; fi
-mv "$STAGED" "$PREVIOUS"
-rm -rf "$PREVIOUS.old"
+# From here the install is complete. Disarm the traps first: a signal during the record swap must not roll back.
 INSTALL_STARTED=0
 trap - EXIT INT TERM HUP
 cleanup
+if [ -d "$PREVIOUS" ] && ! mv "$PREVIOUS" "$PREVIOUS.old" 2>/dev/null; then
+    echo "install: warning: could not replace the earlier rollback record; the new record is at $STAGED" >&2
+elif ! mv "$STAGED" "$PREVIOUS" 2>/dev/null; then
+    echo "install: warning: could not keep a rollback record at $PREVIOUS; rollback is not available for this install" >&2
+else
+    rm -rf "$PREVIOUS.old"
+fi
 
 say "installed bloodc $version at $TARGET"
 say "  binary:   $TARGET/$REL_BIN"

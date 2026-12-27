@@ -276,7 +276,7 @@ Disclosures about the harness:
   reason and still count as caught.
 
 **Installation (item 6).** `tools/install.sh` installs, upgrades, rolls back and uninstalls, with a manifest of
-owned files. `tests/install_test.sh` runs 22 cases. The rollback model was rewritten after the round-2 review: the
+owned files. `tests/install_test.sh` runs 26 cases. The rollback model was rewritten after the round-2 review: the
 rollback record is written in full before any file changes; a failed or interrupted install (INT, TERM, HUP)
 restores from it; a successful install replaces the earlier record only at the end; rollback checks every backup
 first and also works for a fresh `--force` install. Usage and limits are in `docs/INSTALL.md`. Known limits: one
@@ -286,11 +286,10 @@ level of rollback; a rollback that fails part way leaves the record in place so 
 0 errors; on 62 generated programs: 0 errors. Not done: AddressSanitizer and UndefinedBehaviorSanitizer on the
 compiler (`blood build` has no sanitizer flags) and on generated code (the driver does not forward `-fsanitize`).
 
-**Which commit is gated.** Source, test and tool files are identical from `24d2fcf` to `3893a18`, and the compiler
-binary is the same across them. Later commits changed `tools/install.sh`, `tests/install_test.sh`,
-`tests/driver_selftest.sh` and the documents. Gates and mutation results below name the commit they ran on. A commit
-that changed a test or tool file is not gated until a gate names it. Documentation-only commits after the gated commit
-do not change the code under review.
+**Which commit is gated.** `src/` is identical from `24d2fcf` to the current candidate. Tests and tools changed in
+later commits (`tests/driver_selftest.sh`, `tests/run_selftest_faults.sh`, `tests/driver.sh`, `tools/install.sh`,
+`tests/install_test.sh`). Each gate and mutation result below names the commit it ran on. The current candidate is
+gated only where a result below names its commit. Documentation-only commits do not change the code under review.
 
 **Gates, by commit.** `24d2fcf` is the commit of the round-1 review. `3893a18` is the review-fix commit; it
 changes no file under `src/`, and its compiler binary is byte-identical to the one `24d2fcf` built.

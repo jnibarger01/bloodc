@@ -160,5 +160,15 @@ printf '#!/bin/sh\ncase "$*" in *LICENSE.new.tmp*) exit 1 ;; *restore.tmp*) exit
 if PATH="$d/shim:$PATH" sh "$INST" --bin "$B" --prefix "$P" --force install >"$T/out.txt" 2>&1; then bad "install with a failing restore" "succeeded"
 elif grep -q 'restore is incomplete' "$T/out.txt" && ! grep -q 'previous state was restored' "$T/out.txt" && [ -f "$P/share/bloodc/previous/WRITTEN" ]; then ok "a failed restore is reported as incomplete and its record is kept"; else bad "failed restore" "$(cat "$T/out.txt")"; fi
 
+# 23. A rollback that fails part way is run again and finishes the job.
+fresh rollback_rerun
+P="$d/prefix"; fake_bin "$d/old-bloodc" 0.2.9
+sh "$INST" --bin "$d/old-bloodc" --prefix "$P" install >/dev/null 2>&1
+sh "$INST" --bin "$B" --prefix "$P" install >/dev/null 2>&1
+mkdir -p "$d/shim"; printf '#!/bin/sh\ncase "$*" in *MANIFEST.rollback.tmp*) exit 1 ;; esac\nexec /bin/cp "$@"\n' > "$d/shim/cp"; chmod +x "$d/shim/cp"
+if PATH="$d/shim:$PATH" sh "$INST" --prefix "$P" rollback >"$T/out.txt" 2>&1; then bad "rollback with a failing manifest restore" "succeeded"
+elif [ -f "$P/share/bloodc/previous/WRITTEN" ] && sh "$INST" --prefix "$P" rollback >"$T/out2.txt" 2>&1 && "$P/bin/bloodc" | grep -q 0.2.9; then ok "a failed rollback keeps its record and a second run finishes it"
+else bad "rollback rerun" "$(cat "$T/out.txt" "$T/out2.txt" 2>/dev/null)"; fi
+
 echo "$pass passed, $fail failed, $skipped skipped"
 [ $fail = 0 ]

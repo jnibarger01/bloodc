@@ -41,8 +41,9 @@ The paths the manifest records are fixed and contain no spaces. The prefix and D
 - `--prefix DIR`: the install prefix, an absolute path (default `$HOME/.local`).
 - `--destdir DIR`: prepended to the prefix, so the files go to `DESTDIR$PREFIX/...`. The manifest records paths
   relative to the prefix, so it is the same with or without `DESTDIR`. Nothing is written outside `DESTDIR`.
-- `--force`: allows the install to replace files that exist but are not in the manifest. Without it, such a
-  file is a conflict, and the install stops before changing anything.
+- `--force`: allows the install to replace a file that bloodc did not install, and a file the manifest lists whose
+  contents changed since installation. Without it, either is a conflict, and the install stops before changing
+  anything. Each replaced file is backed up.
 - `--dry-run`: prints what would change.
 
 `PREFIX` and `DESTDIR` are also read from the environment when the options are not given. The options take precedence.
@@ -77,6 +78,9 @@ uninstall without a manifest. It is part of `ci.sh`.
 ## Limits
 
 - Rollback is one level deep: it undoes the last install or upgrade only. Earlier versions are not kept.
+- If an install fails and its restore is incomplete, the installer keeps the failed install's record, which replaces
+  the earlier one. The earlier rollback point is then lost.
+- Rollback removes the files the install added, but not the directories it created. They are left empty.
 - If a restore fails during a failed install, the installer says so, keeps the record, and asks for a rollback
   after the named files are fixed. A rollback that fails part way keeps its record so that it can be run again.
 - The installer was tested with `sh` as bash in this repository. The pinned CI image uses dash for `sh`; the
