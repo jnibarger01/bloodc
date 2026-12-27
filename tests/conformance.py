@@ -125,13 +125,13 @@ def main():
     if a.update:
         for c in changed: print("changed", c)
         for r in problems: print("repaired record:", r)
-        if bad:
-            print("update refused: unclassified failures; classify them in the record first")
-            for b in bad: print("FAIL", b)
-            return 1
         if regressions and not a.accept_regressions:
             print("update refused: BloodC regressed on tests it passed; investigate or pass --accept-regressions")
             for r in regressions: print("REGRESSION", r)
+            return 1
+        if bad:
+            print("update refused: unclassified failures; classify them in the record first")
+            for b in bad: print("FAIL", b)
             return 1
         write_record(rows)
         print(f"record written: {len(rows)} rows")
