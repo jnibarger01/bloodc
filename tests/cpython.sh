@@ -2,22 +2,34 @@
 # CPython gate: build the pinned release, unmodified, with BloodC and with Clang; run its own test
 # suite on both; and compare the failing test files. Takes about 40 minutes on two cores.
 # usage: tests/cpython.sh path/to/bloodc
-# Work is kept under .ext/cpython-gate, one directory per compiler binary, and finished runs are reused.
+# Work is kept under .ext/cpython-gate, one directory per compiler binary. Every run is fresh: earlier
+# logs are archived under that directory's archive/ and never reused.
 set -eu
 B=$(realpath "$1"); R=$(cd "$(dirname "$0")/.." && pwd); W=$R/.ext/cpython-gate
 SRC=$("$R/tools/pins.py" path cpython); J=$(nproc)
 [ -z "$(git -C "$SRC" status --porcelain --untracked-files=no)" ] || { echo "FAIL: CPython source is modified"; exit 1; }
 one() { # directory, compiler
-  mkdir -p "$W/$1"; cd "$W/$1"
-  if ! grep -qs '^Total tests' test.log; then
-    [ -f Makefile ] || CC=$2 "$SRC/configure" --without-ensurepip >configure.log 2>&1
-    make -j"$J" >make.log 2>&1 || { echo "FAIL: $1 build"; tail -5 make.log; exit 1; }
-    ./python -m test -j"$J" --timeout 300 >test.log 2>&1 || true
+  # Every run is fresh. A previous run's logs are archived, never reused and never deleted.
+  if [ -e "$1/test.log" ] || [ -e "$1/make.log" ]; then
+    a="$1/archive/$(date -u +%Y%m%dT%H%M%SZ)"; mkdir -p "$a"
+    for f in test.log make.log failed failed.names; do [ -e "$1/$f" ] && mv "$1/$f" "$a/"; done
   fi
+  mkdir -p "$W/$1"; cd "$W/$1"
+  [ -f Makefile ] || CC=$2 "$SRC/configure" --without-ensurepip >configure.log 2>&1
+  make -j"$J" >make.log 2>&1 || { echo "FAIL: $1 build"; tail -5 make.log; exit 1; }
+  ./python -m test -j"$J" --timeout 300 --junit-xml "$PWD/junit.xml" >test.log 2>&1 || true
   # A run that crashed has no failure list to compare, so it must not count as one without failures.
   grep -q '^Total tests: run=' test.log || { echo "FAIL: $1 test suite did not finish"; tail -5 test.log; exit 1; }
   grep -E '^Checked [0-9]+ modules' make.log | sed "s/^/$1: /"
-  sed -n '/tests\{0,1\} failed:/,/^$/p' test.log | grep -oE 'test[a-z_0-9.]+' | grep -v '^tests\{0,1\}$' | sort -u >failed
+  # The failure list is taken from the section the summary names, and must agree with its count.
+  # Any read or parse error stops the gate: an empty list is not the same as no failures.
+  sed -n '/tests\{0,1\} failed:/,/^$/p' test.log >failed.section || { echo "FAIL: $1 failure list unreadable"; exit 1; }
+  grep -oE 'test[a-z_0-9.]+' failed.section >failed.all || true
+  grep -v '^tests\{0,1\}$' failed.all | sort -u >failed.names || { echo "FAIL: $1 failure names unreadable"; exit 1; }
+  mv failed.names failed
+  want=$(grep -oE 'Total test files: .* failed=[0-9]+' test.log | tail -1 | grep -oE 'failed=[0-9]+' | cut -d= -f2)
+  want=${want:-0}; got=$(wc -l <failed | tr -d ' ')
+  [ "$want" = "$got" ] || { echo "FAIL: $1 summary reports $want failing files but $got were listed"; exit 1; }
   grep -E '^Total test' test.log | tail -2 | sed "s/^/$1: /"
 }
 N=bloodc-$(sha256sum "$B" | cut -c1-12)

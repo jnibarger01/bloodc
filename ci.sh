@@ -22,6 +22,8 @@ build/bloodc -S -DSQLITE_THREADSAFE=0 $S -o "$D/1.ll"; build/bloodc -S -DSQLITE_
 step "regression tests"; tests/run.sh build/bloodc
 step "compiler driver: file ownership, output paths, cleanup"; tests/driver.sh build/bloodc
 step "c-testsuite"; tests/conformance.py
+step "conformance record: state transitions"; python3 tests/conformance_test.py
+step "regression tests: symbol visibility cannot pass on failed extraction"; tests/run_selftest.sh build/bloodc
 step "warnings on the same lines as Clang"; tests/diagnostics.py; tests/diagnostics.py .ext/sqlite-3-51-3/sqlite3/sqlite3.c
 step "differential fuzzing, seeds 1..400"; tests/fuzz.py --start 1 --count 400
 step "layout and ABI fuzzing, seeds 1..200"; tests/fuzz_layout.py --start 1 --count 200
