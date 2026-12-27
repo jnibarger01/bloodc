@@ -500,7 +500,11 @@ priv fn Cc.unary(mut c: Cc) -> u32 fails { CErr } {
         if c.paren_type() {
             let start = c.pos
             c.pos += 1
+            let mark = c.vla_code.len()
             ty = c.type_name()?
+            // The size of a pointer does not depend on the array it points to, so the bounds in that array are not
+            // evaluated, as GCC and Clang do. A variable array type itself is still evaluated.
+            if c.ty(ty).k is .Ptr { c.vla_code.truncate(mark) }
             c.want(P_RPAREN)?
             if c.is(P_LBRACE) { c.pos = start; let e = c.unary()?; ty = c.at(e).ty; operand = e }
         } else {

@@ -51,9 +51,9 @@ Findings BC-10 and BC-11 were raised by the second review of `04d3fd1` and are d
   (`bloodc: several inputs would write 'foo.o'`). Every output name is checked before any input is compiled,
   so a rejected invocation writes nothing and leaves a pre-existing file byte-identical.
 - **`sizeof`:** a variably-modified operand is evaluated. This matches GCC and Clang. Fixed-size operands are unchanged.
-  Open: for a variably-modified type-name, `sizeof(int (*)[n++])`, BloodC evaluates `n++` and Clang does not
-  (Clang gives `n == 4`, BloodC `n == 5`). This is the type-name form, not the unary-operand form BC-02 covers.
-  It is not fixed in this revision.
+  For a type-name, the bounds of a pointer's array are not evaluated, because the pointer's size does not depend on
+  them: `sizeof(int (*)[n++][2])` leaves `n` at 4, as GCC and Clang do (`tests/c/vla_sizeof_pointer_type.c`, red
+  before the fix). A variable array type named directly, such as `sizeof(int [n++])`, is still evaluated.
 - **Constant folding:** `N / -1` and `N % -1` are accepted except at `MIN / -1` for the operand's width.
 - **`_Generic`:** a second `default` association is rejected.
 - **Conformance record:** `tests/conformance.py` fails on any missing, duplicate, unexpected or malformed row.
