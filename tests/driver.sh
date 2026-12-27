@@ -73,7 +73,7 @@ if [ -s pp.i ] && grep -q 'int x = 42' pp.i && [ ! -s stdout.txt ]; then ok "BC-
 # BC-05: -E with -o - and without -o both write to stdout.
 fresh preprocess_stdout
 printf '#define X 42\nint x = X;\n' > inc.c
-if "$B" -E inc.c -o - | grep -q 'int x = 42' && "$B" -E inc.c | grep -q 'int x = 42' && [ ! -e ./- ]; then ok "BC-05 -E -o - and -E write stdout"; else bad "BC-05 -E -o - and -E write stdout"; fi
+if "$B" -E inc.c -o - >stdout1.txt && "$B" -E inc.c >stdout2.txt && grep -q 'int x = 42' stdout1.txt && grep -q 'int x = 42' stdout2.txt && [ ! -e ./- ]; then ok "BC-05 -E -o - and -E write stdout"; else bad "BC-05 -E -o - and -E write stdout"; fi
 
 # BC-01 and BC-03 together: concurrent invocations in one directory do not interfere.
 fresh concurrent

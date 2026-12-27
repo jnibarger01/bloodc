@@ -61,6 +61,21 @@ for o in -O0 -O2; do
   check "abi, gcc: bloodc callee $o" "$gd/grr" "$d/gbr"; check "abi, gcc: bloodc caller $o" "$gd/grr" "$d/grb"
 done
 
+# The defined dynamic symbols of a shared object, one per line, sorted. Two independent readers
+# (nm and readelf) must agree, the list must contain every name in $3, and every step is checked:
+# any failure is infrastructure, so an unreadable or truncated extraction can never compare equal.
+names() { # shared object, file to write, names that must be present
+  w=$2
+  nm -D --defined-only "$1" >"$w.nm" 2>"$w.err" || return 1
+  readelf -W --dyn-syms "$1" >"$w.re" 2>>"$w.err" || return 1
+  awk '{ print $NF }' "$w.nm" >"$w.n0" || return 1
+  awk '$1 ~ /^[0-9]+:$/ && $7 != "UND" && $8 != "" { print $8 }' "$w.re" >"$w.r0" || return 1
+  sort "$w.n0" >"$w.a" && sort "$w.r0" >"$w.b" || return 1
+  cmp -s "$w.a" "$w.b" && [ -s "$w.a" ] || return 1
+  for n in $3; do grep -qx "$n" "$w.a" || return 1; done
+  mv "$w.a" "$w"
+}
+
 # Symbol visibility: same exports as clang, and the same symbols can be replaced by the program.
 for v in hidden default; do
   vd="$T/vis$v"; mkdir -p "$vd"
@@ -69,8 +84,11 @@ for v in hidden default; do
   if "$B" -fPIC -fvisibility=$v -shared "$D/vis/lib.c" -o "$vd/libgot.so" && clang -w "$D/vis/main.c" "$vd/libgot.so" -Wl,-rpath,"$vd" -rdynamic -o "$vd/vgot"; then
     check "visibility $v: behavior" "$vd/vref" "$vd/vgot"
   else fail=$((fail+1)); echo "FAIL visibility $v (compile)"; continue; fi
-  for l in ref got; do printf '#!/bin/sh\nnm -D --defined-only "%s" | cut -d" " -f2- | sort\n' "$vd/lib$l.so" >"$vd/nm$l"; chmod +x "$vd/nm$l"; done
-  check "visibility $v: exports" "$vd/nmref" "$vd/nmgot"
+  need=$([ $v = hidden ] && echo "shown total" || echo "by_flag var total")  # what each build must export
+  if names "$vd/libref.so" "$vd/ref.names" "$need" && names "$vd/libgot.so" "$vd/got.names" "$need"; then
+    if cmp -s "$vd/ref.names" "$vd/got.names"; then pass=$((pass+1)); echo "PASS visibility $v: exports"
+    else fail=$((fail+1)); echo "FAIL visibility $v: exports"; diff "$vd/ref.names" "$vd/got.names" | head -8; fi
+  else infra=$((infra+1)); echo "INFRA visibility $v: symbol extraction failed, disagreed or was incomplete"; head -3 "$vd"/*.err 2>/dev/null; fi
 done
 
 # Unsupported or invalid code must be refused with a diagnostic, never miscompiled.

@@ -5,11 +5,18 @@
 set -eu
 B=$(realpath "$1"); R=$(cd "$(dirname "$0")/.." && pwd); T=$("$R/tools/pins.py" path sqlite-src); D=$(mktemp -d); chmod 755 "$D"
 mkdir "$D/bld" "$D/fz" "$D/tf"; cd "$D/bld"
-"$T/configure" --disable-shared >cfg.log 2>&1; make sqlite3.c >mk.log 2>&1; make -n testfixture >tf.mk 2>/dev/null; make parse.h opcodes.h fts5.c has_tclsh85 sqlite3.h >>mk.log 2>&1
+"$T/configure" --disable-shared >cfg.log 2>&1; make sqlite3.c >mk.log 2>&1; make -n testfixture >tf.mk 2>/dev/null || { echo "FAIL: cannot list the testfixture build"; exit 1; }; make parse.h opcodes.h fts5.c has_tclsh85 sqlite3.h >>mk.log 2>&1
 O="-DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_ENABLE_MEMSYS5 -I. -I$T/test -I$T/ext/recover -DSQLITE_MAX_MEMORY=50000000 -DSQLITE_PRINTF_PRECISION_LIMIT=1000 -DSQLITE_ENABLE_FTS4 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_GEOPOLY -DSQLITE_ENABLE_DBSTAT_VTAB -DSQLITE_ENABLE_BYTECODE_VTAB -DSQLITE_STRICT_SUBTYPE=1 -DSQLITE_STATIC_RANDOMJSON -DSQLITE_OSS_FUZZ"
 for f in "$T"/test/fuzzcheck.c "$T"/test/ossfuzz.c "$T"/test/vt02.c "$T"/test/fuzzinvariants.c "$T"/ext/recover/dbdata.c "$T"/ext/recover/sqlite3recover.c "$T"/ext/misc/randomjson.c sqlite3.c; do "$B" -c -O2 $O "$f" -o "$D/fz/$(basename "$f" .c).o"; done
 clang "$D"/fz/*.o -o "$D/fuzzcheck" -lm
-for db in "$T"/test/fuzzdata*.db; do "$D/fuzzcheck" --limit-mem 1000M "$db" 2>&1 | tr '\r' '\n' | grep 'errors out'; done
+# Every fuzz database must finish with a result line, and every result line must report zero errors.
+for db in "$T"/test/fuzzdata*.db; do
+  "$D/fuzzcheck" --limit-mem 1000M "$db" >"$D/fz.out" 2>&1 || { echo "FAIL: fuzzcheck exited with an error on $db"; tail -3 "$D/fz.out"; exit 1; }
+  tr '\r' '\n' <"$D/fz.out" >"$D/fz.txt"
+  n=$(grep -c 'errors out' "$D/fz.txt"); z=$(grep -c '^fuzzcheck: 0 errors out of' "$D/fz.txt")
+  [ "$n" -ge 1 ] && [ "$n" = "$z" ] || { echo "FAIL: fuzzcheck reported errors on $db"; grep 'errors out' "$D/fz.txt"; exit 1; }
+  grep 'errors out' "$D/fz.txt"
+done
 python3 - "$D" "$B" <<'P'
 import shlex, subprocess, sys, glob
 D, B = sys.argv[1:]
