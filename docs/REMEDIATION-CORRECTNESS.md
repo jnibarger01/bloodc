@@ -245,3 +245,30 @@ Reviewer B passed with no critical or high findings and raised:
   branch of the BC-03 runtime case, and the run.sh missing-name branch have no direct test. Not changed.
 - **F9 (low):** the compile-timeout test would pass with the process-group kill removed, so the kill is
   unverified by a repository test. Already declared.
+
+## Round 6: installer, fault injection, mutation, sanitizers (candidate `04242d6`)
+
+Evidence is in the evidence tree, not in the repository: `final/mutation/`, `final/sanitizers/`, `ci-container/`.
+
+**Interrupted compilation (item 1).** Unchanged from round 5. The residue limitation below still applies.
+
+**Mutation testing (item 4).** Full harness (conformance, selftest and driver groups): 87 of 87 valid
+non-equivalent mutants killed, starting from 41 of 87. The denominator is fixed by the survey. Four mutants are
+equivalent and excluded, each with a recorded reason: C41 (rows are already inserted in sorted order), C47
+(the later self-check refuses the same state), S12 (the required-name loop fails on an empty list), and T06
+(`run.sh` exits 0 only when both visibility checks pass). Each killed mutant is killed by a test that fails for
+its own fault. The `run.sh` and driver checks are exercised by fault injection (`tests/run_faults.sh`,
+`tests/driver_selftest.sh`): stand-in compilers, clang, gcc and nm misbehave for one input each, and the checks
+must report the status and message they promise.
+
+**Installation (item 6).** `tools/install.sh` installs, upgrades, rolls back and uninstalls, with a manifest of
+owned files. `tests/install_test.sh` runs 14 cases, including a mid-copy failure that must roll back. Usage and
+limits are in `docs/INSTALL.md`.
+
+**Sanitizers (item 7).** Valgrind memcheck on the compiler built in the pinned container: 150 runs, 0 errors;
+on 62 generated programs: 0 errors. Not done: AddressSanitizer and UndefinedBehaviorSanitizer on the compiler
+(`blood build` has no sanitizer flags) and on generated code (the driver does not forward `-fsanitize`).
+
+**Open for this candidate.** The default gate passes on `04242d6` and in the pinned container. Still to run on the
+frozen SHA: the CPython gate, the SQLite gate, the performance repeat, and the independent reviews. The
+test_subprocess failure of CPython on `9dee786` remains unreproduced and is documented as such.
