@@ -180,4 +180,33 @@ The short SQLite workloads and speedtest1 pass for both versions.
 1. CPython fresh comparison not run (denied in this session); `test_subprocess` cause unexplained.
 2. CI host profile (Clang 18.1.3, GCC 13.3.0) not installed; not run.
 3. GitHub Actions not run; no push has been made.
-4. Independent reviewer verdicts: see the review section (added after the review).
+4. Independent reviewer verdicts: see the review rounds section below.
+
+## Review round 1 (frozen at `23bab4b`): BLOCK, both passes
+
+Two isolated reviewers (Pass A Investigator, Pass B Blind Challenger) reviewed `23bab4b` against the
+contract. Neither had seen the other's output or the author's reasoning. Both returned **BLOCK**. Their
+reports are kept here in summary; the findings were re-checked against the source before any change.
+
+| Finding | Raised by | Severity | Disposition |
+|---|---|---|---|
+| A malformed prior cell (for example `pass `) was treated as no history, so `--update` wrote a compile regression | A and B | high | Fixed (`9f3166a`): no usable prior outcome means a refusal is a compile loss and `--update` refuses. Mutation test `test_malformed_prior_cell_with_refusal_is_refused_and_record_kept`. |
+| A dropped row had the same bypass | B | high | Fixed (`9f3166a`). Test `test_dropped_row_with_refusal_is_refused`. |
+| A compiler killed by a signal was recorded as `compiler-crash--11` and judged a runtime change | A and B | high | Fixed (`9f3166a`): reported as `compiler-crash-(128+signal)`, a compile loss. Test `test_signal_killed_compiler_is_a_compile_loss`. |
+| An undefined-behavior row lost its class on a clean rewrite (pre-existing, `991f07f`) | A | medium | Fixed (`9f3166a`). Test `test_undefined_behavior_class_survives_a_clean_rewrite`. |
+| `cpython.sh` archive check ran from the wrong directory, so the earlier logs were overwritten | A and B | high (evidence) | Fixed (`9f3166a`): the directory is entered first; the summary line is required. Checked by simulation; no full CPython run yet. |
+| With several inputs and no `-o`, `-c` or `-S` overwrote a pre-existing output before rejecting the collision | B | medium | Fixed (`b4d0ccb`): outputs are named before any compile. Driver tests `rejected_collision_keeps_outputs` (red on the previous binary). |
+| The sizeof comment misnamed the C11 concept | B | low | Fixed (`b4d0ccb`), comment only. |
+| On SIGINT or SIGTERM the scratch directory under `$TMPDIR` is not removed | A and B | low | **Not fixed, documented.** The compiler has no signal cleanup. Normal exits, failed compiles and failed links are covered. A stale `bloodc-PID-*` directory can remain after a signal. |
+| The origin of BC-05 is undetermined: the candidate changed nothing in the `-E` path | B | low | Recorded as is. The BC-05 cases are guards that passed on `991f07f` too, so they are not red-to-green evidence. |
+
+Reviewer checks that passed and are not changed: the constant-folding edge cases (`INT_MIN / -1`,
+`LONG_MIN / -1`, `%` by `-1`, unsigned division by zero, and narrow signed types); VLA `sizeof` evaluating
+`p++` once for a pointer to a VLA, and leaving a fixed-size operand unevaluated; the `run.sh` extraction
+rejecting a failing readelf, a missing required name, and an empty object; temporary directory fallback
+and cleanup.
+
+### Review round 2
+
+The second round is recorded in the section below once the fresh reviewers have reported on the new
+candidate. Its verdicts apply only to the revision they name.
