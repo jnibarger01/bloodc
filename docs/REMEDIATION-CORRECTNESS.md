@@ -276,10 +276,11 @@ Disclosures about the harness:
   reason and still count as caught.
 
 **Installation (item 6).** `tools/install.sh` installs, upgrades, rolls back and uninstalls, with a manifest of
-owned files. `tests/install_test.sh` runs 17 cases. Review fixes: a failed `--force` install now restores only
-the files it renamed; rollback validates every backup before its first change; `--force` backs up the files it
-replaces; links and directories are refused; `uninstall --dry-run` says "would remove". Usage and limits are in
-`docs/INSTALL.md`.
+owned files. `tests/install_test.sh` runs 22 cases. The rollback model was rewritten after the round-2 review: the
+rollback record is written in full before any file changes; a failed or interrupted install (INT, TERM, HUP)
+restores from it; a successful install replaces the earlier record only at the end; rollback checks every backup
+first and also works for a fresh `--force` install. Usage and limits are in `docs/INSTALL.md`. Known limits: one
+level of rollback; a rollback that fails part way leaves the record in place so that it can be run again.
 
 **Sanitizers (item 7).** Valgrind memcheck on the compiler built in the pinned container from `04242d6`: 150 runs,
 0 errors; on 62 generated programs: 0 errors. Not done: AddressSanitizer and UndefinedBehaviorSanitizer on the
