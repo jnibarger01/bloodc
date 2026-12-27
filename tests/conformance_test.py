@@ -184,10 +184,17 @@ class UndefinedBehavior(Case):
         self.assertEqual(self.record_text(), before, "the undefined-behavior row was rewritten")
 
     def test_runtime_variation_at_both_levels_is_allowed(self):
-        self.record_with_ub()
+        self.write_record(["t_bad", "pass", "pass", "pass", "", ""], ["t_ok", "pass", "pass", "pass", "", ""],
+                          ["t_ub", "pass", "pass", "pass/pass", "undefined-behavior", "unspecified result"])
         self.mode("t_ub", "-O0", "exit48"); self.mode("t_ub", "-O2", "exit48")
+        before = self.record_text()
         code, out = self.run_script()
         self.assertEqual(code, 0, out)
+        self.assertEqual(out.count("note: t_ub"), 2, out)
+        code, out = self.run_script("--update")
+        self.assertEqual(code, 0, out)
+        # The recorded runtime value is kept, in the canonical single-value form.
+        self.assertIn("t_ub\tpass\tpass\tpass\tundefined-behavior\tunspecified result", self.record_text())
 
 
 class Classification(Case):
@@ -322,6 +329,25 @@ class Hardening(Case):
                            capture_output=True, text=True, env={**os.environ, "FAKE_MODES": str(self.modes)}, timeout=600)
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("needs --record", r.stdout + r.stderr)
+        self.assertEqual(self.record_text(), before)
+
+    def test_malformed_prior_cell_with_a_runtime_change_is_refused(self):
+        self.write_record(["t_bad", "pass", "pass", "pass", "", ""], ["t_ok", "pass", "pass", "PASS", "defect", "planted"],
+                          ["t_ub", "pass", "pass", "pass", "", ""])
+        self.mode("t_ok", "-O0", "wrong"); self.mode("t_ok", "-O2", "wrong")
+        before = self.record_text()
+        code, out = self.run_script("--update")
+        self.assertRefused(code, out, "malformed prior runtime change")
+        self.assertEqual(self.record_text(), before)
+
+    def test_update_that_would_fail_its_own_check_is_refused(self):
+        self.write_record(["t_ok", "pass", "pass", "pass", "", ""], ["t_ub", "pass", "pass", "pass", "", ""],
+                          ["t_bad", "pass", "pass", "refused", "defect", ""])
+        self.mode("t_bad", "-O0", "refuse"); self.mode("t_bad", "-O2", "refuse")
+        before = self.record_text()
+        code, out = self.run_script("--update", "--accept-regressions")
+        self.assertRefused(code, out, "update leaving a reasonless row")
+        self.assertIn("would still fail its own check", out)
         self.assertEqual(self.record_text(), before)
 
     def test_undefined_behavior_class_survives_a_clean_rewrite(self):

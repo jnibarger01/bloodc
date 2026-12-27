@@ -25,7 +25,7 @@ every row well formed. Any violation fails the run, even when no outcome changed
 
 --update rewrites the record from this run, atomically, and prints every change.
 """
-import argparse, concurrent.futures as cf, os, pathlib, re, subprocess, sys, tempfile
+import argparse, concurrent.futures as cf, os, pathlib, re, signal, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SUITE = ROOT / ".ext/c-testsuite/tests/single-exec"
@@ -40,11 +40,22 @@ TESTS = 220
 # Tests may shorten this to exercise a compile timeout without waiting a minute.
 COMPILE_TIMEOUT = float(os.environ.get("BLOODC_CONFORMANCE_COMPILE_TIMEOUT", 60))
 
+def run_group(args, timeout, **kw):
+    """Runs a command in its own process group, so a timeout kills the compiler's children too (clang's linker, say)."""
+    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, **kw)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
+        raise
+    return subprocess.CompletedProcess(args, p.returncode, out, err)
+
 def attempt(cc, flags, src, opt):
     with tempfile.TemporaryDirectory() as d:
         exe = os.path.join(d, "t")
         try:
-            c = subprocess.run([*cc, opt, *flags, str(src), "-o", exe, "-lm"], capture_output=True, text=True, timeout=COMPILE_TIMEOUT, cwd=d)
+            c = run_group([*cc, opt, *flags, str(src), "-o", exe, "-lm"], COMPILE_TIMEOUT, text=True, cwd=d)
         except subprocess.TimeoutExpired:
             return "compile-timeout", ""
         if c.returncode:
@@ -53,7 +64,7 @@ def attempt(cc, flags, src, opt):
             code = c.returncode if c.returncode > 0 else 128 - c.returncode
             return "refused" if code == 1 else f"compiler-crash-{code}", err[0].replace(str(src), src.name)
         try:
-            r = subprocess.run([exe], capture_output=True, timeout=20, cwd=d)
+            r = run_group([exe], 20, text=False, cwd=d)
         except subprocess.TimeoutExpired:
             return "run-timeout", ""
         if r.returncode:
@@ -126,6 +137,8 @@ def assess(name, prev, new, cls, bloodc):
             recorded.append(n)
             if not compiled(n):
                 compile_regs.append(f"{name} {lvl}: no usable recorded outcome, now {n}")
+            elif bloodc and n != "pass":
+                runtime_regs.append(f"{name} {lvl}: no usable recorded outcome, now {n}")
             continue
         if prev_l[i] == n:
             recorded.append(n)
@@ -158,7 +171,7 @@ def main():
     p.add_argument("--update", action="store_true")
     p.add_argument("--accept-regressions", action="store_true")
     a = p.parse_args()
-    if a.update and a.suite and a.record == str(RECORD):
+    if a.update and a.suite and pathlib.Path(a.record).resolve() == RECORD.resolve():
         sys.exit("conformance: --update with --suite needs --record; the canonical record is for the canonical suite only")
     a.bloodc = os.path.abspath(a.bloodc)
     suite, record = pathlib.Path(a.suite or SUITE), pathlib.Path(a.record)
@@ -212,6 +225,11 @@ def main():
         if bad:
             print("update refused: unclassified failures; classify them in the record first")
             for b in bad: print("FAIL", b)
+            return 1
+        left = check_rows(rows, expected)
+        if left:
+            print("update refused: the record would still fail its own check")
+            for r in left: print("FAIL record:", r)
             return 1
         write_record(record, rows)
         print(f"record written: {len(rows)} rows")

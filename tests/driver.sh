@@ -74,6 +74,13 @@ fresh dash_m_assembly
 printf '.globl f\nf: ret\n' > a.s
 if TMPDIR="$PWD/missing" "$B" -M a.s >out.txt 2>err.txt; then ok "-M on assembly input works with an unusable TMPDIR"; else bad "-M on assembly input works with an unusable TMPDIR" "$(cat err.txt)"; fi
 
+# -M on assembly input must not touch a user's object of the same name.
+fresh dash_m_keeps_user_object
+printf '.globl f\nf: ret\n' > a.s
+printf SENTINEL > a.o
+"$B" -M a.s >out.txt 2>err.txt
+if [ "$(cat a.o)" = SENTINEL ]; then ok "-M on assembly input keeps a user's a.o"; else bad "-M on assembly input keeps a user's a.o" "a.o is now $(wc -c < a.o) bytes"; fi
+
 # A rejected invocation must not overwrite a pre-existing output, even when the collision is found after
 # an earlier input has been compiled. The outputs are named before any input is compiled.
 fresh rejected_collision_keeps_outputs
