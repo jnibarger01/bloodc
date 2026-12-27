@@ -2,8 +2,8 @@
 /// SPDX-License-Identifier: Apache-2.0
 Package {
     name: "bloodc"
-    version: "0.2.0"
+    version: "0.3.0-dev"
     entry: "bloodc.main"
     toolchain: "0.0.23"
-    caps: [.Fs, .Process, .Env, .Stdio]
+    caps: [.Fs, .Process, .Env, .Stdio, .Clock]
 }

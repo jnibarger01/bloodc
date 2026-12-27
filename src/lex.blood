@@ -204,8 +204,10 @@ priv fn Cc.file_id(mut c: Cc, name: str) -> u32 {
     for i in 0..c.files.len() { if c.files[i] == name { return i.to_u32() } }
     if c.files.len() >= 4095 { return 0 }
     c.files.push(name.clone())
+    c.sys.push(false)
     (c.files.len() - 1).to_u32()
 }
+pub fn Cc.show_warn(c: Cc, w: Warn, how: str) -> str { "${c.files[(w.line >> LINE_BITS).to_u64()]}:${w.line & LINE_MASK}: $how: ${w.msg} [-W${w.kind}]" }
 pub fn Cc.show_err(c: Cc, e: CErr) -> str { "${c.files[(e.line >> LINE_BITS).to_u64()]}:${e.line & LINE_MASK}: error: ${e.msg}" }
 
 /// Splits a pragma into names, numbers and single characters.
@@ -298,6 +300,8 @@ pub fn Cc.lex(mut c: Cc, s: [u8]) fails { CErr } {
                 let e = q + 2
                 while e < j && s[e] != '"' { e += 1 }
                 file = c.file_id(text(s[q + 2..e], line)?)
+                // Flag 3 marks a system header.
+                for k in e..j { if s[k] == '3' && peek(s, k - 1) == ' ' { c.sys[file.to_u64()] = true } }
             }
             if !is_marker { c.pragma(s[i + 1..j], line)? }
             i = j + 1

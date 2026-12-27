@@ -1,0 +1,15 @@
+#!/bin/sh
+# Refuses a push to main unless GitHub's `full-gate` check passed on exactly that commit and main
+# only moves forward. Turn it on in a clone with: git config core.hooksPath .githooks
+#
+# Only an early warning: a ruleset on GitHub enforces this and more (docs/VERIFICATION.md).
+z=0000000000000000000000000000000000000000
+while read -r _ new ref old; do
+  [ "$ref" = refs/heads/main ] || continue
+  [ "$new" != $z ] || { echo "pre-push: main must not be deleted" >&2; exit 1; }
+  if [ "$old" != $z ] && ! git merge-base --is-ancestor "$old" "$new"; then echo "pre-push: main only moves forward; fetch and rebase first" >&2; exit 1; fi
+  repo=$(git remote get-url "$1" | sed -E 's#^.*github\.com[:/]##; s#\.git$##')
+  got=$(gh api "repos/$repo/commits/$new/check-runs?check_name=full-gate" --jq '[.check_runs[] | select(.app.slug == "github-actions")] | sort_by(.started_at) | last | .conclusion // "missing"') || { echo "pre-push: cannot ask GitHub about $new" >&2; exit 1; }
+  [ "$got" = success ] || { echo "pre-push: full-gate is '$got' on $new; open a pull request and let it pass" >&2; exit 1; }
+  echo "pre-push: full-gate passed on $new" >&2
+done

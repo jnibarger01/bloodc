@@ -183,7 +183,9 @@ pub fn Cc.bin(mut c: Cc, k: N, l: u32, r: u32) -> u32 fails { CErr } {
     let is_cmp = k is .Eq | .Ne | .Lt | .Le
     if is_cmp && (ta.k is .Ptr || tb.k is .Ptr) {
         let v = c.ptr(TY_VOID)
-        if ta.is_flt() || tb.is_flt() { fail c.err("invalid operands to comparison") }
+        if !ta.is_scalar() || !tb.is_scalar() || ta.is_flt() || tb.is_flt() { fail c.err("invalid operands to comparison") }
+        if ta.k is .Ptr && tb.k is .Ptr { if !c.meets(ta.base, tb.base) { c.warn("compare-distinct-pointer-types", "comparison of distinct pointer types") } }
+        else if !c.zero(a) && !c.zero(b) { c.warn("int-conversion", "comparison between a pointer and an integer") }
         a = c.cast(a, v)
         b = c.cast(b, v)
         return c.nd(Nd { k, a, b, ty: TY_INT })
@@ -225,12 +227,41 @@ pub fn Cc.assign_init(mut c: Cc, l: u32, r0: u32) -> u32 fails { CErr } {
         if c.unvol(c.at(r).ty) != ty { fail c.err("assignment between different struct types") }
     } else {
         c.convertible(r, ty)?
+        c.check_assign(r, ty, "assignment")
         r = c.cast(r, ty)
     }
     c.nd(Nd { k: .Assign, a: l, b: r, ty })
 }
+/// Whether `n` is a null pointer constant that is written as an integer.
+priv fn Cc.zero(c: Cc, n: u32) -> bool { c.is_null(n) && c.nty(n).is_int() }
+/// Qualifiers of a type, looking through arrays to their elements.
+priv fn Cc.quals(c: Cc, ty: u32) -> (bool, bool) { let t = c.ty(ty); if t.k is .Arr { c.quals(t.base) } else { (t.vol, t.cst) } }
+/// Whether pointers to `a` and `b` may point to the same thing: compatible types, or `void`.
+priv fn Cc.meets(c: Cc, a: u32, b: u32) -> bool {
+    let (x, y) = (c.unvol(a), c.unvol(b))
+    if x == TY_VOID || y == TY_VOID || c.same(x, y) { return true }
+    // The qualifiers of an array are those of its elements, and are checked apart.
+    let (s, t) = (c.ty(x), c.ty(y))
+    s.k is .Arr && t.k is .Arr && (s.n == t.n || s.n == OPEN || t.n == OPEN) && c.meets(s.base, t.base)
+}
+/// Diagnoses what C 6.5.16.1 does not allow in an assignment, argument, return or initializer.
+pub fn Cc.check_assign(mut c: Cc, n: u32, ty: u32, what: str) {
+    let f = c.nty(n)
+    let t = c.ty(ty)
+    if t.k is .Ptr && f.is_int() && !c.zero(n) { c.warn("int-conversion", "$what makes a pointer from an integer without a cast"); return }
+    if f.k is .Ptr && t.is_int() && !(t.k is .Bool) { c.warn("int-conversion", "$what makes an integer from a pointer without a cast"); return }
+    if !(f.k is .Ptr) || !(t.k is .Ptr) { return }
+    if !c.meets(f.base, t.base) {
+        let (x, y) = (c.ty(f.base), c.ty(t.base))
+        if x.k is .Int && y.k is .Int && x.size == y.size && x.rank == y.rank { c.warn("pointer-sign", "$what converts between pointers to integers of different sign") } else { c.warn("incompatible-pointer-types", "$what from an incompatible pointer type") }
+        return
+    }
+    let (a, b) = (c.quals(f.base), c.quals(t.base))
+    if (a.0 && !b.0) || (a.1 && !b.1) { c.warn("discarded-qualifiers", "$what discards '${if a.1 && !b.1 { "const" } else { "volatile" }}' from the type pointed to") }
+}
+
 /// Refuses implicit conversions that have no defined meaning.
-priv fn Cc.convertible(c: Cc, n: u32, ty: u32) fails { CErr } {
+pub fn Cc.convertible(c: Cc, n: u32, ty: u32) fails { CErr } {
     let f = c.nty(n)
     let t = c.ty(ty)
     if t.is_agg() && c.unvol(c.at(n).ty) == c.unvol(ty) { return }
@@ -242,6 +273,9 @@ pub fn Cc.expr(mut c: Cc) -> u32 fails { CErr } {
     while c.eat(P_COMMA) {
         let r = c.assign_expr()?
         r = c.rv(r)
+        // GCC and Clang fold `((void)sizeof(..), 0)`, so it can appear in a constant.
+        let l = if c.at(n).k is .Cast && c.nty(n).k is .Void { c.at(n).a } else { n }
+        if c.at(l).k is .Num && c.at(r).k is .Num { n = r; continue }
         n = c.nd(Nd { k: .Comma, a: n, b: r, ty: c.at(r).ty })
     }
     n
@@ -330,6 +364,7 @@ pub fn Cc.cond(mut c: Cc) -> u32 fails { CErr } {
                 let v = c.qualify(TY_VOID, c.ty(ta.base).vol || c.ty(tb.base).vol, c.ty(ta.base).cst || c.ty(tb.base).cst)
                 c.ptr(v)
             } else {
+                if !c.meets(ta.base, tb.base) { c.warn("incompatible-pointer-types", "pointer types differ in '?:'") }
                 let q = c.qualify(ta.base, c.ty(tb.base).vol, c.ty(tb.base).cst)
                 c.ptr(q)
             }
@@ -554,6 +589,7 @@ priv fn Cc.call(mut c: Cc, f0: u32) -> u32 fails { CErr } {
             let pt = c.prms[(ft.m0 + i).to_u64()].ty
             if c.ty(pt).tu && c.nty(a).is_scalar() { a = c.to_transparent(a, pt)? }
             c.convertible(a, pt)?
+            c.check_assign(a, pt, "argument")
             a = c.cast(a, pt)
         } else {
             if !ft.variadic && !ft.noproto { fail c.err("too many arguments in call") }
@@ -769,3 +805,27 @@ priv fn Cc.builtin(mut c: Cc, nm: str) -> u32 fails { CErr } {
     }
     fail c.err("builtin '$nm' is not supported")
 }
+
+/// What `__has_builtin` says yes to. `__builtin_memcpy` and the like are left out, because they work
+/// only where the library function is declared.
+pub const BUILTINS: [str; 111] = [
+    "__builtin_alloca", "__builtin_assume_aligned", "__builtin_bswap16", "__builtin_bswap32", "__builtin_bswap64", "__builtin_choose_expr",
+    "__builtin_clz", "__builtin_clzl", "__builtin_clzll", "__builtin_constant_p", "__builtin_ctz", "__builtin_ctzl",
+    "__builtin_ctzll", "__builtin_expect", "__builtin_flt_rounds", "__builtin_frame_address", "__builtin_huge_val", "__builtin_huge_valf",
+    "__builtin_inf", "__builtin_inff", "__builtin_nan", "__builtin_nanf", "__builtin_offsetof", "__builtin_popcount",
+    "__builtin_popcountl", "__builtin_popcountll", "__builtin_prefetch", "__builtin_signbit", "__builtin_signbitf", "__builtin_signbitl",
+    "__builtin_trap", "__builtin_types_compatible_p", "__builtin_unreachable", "__builtin_va_arg", "__builtin_va_copy", "__builtin_va_end",
+    "__builtin_va_start", "__builtin_add_overflow", "__builtin_sub_overflow", "__builtin_mul_overflow", "__builtin_sadd_overflow", "__builtin_saddl_overflow",
+    "__builtin_saddll_overflow", "__builtin_uadd_overflow", "__builtin_uaddl_overflow", "__builtin_uaddll_overflow", "__builtin_ssub_overflow", "__builtin_ssubl_overflow",
+    "__builtin_ssubll_overflow", "__builtin_usub_overflow", "__builtin_usubl_overflow", "__builtin_usubll_overflow", "__builtin_smul_overflow", "__builtin_smull_overflow",
+    "__builtin_smulll_overflow", "__builtin_umul_overflow", "__builtin_umull_overflow", "__builtin_umulll_overflow", "__atomic_always_lock_free", "__atomic_clear",
+    "__atomic_compare_exchange", "__atomic_compare_exchange_n", "__atomic_exchange", "__atomic_exchange_n", "__atomic_is_lock_free", "__atomic_load",
+    "__atomic_load_n", "__atomic_signal_fence", "__atomic_store", "__atomic_store_n", "__atomic_test_and_set", "__atomic_thread_fence",
+    "__atomic_fetch_add", "__atomic_fetch_sub", "__atomic_fetch_and", "__atomic_fetch_or", "__atomic_fetch_xor", "__atomic_add_fetch",
+    "__atomic_sub_fetch", "__atomic_and_fetch", "__atomic_or_fetch", "__atomic_xor_fetch", "__c11_atomic_compare_exchange_strong", "__c11_atomic_compare_exchange_weak",
+    "__c11_atomic_exchange", "__c11_atomic_init", "__c11_atomic_is_lock_free", "__c11_atomic_load", "__c11_atomic_signal_fence", "__c11_atomic_store",
+    "__c11_atomic_thread_fence", "__c11_atomic_fetch_add", "__c11_atomic_fetch_sub", "__c11_atomic_fetch_and", "__c11_atomic_fetch_or", "__c11_atomic_fetch_xor",
+    "__sync_bool_compare_and_swap", "__sync_lock_release", "__sync_lock_test_and_set", "__sync_synchronize", "__sync_val_compare_and_swap", "__sync_fetch_and_add",
+    "__sync_fetch_and_sub", "__sync_fetch_and_and", "__sync_fetch_and_or", "__sync_fetch_and_xor", "__sync_add_and_fetch", "__sync_sub_and_fetch",
+    "__sync_and_and_fetch", "__sync_or_and_fetch", "__sync_xor_and_fetch",
+]

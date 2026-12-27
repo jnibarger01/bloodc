@@ -4,8 +4,8 @@ A C compiler written in [Blood](https://github.com/anomalyco/blood). It compiles
 3.46.0 and 3.51.3 and unmodified CPython 3.15.3 for x86-64 Linux.
 
 ```
-C source -> clang -E -> lex -> parse + types -> BCIR -> verify -> LLVM IR -> clang -c -> object
-                        └────────────── BloodC ──────────────┘
+C source -> preprocess -> lex -> parse + types -> BCIR -> verify -> LLVM IR -> clang -c -> object
+            └────────────────────── BloodC ───────────────────────┘
 ```
 
 BloodC implements a large subset of C11 with many GNU extensions. **It is not a conforming C
@@ -16,10 +16,12 @@ what is refused, and what the evidence is.
 
 ```sh
 blood build -o build/bloodc
-build/bloodc -O2 hello.c -o hello     # also -c, -S (LLVM IR), -E, -v
+build/bloodc -O2 hello.c -o hello     # also -c, -S (LLVM IR), -E, -MD, -v
 ```
 
 It needs the exact tool versions in `toolchain.toml`; `tools/pins.py doctor` checks them.
+[What BloodC still needs from others](docs/COMPATIBILITY.md#what-bloodc-still-needs-from-others)
+lists where Clang is used. There is no debug information yet: `-g` is accepted and ignored.
 
 ## Test
 
@@ -34,6 +36,10 @@ It needs the exact tool versions in `toolchain.toml`; `tools/pins.py doctor` che
 | `tests/run.sh` | Programs, exports and struct passing match Clang; unsupported code is refused |
 | `tests/conformance.py` | c-testsuite results match the reviewed record, case by case |
 | `tests/fuzz.py`, `tests/fuzz_layout.py` | Random programs match Clang and GCC, also across an object boundary |
+| `tests/fuzz_ms.py` | `ms_struct` layouts match GCC and Clang, or are refused where those two disagree |
+| `tests/preprocess.py`, `tests/fuzz_macros.py` | The preprocessor gives the tokens, and the LLVM IR, that `clang -E` leads to |
+| `tests/deps.py` | Dependency files equal Clang's byte for byte, and `make` rebuilds what it should |
+| `tests/diagnostics.py` | Warnings are on the same lines as Clang's |
 | `tests/sqlite.sh`, `tests/sqlite_full.sh` | SQLite's workloads and its own suites |
 | `tests/cpython.sh` | CPython builds, and fails no test file that a Clang build passes |
 
@@ -44,6 +50,7 @@ When a fuzz seed fails, `tests/fuzz.py --emit SEED` prints the program and `tool
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it works and why
 - [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md): features, platforms, conformance results
 - [docs/CPYTHON.md](docs/CPYTHON.md): what compiling CPython takes
+- [docs/VERIFICATION.md](docs/VERIFICATION.md): the gate on three machines, and how they differ
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md): measured against Clang and GCC
 - [ROADMAP.md](ROADMAP.md) and [WORKBOARD.md](WORKBOARD.md): where it goes next
 

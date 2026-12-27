@@ -21,8 +21,17 @@ S=.ext/sqlite-3-51-3/sqlite3/sqlite3.c; D=$(mktemp -d)
 build/bloodc -S -DSQLITE_THREADSAFE=0 $S -o "$D/1.ll"; build/bloodc -S -DSQLITE_THREADSAFE=0 $S -o "$D/2.ll"; cmp "$D/1.ll" "$D/2.ll"; echo "ok   same input, same LLVM IR"
 step "regression tests"; tests/run.sh build/bloodc
 step "c-testsuite"; tests/conformance.py
+step "warnings on the same lines as Clang"; tests/diagnostics.py; tests/diagnostics.py .ext/sqlite-3-51-3/sqlite3/sqlite3.c
 step "differential fuzzing, seeds 1..400"; tests/fuzz.py --start 1 --count 400
 step "layout and ABI fuzzing, seeds 1..200"; tests/fuzz_layout.py --start 1 --count 200
+step "Microsoft layout fuzzing, 8000 structs"; tests/fuzz_ms.py --start 1 --count 200
+step "dependency files"; tests/deps.py
+step "own preprocessor: system headers, SQLite, 1500 macro fuzz seeds"
+tests/preprocess.py --headers --most 5000
+for f in .ext/sqlite-3-46-0 .ext/sqlite-3-51-3; do tests/preprocess.py $f/sqlite3/sqlite3.c -DSQLITE_THREADSAFE=0; done
+tests/fuzz_macros.py --start 1 --count 1500
+step "regression tests with Clang's preprocessor"
+W=$(mktemp); printf '#!/bin/sh\nexec "%s" -fpreprocessor=clang "$@"\n' "$PWD/build/bloodc" >"$W"; chmod +x "$W"; tests/run.sh "$W" | grep -v '^PASS'
 step "SQLite"
 tests/sqlite.sh build/bloodc .ext/sqlite-3-46-0/sqlite3 .ext/sqlite-src/test/speedtest1.c
 tests/sqlite.sh build/bloodc .ext/sqlite-3-51-3/sqlite3 .ext/sqlite-src/test/speedtest1.c
@@ -32,5 +41,8 @@ if [ "$PART" = sqlite ] || [ "$PART" = --full ]; then
 fi
 if [ "$PART" = cpython ] || [ "$PART" = --full ]; then
   step "CPython"; tools/pins.py fetch cpython; tests/cpython.sh build/bloodc
+  step "own preprocessor: every C file CPython compiles"
+  N=.ext/cpython-gate/bloodc-$(sha256sum build/bloodc | cut -c1-12); tests/preprocess.py --make-log "$N/make.log" --cwd "$N"
+  step "no false alarms in CPython"; tests/diagnostics.py --make-log "$N/make.log" --cwd "$N"
 fi
 printf '\nCI PASS (%s)\n' "$PART"

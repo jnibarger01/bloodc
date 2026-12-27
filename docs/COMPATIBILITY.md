@@ -9,7 +9,7 @@ shown to work and what is known not to.
 | | Status |
 |---|---|
 | x86-64 Linux, glibc 2.39, Clang 18.1.3, GCC 13.3 | Every gate runs here |
-| x86-64 Linux, glibc 2.44, Clang 23.1.7, GCC 16.2.1 | Builds, and `tests/run.sh` passes. The other gates have not run here |
+| x86-64 Linux, glibc 2.44, Clang 23.1.7, GCC 16.2.1 | Every gate has passed here too; see [VERIFICATION.md](VERIFICATION.md) |
 | arm64, musl, macOS, Windows, 32-bit | Not supported |
 
 ## Language
@@ -23,11 +23,53 @@ shown to work and what is known not to.
 | `_Atomic`, `<stdatomic.h>`, `__atomic_*`, `__sync_*` | Works for integers and pointers up to 8 bytes. Floats load and store only. Larger types are refused |
 | Wide, `u8`, `u` and `U` literals | Works |
 | `long double` | x87. Hexadecimal `long double` literals are refused |
-| Bit-fields | Works, including `ms_struct`. Also in packed and `#pragma pack` structs. Refused when over-aligned, or on a typedef with changed alignment |
+| Bit-fields | Works, including `ms_struct`. Also in packed and `#pragma pack` structs. Refused when over-aligned, on a typedef with changed alignment, or where GCC and Clang disagree about `ms_struct` with packing and BloodC could match neither |
 | `_Complex` | Refused |
 | K&R function definitions | Refused |
 | Enums wider than 32 bits | Refused |
 | C23 | Not attempted |
+
+## Warnings
+
+BloodC warns about implicit conversions between incompatible pointers, or that drop `const` or
+`volatile`; about mixing pointers and integers; about comparing or choosing between distinct pointer
+types; and about returning a value from a `void` function. It warns on the same lines as Clang 18 in
+`tests/c/diag` and nowhere in the C files of SQLite and CPython. Conflicting redeclarations, and
+jumps into the scope of a variable-length array, are errors. `-w`, `-Werror`, `-Werror=NAME` and
+`-Wno-NAME` work for these warnings.
+
+## Preprocessor
+
+BloodC has its own, and it is the default. `-fpreprocessor=clang` selects `clang -E` instead.
+`tests/preprocess.py` and `tests/fuzz_macros.py` compare the two. `__has_builtin`, `__has_attribute`
+and `__has_feature` answer for BloodC.
+
+Dependency files: `-MD`, `-MMD`, `-M`, `-MM`, `-MF`, `-MT`, `-MQ`, `-MP` and the `-Wp,-MD,FILE` form.
+`-MG` is refused, and so are several inputs that would share one dependency file. `CPATH`,
+`C_INCLUDE_PATH` and `SOURCE_DATE_EPOCH` work as in Clang. 0.2.0 named the dependency file and its
+target wrongly when `-o` was given, so `make` could miss a changed header.
+
+`-undef` and dialects newer than C17 still go to `clang -E`. A C23 dialect changes only the
+preprocessor; the language stays C11.
+
+## Debugging
+
+**There is no debug information.** `-g` is accepted and ignored without a message, so gdb and lldb
+show no source lines, variables or types, only function names. CPython's `test_gdb` fails for this
+reason, and it is the only test file that the gate allows to fail. `-fno-omit-frame-pointer` works, so
+profilers and backtraces can walk the stack. Line tables are roadmap 3.
+
+## What BloodC still needs from others
+
+| Needed for | From | Until |
+|---|---|---|
+| Optimizing, machine code, assembling, `.s` and `.S` files | Clang | Roadmap 6 decides |
+| Linking, startup files, `libgcc` for 128-bit division | Clang's driver and what it finds | The same |
+| `<stddef.h>`, `<stdarg.h>`, `<limits.h>` and the other freestanding headers | Clang's resource directory, which BloodC asks for on each run | Own headers are on the workboard |
+| `-undef`, `-std=c23` and newer | `clang -E` | Not planned |
+| The C library and its headers | glibc | Not planned |
+| Building BloodC | Blood 0.0.23 and Clang | Not planned |
+| Running the tests | Python 3, GCC, make, and Tcl for SQLite | Not planned |
 
 ## GNU extensions
 
@@ -44,9 +86,9 @@ shown to work and what is known not to.
 
 ## Accepted, but a conforming compiler must diagnose them
 
-- Conversions between unrelated pointer types, and conversions that drop `const`
-- Redeclaring a function with different parameter types
-- Jumping into the scope of a variable-length array
+- Conversions between a function pointer and `void *`
+- `extern` and `static` disagreements that go through a block scope
+- An unknown number of others: no suite that tests rejection has been run yet (roadmap 2)
 
 ## Behavior that C leaves open
 

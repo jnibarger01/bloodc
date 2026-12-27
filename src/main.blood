@@ -3,13 +3,15 @@
 namespace bloodc
 
 /// Kept in step with package.blood.
-priv const VERSION: str = "0.2.0"
+priv const VERSION: str = "0.3.0-dev"
 priv const USAGE: str = """
     usage: bloodc [options] file...
       -o FILE          output path
       -c               compile to objects, do not link
       -S               print LLVM IR instead of an object
       -E               stop after preprocessing
+      -MD -MMD         also write a make dependency file (-MF FILE, -MT or -MQ TARGET, -MP)
+      -M -MM           only list the dependencies
       -O0 .. -O3       LLVM optimization level (default -O0)
       -std=STD         C dialect for the preprocessor (default gnu11)
       -D -U -I -include -isystem   passed to the preprocessor
@@ -30,15 +32,30 @@ priv fn run(argv: Vec<str>, verbose: bool) -> str needs { std.sys.Process, std.s
     }
 }
 
-/// Compiles preprocessed C to LLVM IR.
-pub fn translate(src: [u8], opt: bcir.llvm.Options) -> std.bytes.Bytes fails { Diag } {
+/// Which warnings to show, and which are errors. `none` is `-w`.
+pub struct Warnings { none: bool = false, all_errors: bool = false, off: Vec<str> = [], errors: Vec<str> = [] }
+priv fn listed(v: Vec<str>, s: str) -> bool { for x in v { if x == s { return true } }; false }
+/// Compiles preprocessed C to LLVM IR. Also returns the warnings as text.
+pub fn translate_with(src: [u8], opt: bcir.llvm.Options, w: Warnings) -> (std.bytes.Bytes, Vec<str>) fails { Diag } {
     let c = Cc.new()
     try { c.lex(src)?; c.unit()? } catch { e => { let m = c.show_err(e); fail Diag { text: m } } }
-    bcir.llvm.emit(c.m, opt)
+    let shown: Vec<str> = []
+    let stop = false
+    for x in c.warnings {
+        if w.none || listed(w.off, x.kind) { continue }
+        let bad = w.all_errors || listed(w.errors, x.kind)
+        if bad { stop = true }
+        shown.push(c.show_warn(x, if bad { "error" } else { "warning" }))
+    }
+    if stop { fail Diag { text: std.text.join(shown, "\n") } }
+    (bcir.llvm.emit(c.m, opt), shown)
 }
 pub struct Diag { text: str }
 
-priv struct Opts { out: str, inputs: Vec<str>, pp: Vec<str>, ld: Vec<str>, opt: str, std: str, c: bool, s: bool, e: bool, v: bool, version: bool, fp: bool, pic: bool, hidden: bool }
+priv struct Opts { out: str, inputs: Vec<str>, pp: Vec<str>, ld: Vec<str>, opt: str, std: str, c: bool, s: bool, e: bool, v: bool, version: bool, fp: bool, pic: bool, hidden: bool, own_cpp: bool, w: Warnings, d: Deps }
+
+/// Dependency output. `only` is -M and -MM; `users` leaves out system headers, as -MM and -MMD do.
+priv struct Deps { on: bool = false, only: bool = false, users: bool = false, phony: bool = false, file: str = "", targets: Vec<str> = [] }
 
 /// Flags that ask for what BloodC already does, or that only tune optimization or debugging.
 priv fn ignorable(x: str) -> bool {
@@ -46,8 +63,30 @@ priv fn ignorable(x: str) -> bool {
     false
 }
 
-priv fn parse_args(a: Vec<str>) -> Opts fails { Fail } {
-    let o = Opts { out: "", inputs: [], pp: [], ld: [], opt: "-O0", std: "-std=gnu11", c: false, s: false, e: false, v: false, version: false, fp: false, pic: false, hidden: false }
+/// Clang's names for warnings that BloodC calls what GCC does.
+priv fn warning(s: str) -> str { if s == "incompatible-pointer-types-discards-qualifiers" { "discarded-qualifiers" } else { s.clone() } }
+
+/// Replaces `-Wp,A,B` and `-Xpreprocessor A` with the options in them.
+priv fn flatten(a: Vec<str>) -> Vec<str> {
+    let r: Vec<str> = []
+    for x in a {
+        if x == "-Xpreprocessor" { continue }
+        if !x.starts_with("-Wp,") { r.push(x.clone()); continue }
+        let dep = false
+        let list = x[4..x.len()].clone()
+        for y in list.split(",") {
+            // Here `-MD` and `-MMD` are followed by their file.
+            if dep && !y.starts_with("-") { r.push("-MF") }
+            dep = y == "-MD" || y == "-MMD"
+            r.push(y.clone())
+        }
+    }
+    r
+}
+
+priv fn parse_args(raw: Vec<str>) -> Opts fails { Fail } {
+    let a = flatten(raw)
+    let o = Opts { out: "", inputs: [], pp: [], ld: [], opt: "-O0", std: "-std=gnu11", c: false, s: false, e: false, v: false, version: false, fp: false, pic: false, hidden: false, own_cpp: true, w: Warnings {}, d: Deps {} }
     let i: u64 = 0
     while i < a.len() {
         let x = a[i].clone()
@@ -57,18 +96,33 @@ priv fn parse_args(a: Vec<str>) -> Opts fails { Fail } {
             if i >= a.len() { fail Fail.Msg("bloodc: $x needs an argument") }
             let y = a[i].clone()
             i += 1
-            if x == "-o" { o.out = y } else if x == "-L" || x == "-Xlinker" { o.ld.push(x); o.ld.push(y) } else { o.pp.push(x); o.pp.push(y) }
+            if x == "-o" { o.out = y } else if x == "-MF" { o.d.file = y } else if x == "-MT" { o.d.targets.push(y) } else if x == "-MQ" { o.d.targets.push(deps.quote(y)) } else if x == "-L" || x == "-Xlinker" { o.ld.push(x); o.ld.push(y) } else { o.pp.push(x); o.pp.push(y) }
         }
         else if x == "-O" { o.opt = "-O1" }
         else if x.starts_with("-O") { o.opt = x }
         else if x.starts_with("-std=") { o.std = x }
         else if x.starts_with("-D") || x.starts_with("-U") || x.starts_with("-I") { o.pp.push(x) }
         else if x.starts_with("-l") || x.starts_with("-L") || x.starts_with("-Wl,") || x == "-pthread" || x == "-static" || x == "-rdynamic" || x == "-pie" || x == "-no-pie" || x == "-s" || x == "-shared" || x.starts_with("-fuse-ld=") || x.ends_with(".o") || x.ends_with(".a") || x.ends_with(".so") { o.ld.push(x) }
-        else if x.starts_with("-W") || x == "-w" || x.starts_with("-g") || x == "-pipe" || x == "-pedantic" { continue }
-        else if x == "-MD" || x == "-MMD" || x == "-MP" || x == "-nostdinc" || x == "-undef" { o.pp.push(x) }
+        else if x == "-w" { o.w.none = true }
+        else if x == "-Werror" { o.w.all_errors = true }
+        else if x.starts_with("-Werror=") { let k = x[8..x.len()].clone(); o.w.errors.push(warning(k)) }
+        else if x.starts_with("-Wno-") && !x.starts_with("-Wno-error") { let k = x[5..x.len()].clone(); o.w.off.push(warning(k)) }
+        else if x.starts_with("-Wa,") { fail Fail.Msg("bloodc: '$x' is not supported") }
+        else if x.starts_with("-W") || x.starts_with("-g") || x == "-pipe" || x == "-pedantic" { continue }
+        else if x == "-MD" { o.d.on = true }
+        else if x == "-MMD" { o.d.on = true; o.d.users = true }
+        else if x == "-M" { o.d.on = true; o.d.only = true }
+        else if x == "-MM" { o.d.on = true; o.d.only = true; o.d.users = true }
+        else if x == "-MP" { o.d.phony = true }
+        else if x.starts_with("-MF") { o.d.file = x[3..x.len()].clone() }
+        else if x.starts_with("-MT") { o.d.targets.push(x[3..x.len()].clone()) }
+        else if x.starts_with("-MQ") { let y = x[3..x.len()].clone(); let q = deps.quote(y); o.d.targets.push(q.clone()) }
+        else if x == "-nostdinc" || x == "-undef" { o.pp.push(x) }
         else if x == "-fno-omit-frame-pointer" { o.fp = true }
         else if x == "-fomit-frame-pointer" { o.fp = false }
         else if x == "-fPIC" || x == "-fpic" { o.pic = true; o.pp.push(x) }
+        else if x == "-fpreprocessor=own" { o.own_cpp = true }
+        else if x == "-fpreprocessor=clang" { o.own_cpp = false }
         else if x == "-fvisibility=hidden" { o.hidden = true }
         else if x == "-fvisibility=default" { o.hidden = false }
         else if ignorable(x) { continue }
@@ -79,7 +133,125 @@ priv fn parse_args(a: Vec<str>) -> Opts fails { Fail } {
     if o.version { return o }
     if o.inputs.len() == 0 && o.ld.len() == 0 { fail Fail.Msg(USAGE) }
     if o.out.len() != 0 && (o.c || o.s || o.e) && o.inputs.len() > 1 { fail Fail.Msg("bloodc: -o with several inputs needs a link step") }
+    if !o.d.on && (o.d.file.len() != 0 || o.d.targets.len() != 0 || o.d.phony) { fail Fail.Msg("bloodc: -MF, -MT, -MQ and -MP need -M, -MM, -MD or -MMD") }
+    if o.d.on && o.inputs.len() > 1 && (o.d.file.len() != 0 || o.d.targets.len() != 0 || o.out.len() != 0) { fail Fail.Msg("bloodc: several inputs would share one dependency file or target") }
     o
+}
+
+/// What our preprocessor does not have: `-undef`, and dialects without a known `__STDC_VERSION__`.
+priv fn needs_clang(o: Opts) -> bool { for x in o.pp { if x == "-undef" { return true } }; std_version(o.std) is .None }
+/// The value of `__STDC_VERSION__`; C90 has none.
+priv fn std_version(s: str) -> Option<str> {
+    for e in [("89", ""), ("90", ""), ("99", "199901L"), ("11", "201112L"), ("17", "201710L"), ("18", "201710L")] { if s.ends_with(e.0) { return .Some(e.1.clone()) } }
+    .None
+}
+
+/// Where the dependency rule for `f` goes, and its targets. The rules are Clang's.
+priv fn dep_paths(o: Opts, f: str) -> (str, Vec<str>) {
+    let file = o.d.file.clone()
+    if file.len() == 0 { file = if o.d.only { if o.out.len() != 0 { o.out.clone() } else { "-" } } else if o.out.len() != 0 && !o.e { "${without_ext(o.out)}.d" } else { "${stem(f)}.d" } }
+    let targets = o.d.targets.clone()
+    if targets.len() == 0 { targets.push(deps.quote(if o.out.len() != 0 && !o.d.only { o.out } else { "${stem(f)}.o" })) }
+    (file, targets)
+}
+priv fn without_ext(p: str) -> str {
+    let slash = match (try p.rfind("/")).ok() { .Some(i) => i + 1, .None => 0 }
+    match (try p.rfind(".")).ok() { .Some(i) => if i >= slash { p[0..i].clone() } else { p.clone() }, .None => p.clone() }
+}
+/// The same, as options for Clang.
+priv fn dep_options(o: Opts, f: str) -> Vec<str> {
+    if !o.d.on { return [] }
+    let (file, targets) = dep_paths(o, f)
+    let r: Vec<str> = [if o.d.only { if o.d.users { "-MM" } else { "-M" } } else if o.d.users { "-MMD" } else { "-MD" }, "-MF", file]
+    for t in targets { r.push("-MT"); r.push(t.clone()) }
+    if o.d.phony { r.push("-MP") }
+    r
+}
+
+/// Runs our own preprocessor on `f`.
+priv fn own_cpp(f: str, o: Opts) -> str needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Fail } {
+    let quoted: Vec<str> = []
+    let dirs: Vec<str> = []
+    let system: Vec<str> = []
+    let after: Vec<str> = []
+    let first: Vec<str> = []
+    let nostdinc = false
+    let iso = o.std.starts_with("-std=c") || o.std.starts_with("-std=iso")
+    let version = std_version(o.std) ?? ""
+    let pre = std.bytes.Bytes.with_capacity(16384)
+    for m in PREDEF { pre.push_str("#define $m\n") }
+    pre.push_str("#define __BLOODC__ 1\n#define __VERSION__ \"BloodC $VERSION\"\n#define __pic__ 2\n#define __PIC__ 2\n")
+    if !o.pic { pre.push_str("#define __pie__ 2\n#define __PIE__ 2\n") }
+    if version != "" { pre.push_str("#define __STDC_VERSION__ $version\n") }
+    if iso { pre.push_str("#define __STRICT_ANSI__ 1\n") } else { pre.push_str("#define linux 1\n#define unix 1\n") }
+    let i: u64 = 0
+    while i < o.pp.len() {
+        let x = o.pp[i].clone()
+        i += 1
+        if x == "-fPIC" || x == "-fpic" { continue }
+        if x == "-nostdinc" { nostdinc = true; continue }
+        let split = x == "-D" || x == "-U" || x == "-I" || x == "-include" || x == "-isystem" || x == "-iquote" || x == "-idirafter"
+        let v = if split { i += 1; o.pp[i - 1].clone() } else { x[2..x.len()].clone() }
+        if x == "-include" { first.push(v) } else if x == "-isystem" { system.push(v) } else if x == "-iquote" { quoted.push(v) } else if x == "-idirafter" { after.push(v) } else if x.starts_with("-I") { dirs.push(v) } else if x.starts_with("-U") { pre.push_str("#undef $v\n") } else {
+            match (try v.find("=")).ok() { .Some(k) => pre.push_str("#define ${v[0..k]} ${v[k + 1..v.len()]}\n"), .None => pre.push_str("#define $v 1\n") }
+        }
+    }
+    // As in GCC and Clang, CPATH acts like a last -I and C_INCLUDE_PATH like a last -isystem.
+    if std.sys.Env.var("CPATH") is .Some(v) && v.len() != 0 { for d in v.split(":") { dirs.push(if d.len() == 0 { "." } else { d.clone() }) } }
+    if std.sys.Env.var("C_INCLUDE_PATH") is .Some(v) && v.len() != 0 { for d in v.split(":") { system.push(if d.len() == 0 { "." } else { d.clone() }) } }
+    if !nostdinc {
+        // The freestanding headers (<stddef.h>, <stdarg.h> and so on) are still Clang's.
+        let r = run(["clang", "-print-resource-dir"], o.v)?
+        system.push("${r.trim()}/include")
+        for d in ["/usr/local/include", "/usr/include/x86_64-linux-gnu", "/usr/include"] { system.push(d.clone()) }
+    }
+    for d in after { system.push(d.clone()) }
+    let path = search_path(quoted, dirs, system)
+    let builtins: Vec<str> = []
+    for b in BUILTINS { builtins.push(b.clone()) }
+    let when = build_time()?
+    let r = try { cpp.preprocess(f, cpp.Config { dirs: path.0, quoted: path.1, system: path.2, prelude: pre.to_str() ?? "", first, builtins, attributes: attributes(), features: ["attribute_deprecated_with_message", "attribute_unavailable_with_message", "c_alignas", "c_alignof", "c_atomic", "c_generic_selections", "c_static_assert", "c_thread_local"], iso, date: when.0, time: when.1 })? } catch { cpp.Err { file, line, msg } => fail Fail.Msg("$file:$line: error: $msg") }
+    for w in r.warnings { std.sys.Stdio.eprintln("${w.file}:${w.line}: warning: ${w.msg}") }
+    if o.d.on {
+        let (file, targets) = dep_paths(o, f)
+        let names: Vec<str> = []
+        let had: Map<str, bool> = Map.new()
+        for x in r.files { if !(o.d.users && x.system) && had.lookup(x.path) is .None { had.insert(x.path.clone(), true); names.push(x.path.clone()) } }
+        let text = deps.rule(targets, names, o.d.phony)
+        try { if file == "-" { std.sys.Stdio.write_out(text)? } else { std.sys.Fs.write_atomic(file, std.bytes.of_str(text))? } } catch { _ => fail Fail.Msg("bloodc: cannot write $file") }
+    }
+    r.text.to_str() ?? { fail Fail.Msg("bloodc: internal: preprocessed text is not UTF-8") }
+}
+
+/// The real path of `d`, or "" if there is no such directory.
+priv fn real(d: str) -> str needs { std.sys.Fs } { (try std.sys.Fs.resolve(d)).ok() ?? "" }
+/// Joins the three lists. Directories that do not exist are dropped, and so are repeats. When one
+/// is both a user's and a system directory, the system entry stays, as in GCC and Clang.
+priv fn search_path(quoted: Vec<str>, dirs: Vec<str>, system: Vec<str>) -> (Vec<str>, u64, u64) needs { std.sys.Fs } {
+    let sys_ids: Vec<str> = []
+    let sys: Vec<str> = []
+    for d in system { let k = real(d); if k != "" && !listed(sys_ids, k) { sys_ids.push(k); sys.push(d.clone()) } }
+    let r: Vec<str> = []
+    let ids: Vec<str> = []
+    for d in quoted { let k = real(d); if k != "" && !listed(ids, k) { ids.push(k); r.push(d.clone()) } }
+    let n = r.len()
+    ids = sys_ids
+    for d in dirs { let k = real(d); if k != "" && !listed(ids, k) { ids.push(k); r.push(d.clone()) } }
+    let first = r.len()
+    for d in sys { r.push(d.clone()) }
+    (r, n, first)
+}
+
+priv fn two_wide(n: u64, pad: str) -> str { if n < 10 { "$pad$n" } else { "$n" } }
+/// `__DATE__` and `__TIME__`. SOURCE_DATE_EPOCH replaces the clock, for builds that must repeat.
+priv fn build_time() -> (str, str) needs { std.sys.Env, std.sys.Clock } fails { Fail } {
+    let t = if std.sys.Env.var("SOURCE_DATE_EPOCH") is .Some(v) {
+        let n = (try std.num.parse_i64(v)).ok() ?? -1
+        if n < 0 || n > 9_000_000_000 { fail Fail.Msg("bloodc: SOURCE_DATE_EPOCH is not a time in seconds: '$v'") }
+        std.time.utc(std.time.Timestamp { ns: n * 1_000_000_000 })
+    } else { let now = std.sys.Clock.wall(); try { std.time.local(now)? } catch { std.sys.IoError { .. } => std.time.utc(now) } }
+    let (d, c) = (t.date, t.time)
+    ("${std.time.month_short(d.month)} ${two_wide(d.day.to_u64(), " ")} ${d.year}", "${two_wide(c.hour.to_u64(), "0")}:${two_wide(c.minute.to_u64(), "0")}:${two_wide(c.second.to_u64(), "0")}")
 }
 
 priv fn stem(p: str) -> str {
@@ -88,7 +260,7 @@ priv fn stem(p: str) -> str {
     base[0..base.len() - 2].clone()
 }
 
-priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { Fail, std.sys.IoError } {
+priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Fail, std.sys.IoError } {
     let o = parse_args(std.os.args())?
     if o.version { std.sys.Stdio.write_out("bloodc $VERSION (C11 subset, x86_64-unknown-linux-gnu, LLVM backend via clang)\n")?; return }
     let objs: Vec<str> = []
@@ -101,10 +273,12 @@ priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } f
             let obj = if o.c && o.out.len() != 0 { o.out.clone() } else if o.out.len() != 0 { "${o.out}.${stem(f)}.o" } else { "${stem(f)}.o" }
             let cc: Vec<str> = ["clang", "-c"]
             for x in o.pp { cc.push(x.clone()) }
+            if f.ends_with(".S") { for x in dep_options(o, f) { cc.push(x.clone()) } }
             cc.push(f.clone())
             cc.push("-o")
             cc.push(obj.clone())
-            let _ = run(cc, o.v)?
+            std.sys.Stdio.write_out(run(cc, o.v)?)?
+            if o.d.only { continue }
             if !o.c { temps.push(obj.clone()) }
             objs.push(obj)
             continue
@@ -112,13 +286,19 @@ priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } f
         if f.ends_with(".i") { src = try { std.sys.Fs.read_text(f)? } catch { _ => fail Fail.Msg("bloodc: cannot read $f") } } else {
             // Only advertise what this compiler implements. Claiming to be Clang makes glibc use
             // _Float128, and vector types are not supported either.
+            if o.own_cpp && !needs_clang(o) { src = own_cpp(f, o)? } else {
             let argv: Vec<str> = ["clang", "-E", o.std.clone(), "-U__SIZEOF_FLOAT128__", "-U__FLOAT128__", "-U__clang__", "-U__clang_major__", "-U__clang_minor__", "-U__clang_patchlevel__", "-U__clang_version__", "-U__MMX__", "-U__SSE__", "-U__SSE2__", "-U__SSE_MATH__", "-U__SSE2_MATH__", "-D__BLOODC__=1", "-U__VERSION__", "-D__VERSION__=\"BloodC $VERSION\""]
             for x in o.pp { argv.push(x.clone()) }
+            for x in dep_options(o, f) { argv.push(x.clone()) }
             argv.push(f.clone())
             src = run(argv, o.v)?
+            }
         }
-        if o.e { std.sys.Stdio.write_out(src)?; continue }
-        let ll = try { translate(src, bcir.llvm.Options { pic: o.pic, frame_pointer: o.fp, hidden: o.hidden })? } catch { Diag { text } => fail Fail.Msg(text.clone()) }
+        if o.d.only { std.sys.Stdio.write_out(if needs_clang(o) || !o.own_cpp { src } else { "" })?; continue }
+        if o.e { if o.out.len() == 0 || o.out == "-" { std.sys.Stdio.write_out(src)? } else { std.sys.Fs.write_atomic(o.out, std.bytes.of_str(src))? }; continue }
+        let done = try { translate_with(src, bcir.llvm.Options { pic: o.pic, frame_pointer: o.fp, hidden: o.hidden }, o.w)? } catch { Diag { text } => fail Fail.Msg(text.clone()) }
+        for m in done.1 { std.sys.Stdio.eprintln(m) }
+        let ll = done.0
         let base = if o.out.len() != 0 && (o.s || o.c) { o.out.clone() } else if o.out.len() != 0 { "${o.out}.${stem(f)}.o" } else { "${stem(f)}.${if o.s { "ll" } else { "o" }}" }
         if o.s { if base == "-" { std.sys.Stdio.write_out(ll.view_of())? } else { std.sys.Fs.write_atomic(base, ll.view_of())? }; continue }
         let tmp = "$base.tmp.ll"
@@ -132,7 +312,7 @@ priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } f
         if !o.c { temps.push(base.clone()) }
         objs.push(base)
     }
-    if o.c || o.s || o.e { return }
+    if o.c || o.s || o.e || o.d.only { return }
     let argv: Vec<str> = ["clang"]
     for x in objs { argv.push(x.clone()) }
     for x in o.ld { argv.push(x.clone()) }

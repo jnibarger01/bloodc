@@ -7,18 +7,19 @@ the code is written.
 
 | Milestone | Evidence |
 |---|---|
-| Blood can host a C compiler | 5,000 lines of Blood, no other dependency |
+| Blood can host a C compiler | 6,500 lines of Blood, no other dependency |
 | Reusable IR with a verifier | `src/bcir.blood`, independent of C and of LLVM |
 | C front end, LLVM for code generation | `tests/run.sh`, c-testsuite 219 of 220 |
 | SQLite | 3.46.0 and 3.51.3; its TCL suite and fuzz corpus |
 | CPython 3.15.3, unmodified | [docs/CPYTHON.md](docs/CPYTHON.md) |
 | Differential testing and a deterministic gate | `ci.sh` |
+| Native preprocessor and dependency files | `tests/preprocess.py`, `tests/fuzz_macros.py`, `tests/deps.py` |
 
 ## Next
 
-**1. Own the preprocessor.** Clang's is the last place where someone else decides what the source
-means: `__has_builtin` answers for Clang, and undefining its macros is a workaround.
-*Gate:* token streams equal to `clang -E` on SQLite, CPython and the glibc headers.
+**1. Finish owning the preprocessor.** It is BloodC's own by default. Still Clang's: the
+freestanding headers.
+*Gate:* no run of `clang` before code generation.
 
 **2. Diagnose what C requires.** Incompatible pointers, dropped `const`, conflicting redeclarations.
 Then run a suite that tests rejection as well as acceptance. GCC's `c-c++-common` and `gcc.dg` tests
