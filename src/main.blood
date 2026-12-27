@@ -316,7 +316,7 @@ priv fn compile(o: Opts, ws: str) needs { std.sys.Process, std.sys.Stdio, std.sy
             if o.s || o.e { fail Fail.Msg("bloodc: $f is already assembly") }
             // -M needs no object, so the assembler's object goes to /dev/null and cannot touch a file of the user's.
             // Otherwise, with no scratch directory (-S), the name stays relative, as it was before scratch directories.
-            let obj = if o.d.only { "/dev/null" } else if o.c { if o.out.len() != 0 { o.out.clone() } else { "${stem(f)}.o" } } else if ws.len() == 0 { "${stem(f)}.o" } else { "$scratch.o" }
+            let obj = if o.d.only { "/dev/null" } else if o.c { if o.out.len() != 0 { o.out.clone() } else { "${stem(f)}.o" } } else { "$scratch.o" }
             let cc: Vec<str> = ["clang", "-c"]
             for x in o.pp { cc.push(x.clone()) }
             if f.ends_with(".S") { for x in dep_options(o, f) { cc.push(x.clone()) } }

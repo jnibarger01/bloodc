@@ -315,6 +315,17 @@ class Hardening(Case):
         self.assertIn("REGRESSION", out)
         self.assertEqual(self.record_text(), before)
 
+    def test_stale_reason_on_a_refusal_fails_the_check_and_update_repairs_it(self):
+        self.write_record(["t_ok", "pass", "pass", "pass", "", ""], ["t_ub", "pass", "pass", "pass", "", ""],
+                          ["t_bad", "pass", "pass", "refused", "defect", "long-gone reason"])
+        self.mode("t_bad", "-O0", "refuse"); self.mode("t_bad", "-O2", "refuse")
+        code, out = self.run_script()
+        self.assertRefused(code, out, "stale reason check")
+        self.assertIn("class and reason recorded", out)
+        code, out = self.run_script("--update")
+        self.assertEqual(code, 0, out)
+        self.assertIn("error: refused by the stand-in", self.record_text())
+
     def test_non_passing_row_without_a_reason_fails_the_check(self):
         self.write_record(["t_ok", "pass", "pass", "refused", "defect", ""],
                           ["t_ub", "pass", "pass", "pass", "", ""], ["t_bad", "pass", "pass", "pass", "", ""])
@@ -341,9 +352,10 @@ class Hardening(Case):
         self.assertEqual(self.record_text(), before)
 
     def test_update_that_would_fail_its_own_check_is_refused(self):
+        # A run-time failure has no compiler diagnostic to give it a reason, so the record must supply one.
         self.write_record(["t_ok", "pass", "pass", "pass", "", ""], ["t_ub", "pass", "pass", "pass", "", ""],
-                          ["t_bad", "pass", "pass", "refused", "defect", ""])
-        self.mode("t_bad", "-O0", "refuse"); self.mode("t_bad", "-O2", "refuse")
+                          ["t_bad", "pass", "pass", "exit-48", "defect", ""])
+        self.mode("t_bad", "-O0", "exit48"); self.mode("t_bad", "-O2", "exit48")
         before = self.record_text()
         code, out = self.run_script("--update", "--accept-regressions")
         self.assertRefused(code, out, "update leaving a reasonless row")

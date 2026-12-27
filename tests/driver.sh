@@ -74,12 +74,24 @@ fresh dash_m_assembly
 printf '.globl f\nf: ret\n' > a.s
 if TMPDIR="$PWD/missing" "$B" -M a.s >out.txt 2>err.txt; then ok "-M on assembly input works with an unusable TMPDIR"; else bad "-M on assembly input works with an unusable TMPDIR" "$(cat err.txt)"; fi
 
+# Without a usable TMPDIR, the modes that need intermediates fail with a diagnostic and leave no output;
+# the modes that need none still succeed.
+fresh unusable_tmpdir
+printf 'int main(void){return 0;}\n' > m.c
+TMPDIR="$PWD/missing" "$B" -c m.c -o m.o >out.txt 2>err.txt; r=$?
+if [ $r != 0 ] && [ ! -e m.o ] && grep -q 'cannot create a temporary directory' err.txt; then ok "-c fails cleanly with an unusable TMPDIR"; else bad "-c fails cleanly with an unusable TMPDIR" "exit $r"; fi
+TMPDIR="$PWD/missing" "$B" m.c -o mprog >out.txt 2>err.txt; r=$?
+if [ $r != 0 ] && [ ! -e mprog ] && grep -q 'cannot create a temporary directory' err.txt; then ok "link fails cleanly with an unusable TMPDIR"; else bad "link fails cleanly with an unusable TMPDIR" "exit $r"; fi
+if TMPDIR="$PWD/missing" "$B" -S m.c -o m.s >out.txt 2>err.txt && [ -s m.s ]; then ok "-S works with an unusable TMPDIR"; else bad "-S works with an unusable TMPDIR" "$(cat err.txt)"; fi
+if TMPDIR="$PWD/missing" "$B" -M m.c >out.txt 2>err.txt && grep -q 'm.o' out.txt; then ok "-M on C works with an unusable TMPDIR"; else bad "-M on C works with an unusable TMPDIR" "$(cat err.txt)"; fi
+
 # -M on assembly input must not touch a user's object of the same name.
 fresh dash_m_keeps_user_object
 printf '.globl f\nf: ret\n' > a.s
 printf SENTINEL > a.o
 "$B" -M a.s >out.txt 2>err.txt
-if [ "$(cat a.o)" = SENTINEL ]; then ok "-M on assembly input keeps a user's a.o"; else bad "-M on assembly input keeps a user's a.o" "a.o is now $(wc -c < a.o) bytes"; fi
+"$B" -M a.s >out.txt 2>err.txt; r=$?
+if [ $r = 0 ] && [ "$(cat a.o)" = SENTINEL ]; then ok "-M on assembly input keeps a user's a.o"; else bad "-M on assembly input keeps a user's a.o" "exit $r, a.o is now $(wc -c < a.o) bytes"; fi
 
 # A rejected invocation must not overwrite a pre-existing output, even when the collision is found after
 # an earlier input has been compiled. The outputs are named before any input is compiled.

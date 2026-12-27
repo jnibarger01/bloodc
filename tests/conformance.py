@@ -206,6 +206,9 @@ def main():
         elif cls not in CLASSES:
             bad.append(f"{k}: unclassified: {recorded['bloodc']} {diag}")
             cls = cls or "?"; why = why or diag
+        if recorded["bloodc"] != "pass" and diag:
+            # A compiler diagnostic is the current reason; a reason that no longer matches it is stale and is reported.
+            why = diag
         rows[k] = [k, recorded["clang"], recorded["gcc"], recorded["bloodc"], cls, why]
         if prev_row and (prev_row[4], prev_row[5]) != (cls, why):
             # The class and reason are part of the record too: a stale reason is a change to report.
