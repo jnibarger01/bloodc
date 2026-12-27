@@ -31,7 +31,8 @@ tests/preprocess.py --headers --most 5000
 for f in .ext/sqlite-3-46-0 .ext/sqlite-3-51-3; do tests/preprocess.py $f/sqlite3/sqlite3.c -DSQLITE_THREADSAFE=0; done
 tests/fuzz_macros.py --start 1 --count 1500
 step "regression tests with Clang's preprocessor"
-W=$(mktemp); printf '#!/bin/sh\nexec "%s" -fpreprocessor=clang "$@"\n' "$PWD/build/bloodc" >"$W"; chmod +x "$W"; tests/run.sh "$W" | grep -v '^PASS'
+W=$(mktemp); printf '#!/bin/sh\nexec "%s" -fpreprocessor=clang "$@"\n' "$PWD/build/bloodc" >"$W"; chmod +x "$W"
+L=$(mktemp); s=0; tests/run.sh "$W" >"$L" 2>&1 || s=$?; grep -v '^PASS' "$L" || true; rm -f "$L"; [ "$s" = 0 ]
 step "SQLite"
 tests/sqlite.sh build/bloodc .ext/sqlite-3-46-0/sqlite3 .ext/sqlite-src/test/speedtest1.c
 tests/sqlite.sh build/bloodc .ext/sqlite-3-51-3/sqlite3 .ext/sqlite-src/test/speedtest1.c

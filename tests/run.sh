@@ -1,45 +1,87 @@
 #!/bin/sh
 # Differential tests: every program must behave exactly as it does when clang builds it.
 # usage: tests/run.sh path/to/bloodc
+#
+# Exit status: 0 only when every check passed. 1 when BloodC failed a check (a regression).
+# 2 when a reference build or infrastructure step failed, which is never evidence of a pass.
+# A build that is not checked cannot pass: every compiler and linker invocation below is checked,
+# each test and optimization level has its own artifact directory, and a missing executable is
+# reported as an infrastructure failure rather than compared.
 set -u
-B=$1; D=$(cd "$(dirname "$0")/c" && pwd); T=$(mktemp -d); pass=0; fail=0
+B=$1; D=$(cd "$(dirname "$0")/c" && pwd); T=$(mktemp -d); pass=0; fail=0; infra=0
 trap 'rm -rf "$T"' EXIT
+
+# A build step. Its failure is infrastructure, so it never becomes a pass.
+must() {
+  what=$1; shift
+  if "$@" 2>"$T/step.err"; then return 0; fi
+  infra=$((infra+1)); echo "INFRA $what failed: $*"; head -5 "$T/step.err"; return 1
+}
+
+# Compares a program's output and exit status with the reference's. A missing executable is
+# infrastructure: an absent binary must never match another absent binary.
 check() { # name, expected-exe, actual-exe
+  if [ ! -x "$2" ] || [ ! -x "$3" ]; then infra=$((infra+1)); echo "INFRA $1: executable missing"; return; fi
   "$2" >"$T/want" 2>&1; w=$?; "$3" >"$T/got" 2>&1; g=$?
   if [ $w = $g ] && cmp -s "$T/want" "$T/got"; then pass=$((pass+1)); echo "PASS $1"; else fail=$((fail+1)); echo "FAIL $1 (exit $w vs $g)"; diff "$T/want" "$T/got" | head -8; fi
 }
+
 for f in "$D"/*.c; do
   n=$(basename "$f" .c); case $n in abi_*|bad_*) continue;; esac
-  clang -w -O0 -fwrapv "$f" -o "$T/$n.ref" -lm || exit 2
+  mkdir -p "$T/$n"
+  must "reference build $n" clang -w -O0 -fwrapv "$f" -o "$T/$n/ref" -lm || continue
   for o in -O0 -O2; do
-    if "$B" $o "$f" -o "$T/$n.out" -lm 2>"$T/err"; then check "$n $o" "$T/$n.ref" "$T/$n.out"; else fail=$((fail+1)); echo "FAIL $n $o (compile)"; head -5 "$T/err"; fi
+    mkdir -p "$T/$n/$o"
+    if "$B" $o "$f" -o "$T/$n/$o/out" -lm 2>"$T/err"; then check "$n $o" "$T/$n/ref" "$T/$n/$o/out"; else fail=$((fail+1)); echo "FAIL $n $o (compile)"; head -5 "$T/err"; fi
   done
 done
+
 # Struct passing must agree with clang in both directions across an object boundary.
 for o in -O0 -O2; do
-  clang -w -c $o "$D/abi_lib.c" -o "$T/lib.ref.o"; clang -w -c $o "$D/abi_main.c" -o "$T/main.ref.o"
-  "$B" -c $o "$D/abi_lib.c" -o "$T/lib.o" && "$B" -c $o "$D/abi_main.c" -o "$T/main.o" || { fail=$((fail+1)); continue; }
-  clang "$T/lib.ref.o" "$T/main.ref.o" -o "$T/rr"; clang "$T/lib.o" "$T/main.ref.o" -o "$T/br"; clang "$T/lib.ref.o" "$T/main.o" -o "$T/rb"
-  check "abi: bloodc callee $o" "$T/rr" "$T/br"; check "abi: bloodc caller $o" "$T/rr" "$T/rb"
+  d="$T/abi$o"; mkdir -p "$d"
+  must "reference object abi_lib $o" clang -w -c $o "$D/abi_lib.c" -o "$d/lib.ref.o" || continue
+  must "reference object abi_main $o" clang -w -c $o "$D/abi_main.c" -o "$d/main.ref.o" || continue
+  "$B" -c $o "$D/abi_lib.c" -o "$d/lib.o" && "$B" -c $o "$D/abi_main.c" -o "$d/main.o" || { fail=$((fail+1)); echo "FAIL abi $o (compile)"; continue; }
+  must "reference link rr $o" clang "$d/lib.ref.o" "$d/main.ref.o" -o "$d/rr" || continue
+  must "mixed link br $o" clang "$d/lib.o" "$d/main.ref.o" -o "$d/br" || continue
+  must "mixed link rb $o" clang "$d/lib.ref.o" "$d/main.o" -o "$d/rb" || continue
+  check "abi: bloodc callee $o" "$d/rr" "$d/br"; check "abi: bloodc caller $o" "$d/rr" "$d/rb"
 done
+
 # The same, for the cases where GCC is the reference.
-gcc -w -c "$D/abi_gcc_lib.c" -o "$T/glib.ref.o"; gcc -w -c "$D/abi_gcc_main.c" -o "$T/gmain.ref.o"; gcc "$T/glib.ref.o" "$T/gmain.ref.o" -o "$T/grr"
+gd="$T/abigcc"; mkdir -p "$gd"
+must "gcc reference object abi_gcc_lib" gcc -w -c "$D/abi_gcc_lib.c" -o "$gd/glib.ref.o"
+must "gcc reference object abi_gcc_main" gcc -w -c "$D/abi_gcc_main.c" -o "$gd/gmain.ref.o"
+must "gcc reference link grr" gcc "$gd/glib.ref.o" "$gd/gmain.ref.o" -o "$gd/grr"
 for o in -O0 -O2; do
-  "$B" -c $o "$D/abi_gcc_lib.c" -o "$T/glib.o" && "$B" -c $o "$D/abi_gcc_main.c" -o "$T/gmain.o" || { fail=$((fail+1)); continue; }
-  gcc "$T/glib.o" "$T/gmain.ref.o" -o "$T/gbr"; gcc "$T/glib.ref.o" "$T/gmain.o" -o "$T/grb"
-  check "abi, gcc: bloodc callee $o" "$T/grr" "$T/gbr"; check "abi, gcc: bloodc caller $o" "$T/grr" "$T/grb"
+  d="$gd/$o"; mkdir -p "$d"
+  "$B" -c $o "$D/abi_gcc_lib.c" -o "$d/glib.o" && "$B" -c $o "$D/abi_gcc_main.c" -o "$d/gmain.o" || { fail=$((fail+1)); echo "FAIL abi, gcc $o (compile)"; continue; }
+  must "gcc mixed link gbr $o" gcc "$d/glib.o" "$gd/gmain.ref.o" -o "$d/gbr" || continue
+  must "gcc mixed link grb $o" gcc "$gd/glib.ref.o" "$d/gmain.o" -o "$d/grb" || continue
+  check "abi, gcc: bloodc callee $o" "$gd/grr" "$d/gbr"; check "abi, gcc: bloodc caller $o" "$gd/grr" "$d/grb"
 done
+
 # Symbol visibility: same exports as clang, and the same symbols can be replaced by the program.
 for v in hidden default; do
-  clang -w -fPIC -fvisibility=$v -shared "$D/vis/lib.c" -o "$T/libref.so"; clang -w "$D/vis/main.c" "$T/libref.so" -Wl,-rpath,"$T" -rdynamic -o "$T/vref"
-  "$B" -fPIC -fvisibility=$v -shared "$D/vis/lib.c" -o "$T/libgot.so" && clang -w "$D/vis/main.c" "$T/libgot.so" -Wl,-rpath,"$T" -rdynamic -o "$T/vgot"
-  check "visibility $v: behavior" "$T/vref" "$T/vgot"
-  for l in ref got; do printf '#!/bin/sh\nnm -D --defined-only "%s" | cut -d" " -f2- | sort\n' "$T/lib$l.so" >"$T/nm$l"; chmod +x "$T/nm$l"; done
-  check "visibility $v: exports" "$T/nmref" "$T/nmgot"
+  vd="$T/vis$v"; mkdir -p "$vd"
+  must "reference shared object vis $v" clang -w -fPIC -fvisibility=$v -shared "$D/vis/lib.c" -o "$vd/libref.so" || continue
+  must "reference program vis $v" clang -w "$D/vis/main.c" "$vd/libref.so" -Wl,-rpath,"$vd" -rdynamic -o "$vd/vref" || continue
+  if "$B" -fPIC -fvisibility=$v -shared "$D/vis/lib.c" -o "$vd/libgot.so" && clang -w "$D/vis/main.c" "$vd/libgot.so" -Wl,-rpath,"$vd" -rdynamic -o "$vd/vgot"; then
+    check "visibility $v: behavior" "$vd/vref" "$vd/vgot"
+  else fail=$((fail+1)); echo "FAIL visibility $v (compile)"; continue; fi
+  for l in ref got; do printf '#!/bin/sh\nnm -D --defined-only "%s" | cut -d" " -f2- | sort\n' "$vd/lib$l.so" >"$vd/nm$l"; chmod +x "$vd/nm$l"; done
+  check "visibility $v: exports" "$vd/nmref" "$vd/nmgot"
 done
+
 # Unsupported or invalid code must be refused with a diagnostic, never miscompiled.
 for f in "$D"/bad_*.c; do
   n=$(basename "$f" .c); want=$(sed -n '1s,^// expect: ,,p' "$f")
+  if [ -z "$want" ]; then infra=$((infra+1)); echo "INFRA $n: no '// expect:' line"; continue; fi
   if "$B" -c "$f" -o "$T/x.o" 2>"$T/err"; then fail=$((fail+1)); echo "FAIL $n (accepted)"; elif grep -qF "$want" "$T/err"; then pass=$((pass+1)); echo "PASS $n"; else fail=$((fail+1)); echo "FAIL $n"; cat "$T/err"; fi
 done
-echo "$pass passed, $fail failed"; [ $fail = 0 ]
+
+echo "$pass passed, $fail failed"
+[ $infra = 0 ] || echo "$infra infrastructure failures"
+[ $fail = 0 ] || exit 1
+[ $infra = 0 ] || exit 2
+exit 0
