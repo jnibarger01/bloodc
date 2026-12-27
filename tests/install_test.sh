@@ -103,5 +103,39 @@ fresh uninstall_dry
 P="$d/prefix"; sh "$INST" --bin "$B" --prefix "$P" install >/dev/null 2>&1
 if sh "$INST" --prefix "$P" --dry-run uninstall >"$T/out.txt" 2>&1 && grep -q 'would remove bin/bloodc' "$T/out.txt" && ! grep -q '^removed' "$T/out.txt" && [ -x "$P/bin/bloodc" ]; then ok "uninstall --dry-run reports 'would remove' and removes nothing"; else bad "uninstall --dry-run wording" "$(cat "$T/out.txt")"; fi
 
+# 15. A signal during the copy is an ordinary failure: the install exits 143 and rolls back what it wrote.
+# A cp shim sends TERM to the installer just before the README copy, and sleeps so the trap runs after it.
+fresh sigterm_mid_copy
+P="$d/prefix"; mkdir -p "$d/shim"
+printf '#!/bin/sh\ncase "$*" in *README.md.new.tmp*) kill -TERM $PPID; sleep 2; exit 0 ;; esac\nexec /bin/cp "$@"\n' > "$d/shim/cp"; chmod +x "$d/shim/cp"
+PATH="$d/shim:$PATH" sh "$INST" --bin "$B" --prefix "$P" install >"$T/out.txt" 2>&1; rc=$?
+if [ $rc = 143 ] && [ ! -e "$P/bin/bloodc" ] && [ ! -e "$P/share/bloodc/MANIFEST" ] && grep -q 'previous state was restored' "$T/out.txt"; then ok "SIGTERM mid-install exits 143 and rolls back"; else bad "SIGTERM mid-install" "rc=$rc $(cat "$T/out.txt")"; fi
+
+# 16. Upgrade where an owned file was missing before: rollback removes the file the upgrade added.
+fresh missing_owned
+P="$d/prefix"; fake_bin "$d/old-bloodc" 0.2.9
+sh "$INST" --bin "$d/old-bloodc" --prefix "$P" install >/dev/null 2>&1
+rm -f "$P/share/doc/bloodc/LICENSE"
+old_sum=$(sha256sum "$P/bin/bloodc" | cut -d' ' -f1)
+if sh "$INST" --bin "$B" --prefix "$P" install >"$T/out.txt" 2>&1 && sh "$INST" --prefix "$P" rollback >"$T/out.txt" 2>&1 && [ "$(sha256sum "$P/bin/bloodc" | cut -d' ' -f1)" = "$old_sum" ] && [ ! -e "$P/share/doc/bloodc/LICENSE" ]; then ok "rollback after an upgrade over a missing owned file removes what the upgrade added"; else bad "rollback over a missing owned file" "$(cat "$T/out.txt")"; fi
+
+# 17. --force over a binary the user changed after install: the change is backed up and rollback restores it.
+fresh modified_owned
+P="$d/prefix"; sh "$INST" --bin "$B" --prefix "$P" install >/dev/null 2>&1
+printf 'user change\n' > "$P/bin/bloodc"
+if sh "$INST" --bin "$B" --prefix "$P" install >"$T/out.txt" 2>&1; then bad "modified owned file without --force" "install succeeded"; else
+    if sh "$INST" --bin "$B" --prefix "$P" --force install >"$T/out.txt" 2>&1 && sh "$INST" --prefix "$P" rollback >"$T/out.txt" 2>&1 && [ "$(cat "$P/bin/bloodc")" = "user change" ]; then ok "--force over a changed owned file is backed up and rollback restores it"; else bad "--force over a changed owned file" "$(cat "$T/out.txt")"; fi
+fi
+
+# 18. Fresh --force over an unowned file: rollback restores the user's file.
+fresh fresh_force_rollback
+P="$d/prefix"; mkdir -p "$P/bin"; printf 'USER\n' > "$P/bin/bloodc"
+if sh "$INST" --bin "$B" --prefix "$P" --force install >"$T/out.txt" 2>&1 && sh "$INST" --prefix "$P" rollback >"$T/out.txt" 2>&1 && [ "$(cat "$P/bin/bloodc")" = USER ] && [ ! -e "$P/share/bloodc/MANIFEST" ]; then ok "rollback of a fresh --force install restores the user's file"; else bad "fresh --force rollback" "$(cat "$T/out.txt")"; fi
+
+# 19. --dry-run creates nothing, not even the prefix.
+fresh dryrun_no_mkdir
+P="$d/not/yet"
+if sh "$INST" --bin "$B" --prefix "$P" --dry-run install >"$T/out.txt" 2>&1 && [ ! -e "$d/not" ]; then ok "--dry-run creates no directories"; else bad "--dry-run created directories" "$(ls -R "$d" | head -n 5)"; fi
+
 echo "$pass passed, $fail failed, $skipped skipped"
 [ $fail = 0 ]

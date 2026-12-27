@@ -92,6 +92,13 @@ out=a.out; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 printf '#!/bin/sh\nexit 0\n' > "$out"; chmod +x "$out"
 EOF2
 
+# Two inputs for one -c object: refused, but with the wrong message, so the check that the rejection says why
+# (driver.sh's "several inputs would write" text, D12) must fail. The object is left alone.
+cat > "$T/rejects-with-wrong-message" <<'EOF2'
+#!/bin/sh
+echo "stand-in: refused" >&2; exit 1
+EOF2
+
 # Two inputs for one -c object: accepted without complaint, so driver.sh must report the acceptance (D12, D13).
 cat > "$T/accepts-two-inputs" <<'EOF2'
 #!/bin/sh
@@ -101,7 +108,7 @@ EOF2
 
 for f in overwrites-object leaves-scratch writes-then-fails leaves-after-link-failure refuses-quietly \
          writes-object-after-tmpdir-failure overwrites-a-o-under-M deletes-source-on-failure \
-         prints-preprocessed-output accepts-two-inputs; do
+         prints-preprocessed-output accepts-two-inputs rejects-with-wrong-message; do
     chmod +x "$T/$f"
 done
 
@@ -115,6 +122,7 @@ expect_caught "dependency run overwrites a.o" "-M on assembly input keeps a user
 expect_caught "failed compile deletes a source" "BC-06 failed compile leaves no intermediate" "$T/deletes-source-on-failure"
 expect_caught "-E -o also prints to stdout" "BC-05 -E -o writes the requested file" "$T/prints-preprocessed-output"
 expect_caught "second input for one object accepted" "rejected -c keeps x.o: accepted two inputs" "$T/accepts-two-inputs"
+expect_caught "second input refused without the reason" "rejected -c keeps x.o" "$T/rejects-with-wrong-message"
 
 echo "$pass passed, $fail failed"
 [ $fail = 0 ]
