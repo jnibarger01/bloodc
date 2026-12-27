@@ -53,3 +53,8 @@ When a fuzz seed fails, `tests/fuzz.py --emit SEED` prints the program and `tool
 - [docs/VERIFICATION.md](docs/VERIFICATION.md): the gate on three machines, and how they differ
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md): measured against Clang and GCC
 - [ROADMAP.md](ROADMAP.md) and [WORKBOARD.md](WORKBOARD.md): where it goes next
+
+## License
+
+[Apache License 2.0](LICENSE). [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) covers what a compiled
+`bloodc` contains and what the tests download.
