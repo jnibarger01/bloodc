@@ -1,6 +1,7 @@
 #!/bin/sh
-# Fault-injection self-test for tests/driver.sh: each stand-in compiler misbehaves in one way, and driver.sh must
-# report the failure. A driver check that could never fail is not a check, so every stand-in must be caught.
+# Fault-injection self-test for tests/driver.sh. Each stand-in compiler misbehaves in exactly one way, and
+# driver.sh must report the matching check as FAIL. Each stand-in is written so that only its own fault can fail
+# the check: a stand-in that fails for some other reason would let a weakened check pass unnoticed.
 # usage: tests/driver_selftest.sh path/to/bloodc   (the argument is only used to find tests/driver.sh's neighbours)
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -17,94 +18,99 @@ expect_caught() {
     if grep -q "^FAIL $check" "$out"; then ok "driver catches: $label"; else bad "driver catches: $label" "no FAIL for '$check'"; fi
 }
 
-# A stand-in that overwrites an object the user owns, next to the source (BC-01).
-cat > "$T/overwrites-object" <<'EOF'
+# BC-01: writes into the user's inc.o, which sits beside the source, then links a program.
+cat > "$T/overwrites-object" <<'EOF2'
 #!/bin/sh
-# Writes into inc.o, the user's file beside the source, then "links" a program.
 case " $* " in *" inc.c "*) [ -e inc.o ] && printf 'EVIL' > inc.o ;; esac
 out=a.out; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 printf '#!/bin/sh\nexit 0\n' > "$out"; chmod +x "$out"
-EOF
+EOF2
 
-# A stand-in that leaves a file in TMPDIR after a successful compile (BC-03 / cleanup).
-cat > "$T/leaves-scratch" <<'EOF'
+# TMPDIR check: leaves a file in TMPDIR after a success, but refuses the other two cases of that check, so the
+# leftover file is the only thing that can fail it.
+cat > "$T/leaves-scratch" <<'EOF2'
 #!/bin/sh
-# A successful run that forgets its scratch file.
-: > "${TMPDIR:-/tmp}/bloodc-leftover.ll"
+case " $* " in *" bad.c "*|*" -lno_such_library_xyz "*) echo "stand-in: refused" >&2; exit 1 ;; esac
 out=a.out; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
+: > "${TMPDIR:-/tmp}/bloodc-leftover.ll"
 printf '#!/bin/sh\nexit 0\n' > "$out"; chmod +x "$out"
-EOF
+EOF2
 
-# A stand-in that writes the executable and then fails (BC-06: a failed link leaves no output).
-cat > "$T/writes-then-fails" <<'EOF'
+# BC-06 (compile): writes the requested output and then reports failure.
+cat > "$T/writes-then-fails" <<'EOF2'
 #!/bin/sh
-# Creates the requested output, then reports failure.
 out=a.out; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 printf 'partial' > "$out"
 echo "stand-in: link failed" >&2; exit 1
-EOF
+EOF2
 
-# A stand-in that accepts -c -o - silently and writes nothing to the user's standard output but an object (D03).
+# BC-06 (link): the link fails, creates no output, and leaves a stray file behind.
+cat > "$T/leaves-after-link-failure" <<'EOF2'
+#!/bin/sh
+echo "stand-in: link failed" >&2
+: > stray.o
+exit 1
+EOF2
+
+# -c -o -: accepts the form silently, and refuses it with a message that does not say why.
 cat > "$T/refuses-quietly" <<'EOF2'
 #!/bin/sh
-# Refuses -c -o - with a message that does not say the form is not supported.
 case " $* " in *" -c "*" -o - "*|*" -o - "*" -c "*) echo "stand-in: no" >&2; exit 1 ;; esac
 out=a.out; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 printf '#!/bin/sh\nexit 0\n' > "$out"; chmod +x "$out"
 EOF2
 
-# A stand-in that reports an unusable TMPDIR, but still writes the requested object (D04).
+# TMPDIR for -c: reports an unusable TMPDIR, but still writes the requested object.
 cat > "$T/writes-object-after-tmpdir-failure" <<'EOF2'
 #!/bin/sh
-# The message is right; the object is the fault.
 echo "stand-in: cannot create a temporary directory" >&2
 out=a.out; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 printf 'object' > "$out"; exit 1
 EOF2
 
-# A stand-in that overwrites the user's a.o when asked for a dependency file (D05).
+# -M on assembly input: overwrites a.o, which the user owns.
 cat > "$T/overwrites-a-o-under-M" <<'EOF2'
 #!/bin/sh
-# -M must not touch objects; this one does.
 case " $* " in *" -M "*) [ -e a.o ] && printf 'EVIL' > a.o; echo "dep: a.s" ;; esac
-out=a.out; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
-[ -n "$out" ] && [ "$out" != a.out ] && true
 exit 0
 EOF2
 
-# A stand-in that deletes the user's source file after a failed compile (D06).
+# A failed compile deletes the user's source file (BC-06).
 cat > "$T/deletes-source-on-failure" <<'EOF2'
 #!/bin/sh
-# Fails on broken.c and removes the first source it was given.
 case " $* " in *" broken.c "*) rm -f inc.c; echo "stand-in: broken" >&2; exit 1 ;; esac
 out=a.out; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 printf '#!/bin/sh\nexit 0\n' > "$out"; chmod +x "$out"
 EOF2
 
-# A stand-in that writes its preprocessor output to standard output as well as the file (D08).
+# -E -o: writes the file, and also prints the same text to standard output (BC-05).
 cat > "$T/prints-preprocessed-output" <<'EOF2'
 #!/bin/sh
-# -E -o FILE must write only FILE.
+case " $* " in *" -E "*) out=pp.i; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
+  echo 'int x = 42;'; echo 'int x = 42;' > "$out"; exit 0 ;; esac
 out=a.out; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
-case " $* " in *" -E "*) echo 'int x = 42;'; echo 'int x = 42;' > "$out"; exit 0 ;; esac
 printf '#!/bin/sh\nexit 0\n' > "$out"; chmod +x "$out"
 EOF2
 
-# A stand-in that accepts two inputs for one -c object without complaint (D12).
+# Two inputs for one -c object: accepted without complaint (D12).
 cat > "$T/accepts-two-inputs" <<'EOF2'
 #!/bin/sh
-# Refuses two inputs for one object, but with a message that is not about the clash.
 case " $* " in *" -c "*) n=0; for a in "$@"; do case $a in *.c) n=$((n+1));; esac; done
   if [ $n -gt 1 ]; then echo "stand-in: too many files" >&2; exit 1; fi ;; esac
 out=a.out; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 printf 'object' > "$out"
 EOF2
 
-for f in overwrites-object leaves-scratch writes-then-fails refuses-quietly writes-object-after-tmpdir-failure overwrites-a-o-under-M deletes-source-on-failure prints-preprocessed-output accepts-two-inputs; do chmod +x "$T/$f"; done
+for f in overwrites-object leaves-scratch writes-then-fails leaves-after-link-failure refuses-quietly \
+         writes-object-after-tmpdir-failure overwrites-a-o-under-M deletes-source-on-failure \
+         prints-preprocessed-output accepts-two-inputs; do
+    chmod +x "$T/$f"
+done
 
 expect_caught "overwrites the user's object" "BC-01 existing inc.o is untouched" "$T/overwrites-object"
 expect_caught "leaves a scratch file in TMPDIR" "TMPDIR is empty after success" "$T/leaves-scratch"
 expect_caught "writes output and then fails" "BC-06 failed link leaves no intermediate" "$T/writes-then-fails"
+expect_caught "link fails and leaves a stray file" "BC-06 failed link leaves no intermediate" "$T/leaves-after-link-failure"
 expect_caught "-c -o - refused without the reason" "-c -o - is refused" "$T/refuses-quietly"
 expect_caught "object written after an unusable TMPDIR" "-c fails cleanly with an unusable TMPDIR" "$T/writes-object-after-tmpdir-failure"
 expect_caught "dependency run overwrites a.o" "-M on assembly input keeps a user's a.o" "$T/overwrites-a-o-under-M"

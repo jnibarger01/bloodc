@@ -535,6 +535,28 @@ class CanonicalRecord(unittest.TestCase):
         self.assertEqual(conf_mod.TESTS, 220)
 
 
+class CanonicalSize(unittest.TestCase):
+    """The canonical suite must hold exactly TESTS programs: an extra program is refused before any run starts."""
+
+    def test_an_extra_program_is_refused_before_any_run(self):
+        spec = importlib.util.spec_from_file_location("conformance_size", HERE / "conformance.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        d = pathlib.Path(tempfile.mkdtemp(prefix="conf-size-"))
+        old_suite, old_argv = mod.SUITE, sys.argv
+        try:
+            for i in range(mod.TESTS + 1):
+                (d / f"t{i:03}.c").write_text("int main(void){return 0;}\n")
+            mod.SUITE = d
+            sys.argv = ["conformance.py", "--bloodc", "/nonexistent/bloodc", "--record", str(d / "record.tsv")]
+            with self.assertRaises(SystemExit) as cm:
+                mod.main()
+            self.assertIn(f"expected {mod.TESTS} tests", str(cm.exception))
+        finally:
+            mod.SUITE, sys.argv = old_suite, old_argv
+            shutil.rmtree(d, ignore_errors=True)
+
+
 # The attempt() classification tests run with these, so one command covers the whole checker.
 sys.path.insert(0, str(HERE))
 from conformance_attempt_test import Attempt  # noqa: E402,F401

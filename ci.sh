@@ -25,6 +25,7 @@ step "installation: install, upgrade, rollback, uninstall"; tests/install_test.s
 step "c-testsuite"; tests/conformance.py
 step "conformance record: state transitions"; python3 tests/conformance_test.py
 step "regression tests: symbol visibility cannot pass on failed extraction"; tests/run_selftest.sh build/bloodc
+step "regression tests: faulty run.sh, compilers and nm are rejected"; tests/run_selftest_faults.sh build/bloodc
 step "warnings on the same lines as Clang"; tests/diagnostics.py; tests/diagnostics.py .ext/sqlite-3-51-3/sqlite3/sqlite3.c
 step "differential fuzzing, seeds 1..400"; tests/fuzz.py --start 1 --count 400
 step "layout and ABI fuzzing, seeds 1..200"; tests/fuzz_layout.py --start 1 --count 200

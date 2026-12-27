@@ -116,7 +116,7 @@ version=$("$BIN" --version 2>/dev/null | sed -n 's/^bloodc \([^ ]*\).*/\1/p' | h
 
 # Dependency diagnostics: bloodc calls clang for preprocessing, assembly and linking.
 if ! command -v clang >/dev/null 2>&1; then
-    echo "install: warning: clang is not on PATH. bloodc needs clang 16 or newer at run time." >&2
+    echo "install: warning: clang is not on PATH. bloodc calls clang at run time (the reference toolchain is in docs/COMPATIBILITY.md)." >&2
 fi
 
 # The files this install writes, as "source relpath".
