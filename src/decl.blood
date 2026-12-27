@@ -376,6 +376,7 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
     c.at_ms = false
     let unit_left: u64 = 0
     let unit_size: u64 = 0
+    let loose = false
     let align: u64 = if c.at_align > 1 { c.at_align } else { 1 }
     let bits: u64 = 0
     let size: u64 = 0
@@ -389,6 +390,7 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
         }
         let unit = t.size * 8
         if ms_layout && !is_union {
+            if pack == 0 && ms[i].is_bf && (packed || packs[i]) { loose = true }
             // Microsoft rules: a bit-field joins the previous one only if their types have the same
             // size and it fits; a zero-width one matters only right after another bit-field.
             // `packed` and `#pragma pack` do not reach a zero-width one, and under `#pragma pack`,
@@ -398,15 +400,29 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
                 ms[i].off = size - t.size
                 ms[i].bit = unit - unit_left
                 unit_left -= ms[i].width
+                // The unit may have been opened by a packed bit-field, which asks for less.
+                if al > align { align = al }
                 continue
             }
             if ms[i].is_bf && ms[i].width == 0 && unit_size == 0 { continue }
             // Closing a unit of its own size, a zero-width one aligns from the last used bit.
             let used = size * 8 - (if ms[i].is_bf && ms[i].width == 0 && unit_size == t.size { unit_left } else { 0 })
+            let before = unit_size
             unit_size = 0
             unit_left = 0
             if al > align { align = al }
-            if ms[i].is_bf && ms[i].width == 0 { let e = align_up(used, al * 8) / 8; if e > size { size = e }; continue }
+            // Two cases where padding would follow a packed bit-field. GCC leaves it out in some of
+            // them, Clang never does, and no document settles it.
+            let unsettled = "GCC and Clang disagree about where this ms_struct bit-field goes; this layout is not supported"
+            if ms[i].is_bf && ms[i].width == 0 {
+                // Clang lets it raise the alignment above `#pragma pack`, and may then give the struct
+                // a size smaller than its members. GCC does not.
+                if pack != 0 && t.align > pack { fail c.err(unsettled) }
+                let e = align_up(used, al * 8) / 8
+                if e > size { if loose { fail c.err(unsettled) }; size = e }
+                continue
+            }
+            if ms[i].is_bf && before == t.size && align_up(size, al) != size { fail c.err(unsettled) }
             ms[i].off = align_up(size, al)
             size = ms[i].off + t.size
             if ms[i].is_bf { unit_size = t.size; unit_left = unit - ms[i].width }
