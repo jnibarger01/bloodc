@@ -93,7 +93,7 @@ fi
 if [ "$ACTION" = rollback ]; then
     [ -f "$PREVIOUS/WRITTEN" ] || die "nothing to roll back: no install record is kept at $PREVIOUS"
     prev_version=$(sed -n '1s/^[^ ]* \([^ ]*\) .*/\1/p' "$PREVIOUS/MANIFEST" 2>/dev/null || true)
-    # Check every backup before the first file is touched, so a bad record leaves everything as it was.
+    # Check everything before the first file is touched, so a bad record or a changed file leaves all as it was.
     while read -r rel; do
         [ -n "$rel" ] || continue
         if grep -qxF "$rel" "$PREVIOUS/ABSENT" 2>/dev/null; then continue; fi
@@ -101,22 +101,35 @@ if [ "$ACTION" = rollback ]; then
         want=$(awk -v r="$rel" '$2==r {print $1; exit}' "$PREVIOUS/SUMS" 2>/dev/null || true)
         [ -n "$want" ] && [ "$(sha "$PREVIOUS/$rel")" = "$want" ] || die "backup of $rel does not match its record; the rollback was not attempted"
     done < "$PREVIOUS/WRITTEN"
+    changed=""
+    if [ -f "$PREVIOUS/NEWSUMS" ]; then
+        while read -r rel; do
+            [ -n "$rel" ] && [ -f "$TARGET/$rel" ] || continue
+            want=$(awk -v r="$rel" '$2==r {print $1; exit}' "$PREVIOUS/NEWSUMS")
+            [ "$(sha "$TARGET/$rel")" = "$want" ] || changed="$changed $rel"
+        done < "$PREVIOUS/WRITTEN"
+    fi
+    if [ -n "$changed" ] && [ "$FORCE" != 1 ]; then
+        die "changed since the install:$changed; the rollback was not attempted (use --force to overwrite)"
+    fi
+    if [ -n "$changed" ]; then echo "install: warning: overwriting changed files (--force):$changed" >&2; fi
     if [ "$DRY" = 1 ]; then say "would roll back to the state before the last install or upgrade"; exit 0; fi
     while read -r rel; do
         [ -n "$rel" ] || continue
         if [ -f "$PREVIOUS/$rel" ]; then
-            mkdir -p "$(dirname "$TARGET/$rel")"
-            cp -p "$PREVIOUS/$rel" "$TARGET/$rel.rollback.tmp"
-            mv -f "$TARGET/$rel.rollback.tmp" "$TARGET/$rel"
+            mkdir -p "$(dirname "$TARGET/$rel")" || die "cannot create the directory for $rel"
+            cp -p "$PREVIOUS/$rel" "$TARGET/$rel.rollback.tmp" || die "could not copy the backup of $rel; the record is kept, run rollback again"
+            mv -f "$TARGET/$rel.rollback.tmp" "$TARGET/$rel" || die "could not put back $rel; the record is kept, run rollback again"
             say "restored $rel"
         else
-            rm -f "$TARGET/$rel"; say "removed  $rel (added by the install)"
+            rm -f "$TARGET/$rel" || die "could not remove $rel; the record is kept, run rollback again"
+            say "removed  $rel (added by the install)"
         fi
     done < "$PREVIOUS/WRITTEN"
     if [ -s "$PREVIOUS/MANIFEST" ]; then
-        cp "$PREVIOUS/MANIFEST" "$MANIFEST.rollback.tmp" && mv -f "$MANIFEST.rollback.tmp" "$MANIFEST"
+        cp "$PREVIOUS/MANIFEST" "$MANIFEST.rollback.tmp" && mv -f "$MANIFEST.rollback.tmp" "$MANIFEST" || die "could not restore the old manifest; the record is kept, run rollback again"
     else
-        rm -f "$MANIFEST"
+        rm -f "$MANIFEST" || die "could not remove the manifest; the record is kept, run rollback again"
     fi
     rm -rf "$PREVIOUS"
     if [ -n "$prev_version" ]; then say "rolled back to bloodc $prev_version"; else say "rolled back to the state before the install"; fi
@@ -153,6 +166,11 @@ fi
 [ -e "$TARGET" ] && [ ! -w "$TARGET" ] && die "$TARGET is not writable; choose a --prefix you own"
 for rel in $(rels); do
     dst="$TARGET/$rel"
+    if [ -e "$dst.new.tmp" ] || [ -L "$dst.new.tmp" ]; then
+        die "$dst.new.tmp exists and bloodc needs that name for a temporary copy; move it aside"
+    fi
+    anc=$(dirname "$dst"); while [ ! -d "$anc" ]; do anc=$(dirname "$anc"); done
+    [ -w "$anc" ] || die "$anc is not writable; choose a --prefix you own"
     if [ ! -e "$dst" ] && [ ! -L "$dst" ]; then continue; fi
     if [ -L "$dst" ] || [ ! -f "$dst" ]; then
         die "$dst is not a regular file; move it aside (--force does not replace links or directories)"
@@ -176,10 +194,52 @@ if [ "$DRY" = 1 ]; then
 fi
 
 # ----- the rollback record for this install, written in full before anything changes -----
+# Traps are armed first, so every exit after this point either finishes or puts back what it changed.
 INSTALL_STARTED=0
 DONE_LIST=$(mktemp)
 MANIFEST_TMP="$MANIFEST.tmp.$$"
 cleanup() { rm -f "$DONE_LIST" "$MANIFEST_TMP"; }
+
+# Undo a failed or interrupted install from the record. Only files this run renamed are touched. If a restore
+# fails, the record of the failed install becomes the rollback record, and the user is told to run rollback.
+rollback_install() {
+    failed=0
+    while IFS= read -r rel; do
+        [ -n "$rel" ] || continue
+        if [ -f "$STAGED/$rel" ]; then
+            if cp -p "$STAGED/$rel" "$TARGET/$rel.restore.tmp" 2>/dev/null && mv -f "$TARGET/$rel.restore.tmp" "$TARGET/$rel" 2>/dev/null; then :
+            else failed=1; echo "install: could not restore $rel" >&2; fi
+        else
+            if ! rm -f "$TARGET/$rel" 2>/dev/null && [ -e "$TARGET/$rel" ]; then failed=1; echo "install: could not remove $rel" >&2; fi
+        fi
+    done < "$DONE_LIST"
+    while IFS= read -r rel; do rm -f "$TARGET/$rel.new.tmp" 2>/dev/null || true; done < "$STAGED/WRITTEN"
+    if [ -s "$STAGED/MANIFEST" ]; then
+        cp "$STAGED/MANIFEST" "$MANIFEST" 2>/dev/null || { failed=1; echo "install: could not restore the old manifest" >&2; }
+    else
+        rm -f "$MANIFEST" 2>/dev/null || true
+    fi
+    if [ "$failed" = 0 ]; then
+        rm -rf "$STAGED"
+        echo "install: failed; the previous state was restored" >&2
+    else
+        rm -rf "$PREVIOUS"; mv "$STAGED" "$PREVIOUS" 2>/dev/null || true
+        echo "install: failed, and the restore is incomplete. Fix the files named above, then run: tools/install.sh rollback" >&2
+    fi
+}
+on_exit() {
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        if [ "$INSTALL_STARTED" = 1 ]; then rollback_install; else rm -rf "$STAGED"; fi
+    fi
+    cleanup
+    exit "$rc"
+}
+# An interrupt becomes an ordinary failure with a real status, so on_exit sees it and rolls back.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+trap on_exit EXIT
 
 rm -rf "$STAGED"; mkdir -p "$STAGED"
 : > "$STAGED/WRITTEN"; : > "$STAGED/ABSENT"; : > "$STAGED/SUMS"
@@ -196,52 +256,31 @@ for rel in $(rels); do
     fi
 done
 
-# Undo a failed or interrupted install from the record above. Only files this run renamed are touched.
-rollback_install() {
-    while IFS= read -r rel; do
-        [ -n "$rel" ] || continue
-        if [ -f "$STAGED/$rel" ]; then
-            cp -p "$STAGED/$rel" "$TARGET/$rel.restore.tmp" 2>/dev/null && mv -f "$TARGET/$rel.restore.tmp" "$TARGET/$rel" 2>/dev/null || true
-        else
-            rm -f "$TARGET/$rel" 2>/dev/null || true
-        fi
-    done < "$DONE_LIST"
-    while IFS= read -r rel; do rm -f "$TARGET/$rel.new.tmp" 2>/dev/null || true; done < "$STAGED/WRITTEN"
-    if [ -s "$STAGED/MANIFEST" ]; then cp "$STAGED/MANIFEST" "$MANIFEST" 2>/dev/null || true
-    else rm -f "$MANIFEST" 2>/dev/null || true; fi
-    rm -rf "$STAGED"
-    echo "install: failed; the previous state was restored" >&2
-}
-on_exit() {
-    rc=$?
-    if [ "$rc" -ne 0 ] && [ "$INSTALL_STARTED" = 1 ]; then rollback_install; fi
-    cleanup
-    exit "$rc"
-}
-# An interrupt becomes an ordinary failure with a real status, so on_exit sees it and rolls back.
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
-trap on_exit EXIT
-
 INSTALL_STARTED=1
 while IFS="$TAB" read -r src rel; do
     [ -n "$rel" ] || continue
     dst="$TARGET/$rel"
     mkdir -p "$(dirname "$dst")"
     cp -p "$src" "$dst.new.tmp"
+    printf '%s\n' "$rel" >> "$DONE_LIST"   # before the rename: a signal in between still restores this file
     mv -f "$dst.new.tmp" "$dst"
-    printf '%s\n' "$rel" >> "$DONE_LIST"
 done <<LIST
 $SOURCES
 LIST
 
-# The manifest describes only files that are fully in place. It is written atomically, then the record of the
-# old install is replaced. The last two steps are not undone by rollback_install, so they come last.
-: > "$MANIFEST_TMP"
-for rel in $(rels); do printf '%s %s %s\n' "$(sha "$TARGET/$rel")" "$version" "$rel" >> "$MANIFEST_TMP"; done
+# The manifest and the checksums of what was written describe only files that are fully in place. The manifest
+# is written atomically, then the record of the old install is replaced. Nothing after the checksums is needed
+# by rollback_install, so an exit after the manifest keeps the new install and its record.
+: > "$MANIFEST_TMP"; : > "$STAGED/NEWSUMS"
+for rel in $(rels); do
+    digest=$(sha "$TARGET/$rel")
+    printf '%s %s %s\n' "$digest" "$version" "$rel" >> "$MANIFEST_TMP"
+    printf '%s %s\n' "$digest" "$rel" >> "$STAGED/NEWSUMS"
+done
 mv -f "$MANIFEST_TMP" "$MANIFEST"
-rm -rf "$PREVIOUS"; mv "$STAGED" "$PREVIOUS"
+if [ -d "$PREVIOUS" ]; then mv "$PREVIOUS" "$PREVIOUS.old"; fi
+mv "$STAGED" "$PREVIOUS"
+rm -rf "$PREVIOUS.old"
 INSTALL_STARTED=0
 trap - EXIT INT TERM HUP
 cleanup

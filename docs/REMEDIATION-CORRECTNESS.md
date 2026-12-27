@@ -89,7 +89,7 @@ remaining-blockers section below.
 Two gates ran on the baseline before any change: the full default gate passed (`baseline-gate-991f07f.log`),
 and the BC-01 to BC-09 reproductions are in `repro/`.
 
-## Known limitations
+## Known limitations (as of `04d3fd1`; the current state is in round 6 below)
 
 - **Independent review not yet done.** Every fix in this branch was written and verified by the same
   session. Two reviewers who did not implement the fixes still need to examine `04d3fd1`.
@@ -101,8 +101,8 @@ and the BC-01 to BC-09 reproductions are in `repro/`.
 
 ## Release
 
-- Version: **provisional**. Nothing is tagged, merged or published. The candidate is branch
-  `rc/correctness-candidate` at `04d3fd1`, plus this document.
+- Version: **provisional**. Nothing is tagged, merged or published. The branch is `rc/correctness-candidate`;
+  the commit under review is named in the round 6 section. `04d3fd1` is the earlier revision these sections describe.
 - Rollback: discard the candidate branch, or revert its merge commits. `v0.2.0` and `main` are untouched.
 
 ## Revision 2: candidate with BC-10 and BC-11
@@ -285,6 +285,12 @@ level of rollback; a rollback that fails part way leaves the record in place so 
 **Sanitizers (item 7).** Valgrind memcheck on the compiler built in the pinned container from `04242d6`: 150 runs,
 0 errors; on 62 generated programs: 0 errors. Not done: AddressSanitizer and UndefinedBehaviorSanitizer on the
 compiler (`blood build` has no sanitizer flags) and on generated code (the driver does not forward `-fsanitize`).
+
+**Which commit is gated.** Source, test and tool files are identical from `24d2fcf` to `3893a18`, and the compiler
+binary is the same across them. Later commits changed `tools/install.sh`, `tests/install_test.sh`,
+`tests/driver_selftest.sh` and the documents. Gates and mutation results below name the commit they ran on. A commit
+that changed a test or tool file is not gated until a gate names it. Documentation-only commits after the gated commit
+do not change the code under review.
 
 **Gates, by commit.** `24d2fcf` is the commit of the round-1 review. `3893a18` is the review-fix commit; it
 changes no file under `src/`, and its compiler binary is byte-identical to the one `24d2fcf` built.

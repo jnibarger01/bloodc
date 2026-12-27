@@ -82,11 +82,12 @@ fresh nothing_to_remove
 if sh "$INST" --prefix "$d/p" uninstall >"$T/out.txt" 2>&1; then bad "uninstall without manifest" "succeeded"; else ok "uninstall without a manifest refuses"; fi
 
 # 12. A failed --force install restores the user's file it replaced, and touches nothing else.
-# The dangling link makes the copy of LICENSE fail after README has already been replaced.
+# The cp shim makes the copy of LICENSE fail after README has already been replaced.
 fresh force_fail
-P="$d/prefix"; mkdir -p "$P/share/doc/bloodc"; printf 'USER README\n' > "$P/share/doc/bloodc/README.md"
-printf 'notes\n' > "$P/share/doc/bloodc/notes.txt"; ln -s "$d/no such dir/x" "$P/share/doc/bloodc/LICENSE.new.tmp"
-if sh "$INST" --bin "$B" --prefix "$P" --force install >"$T/out.txt" 2>&1; then bad "--force install with a blocked copy" "succeeded"
+P="$d/prefix"; mkdir -p "$P/share/doc/bloodc" "$d/shim"; printf 'USER README\n' > "$P/share/doc/bloodc/README.md"
+printf 'notes\n' > "$P/share/doc/bloodc/notes.txt"
+printf '#!/bin/sh\ncase "$*" in *LICENSE.new.tmp*) exit 1 ;; esac\nexec /bin/cp "$@"\n' > "$d/shim/cp"; chmod +x "$d/shim/cp"
+if PATH="$d/shim:$PATH" sh "$INST" --bin "$B" --prefix "$P" --force install >"$T/out.txt" 2>&1; then bad "--force install with a failing copy" "succeeded"
 elif [ "$(cat "$P/share/doc/bloodc/README.md")" = "USER README" ] && [ "$(cat "$P/share/doc/bloodc/notes.txt")" = notes ] && [ ! -e "$P/bin/bloodc" ] && [ ! -e "$P/share/bloodc/MANIFEST" ]; then ok "failed --force install restores the file it replaced and keeps unrelated files"; else bad "failed --force install" "$(cat "$T/out.txt")"; fi
 
 # 13. Rollback with a missing backup refuses before touching anything.
@@ -136,6 +137,28 @@ if sh "$INST" --bin "$B" --prefix "$P" --force install >"$T/out.txt" 2>&1 && sh 
 fresh dryrun_no_mkdir
 P="$d/not/yet"
 if sh "$INST" --bin "$B" --prefix "$P" --dry-run install >"$T/out.txt" 2>&1 && [ ! -e "$d/not" ]; then ok "--dry-run creates no directories"; else bad "--dry-run created directories" "$(ls -R "$d" | head -n 5)"; fi
+
+# 20. Rollback refuses to overwrite an installed file the user changed; --force overwrites it.
+fresh rollback_changed
+P="$d/prefix"; fake_bin "$d/old-bloodc" 0.2.9
+sh "$INST" --bin "$d/old-bloodc" --prefix "$P" install >/dev/null 2>&1
+sh "$INST" --bin "$B" --prefix "$P" install >/dev/null 2>&1
+printf 'user edit\n' > "$P/bin/bloodc"
+if sh "$INST" --prefix "$P" rollback >"$T/out.txt" 2>&1; then bad "rollback over a changed file" "succeeded"
+elif [ "$(cat "$P/bin/bloodc")" = "user edit" ] && [ -f "$P/share/bloodc/previous/WRITTEN" ] && grep -q 'changed since the install' "$T/out.txt"; then ok "rollback refuses to overwrite a changed file and keeps the record"; else bad "rollback over a changed file" "$(cat "$T/out.txt")"; fi
+
+# 21. A user's bin/bloodc.new.tmp is refused and kept: the install needs that name for its temporary copy.
+fresh user_new_tmp
+P="$d/prefix"; mkdir -p "$P/bin"; printf 'USER TMP\n' > "$P/bin/bloodc.new.tmp"
+if sh "$INST" --bin "$B" --prefix "$P" install >"$T/out.txt" 2>&1; then bad "install over a user .new.tmp" "succeeded"
+elif [ "$(cat "$P/bin/bloodc.new.tmp")" = "USER TMP" ] && [ ! -e "$P/bin/bloodc" ]; then ok "a user's .new.tmp file is refused and kept"; else bad "user .new.tmp" "$(cat "$T/out.txt")"; fi
+
+# 22. The copy of LICENSE fails, and then the restore of README fails: reported as incomplete, record kept for rollback.
+fresh restore_fails
+P="$d/prefix"; mkdir -p "$P/share/doc/bloodc" "$d/shim"; printf 'USER README\n' > "$P/share/doc/bloodc/README.md"
+printf '#!/bin/sh\ncase "$*" in *LICENSE.new.tmp*) exit 1 ;; *restore.tmp*) exit 1 ;; esac\nexec /bin/cp "$@"\n' > "$d/shim/cp"; chmod +x "$d/shim/cp"
+if PATH="$d/shim:$PATH" sh "$INST" --bin "$B" --prefix "$P" --force install >"$T/out.txt" 2>&1; then bad "install with a failing restore" "succeeded"
+elif grep -q 'restore is incomplete' "$T/out.txt" && ! grep -q 'previous state was restored' "$T/out.txt" && [ -f "$P/share/bloodc/previous/WRITTEN" ]; then ok "a failed restore is reported as incomplete and its record is kept"; else bad "failed restore" "$(cat "$T/out.txt")"; fi
 
 echo "$pass passed, $fail failed, $skipped skipped"
 [ $fail = 0 ]

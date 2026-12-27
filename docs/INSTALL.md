@@ -1,7 +1,7 @@
 # Installing bloodc
 
 `tools/install.sh` installs, upgrades, rolls back and removes the compiler. It is POSIX `sh` and needs only
-coreutils and `sha256sum`. The default prefix is `$HOME/.local`, which needs no root.
+common tools (`sh`, `awk`, `sed`, coreutils and `sha256sum`). The default prefix is `$HOME/.local`, which needs no root.
 
 Build the compiler first (see the README), then:
 
@@ -20,17 +20,19 @@ tools/install.sh --bin dist/bloodc --prefix "$HOME/tools/bloodc" install
 | `share/bloodc/MANIFEST` | one line per file the installer wrote: `sha256 version relpath` |
 | `share/bloodc/previous/` | the rollback record of the last install or upgrade: copies of the files it replaced, the list of files it wrote and of those that did not exist before, and the old manifest |
 
-Paths may contain spaces: the manifest records the path last on each line.
+The paths the manifest records are fixed and contain no spaces. The prefix and DESTDIR may contain spaces.
 
 ## Actions
 
 - `install`: installs the file, or upgrades an earlier install. It writes its rollback record first and keeps it
   in `previous/`. The earlier record is replaced only when the install succeeds.
 - `rollback`: undoes the last install or upgrade. It restores the files it replaced and removes the files it
-  added. It checks every backup before changing anything. It is one level deep by design: each install replaces
+  added. It checks every backup, and refuses to overwrite a file changed since the install unless `--force` is
+  given, before changing anything. It is one level deep by design: each install replaces
   the previous record.
 - `uninstall`: removes the files listed in the manifest, and only those whose checksum still matches. A file
   that was changed after installation is kept and reported. Unrelated files in the prefix are never touched.
+  It also removes the rollback record, so `rollback` is no longer possible afterwards.
 - `status`: prints the installed version and the manifest.
 
 ## Options
@@ -43,16 +45,21 @@ Paths may contain spaces: the manifest records the path last on each line.
   file is a conflict, and the install stops before changing anything.
 - `--dry-run`: prints what would change.
 
+`PREFIX` and `DESTDIR` are also read from the environment when the options are not given. The options take precedence.
+
 ## Safety
 
-- The target must be writable, and no unowned file may be in the way, before anything is changed.
+- The target and the directories the files go into must be writable, and no unowned file may be in the way,
+  before anything is changed.
 - New files are staged next to their destinations and renamed into place. The manifest is written last, so it
   only describes files that are fully in place.
 - A failed or interrupted install (including SIGINT, SIGTERM and SIGHUP) puts back what it changed before
   exiting. It touches only the files it has already renamed into place. Interrupted installs exit 130, 143 or 129.
 - Without `--force`, the install replaces only unchanged files the manifest lists. With `--force`, it also replaces
   a file the manifest lists whose contents changed, and a file bloodc did not install. Each replaced file is backed
-  up, and `rollback` restores it. Links and directories are never replaced.
+  up, and `rollback` restores it. The backup is kept until the next successful install, the next uninstall, or a
+  rollback. Links and directories are never replaced. A file named `.new.tmp` next to a destination is refused:
+  the installer needs that name for its temporary copy.
 - `uninstall` removes only manifest files whose checksum still matches.
 
 ## Verifying an installation
@@ -69,7 +76,11 @@ uninstall without a manifest. It is part of `ci.sh`.
 
 ## Limits
 
-- Rollback restores only the last upgrade. Earlier versions are not kept.
+- Rollback is one level deep: it undoes the last install or upgrade only. Earlier versions are not kept.
+- If a restore fails during a failed install, the installer says so, keeps the record, and asks for a rollback
+  after the named files are fixed. A rollback that fails part way keeps its record so that it can be run again.
+- The installer was tested with `sh` as bash in this repository. The pinned CI image uses dash for `sh`; the
+  container gate is the check for that.
 - The installer does not install the C runtime or the system toolchain. The compiler calls `clang` for
   preprocessing, assembly and linking, so `clang` must be on `PATH` when bloodc runs. The installer warns when
   it is missing. The reference toolchain is listed in `docs/COMPATIBILITY.md`.
