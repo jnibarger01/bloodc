@@ -285,9 +285,16 @@ replaces; links and directories are refused; `uninstall --dry-run` says "would r
 0 errors; on 62 generated programs: 0 errors. Not done: AddressSanitizer and UndefinedBehaviorSanitizer on the
 compiler (`blood build` has no sanitizer flags) and on generated code (the driver does not forward `-fsanitize`).
 
-**Pinned container and host gates.** The default gate passes in the `ubuntu:24.04` container on the frozen commit
-(`final/gate-frozen/`). The CPython gate passes on the host on the frozen commit: 51,843 tests run, and the only
-BloodC-only failure is the known `test_gdb.test_pretty_print`.
+**Gates, by commit.** `24d2fcf` is the commit of the round-1 review. `3893a18` is the review-fix commit; it
+changes no file under `src/`, and its compiler binary is byte-identical to the one `24d2fcf` built.
+- Default gate, host: `24d2fcf` PASS; `3893a18` PASS (`./ci.sh gate`).
+- Default gate, pinned `ubuntu:24.04` container (clang 18.1.3, gcc 13.3.0, glibc 2.39): `24d2fcf` PASS
+  (`final/gate-frozen/gate.log`). `3893a18`: pending when this section was written.
+- CPython, host: `24d2fcf` PASS, 51,843 tests run; the only BloodC-only failure is the known
+  `test_gdb.test_pretty_print` (`final/cpython-24d2fcf.log`). Earlier evidence `final/cpython-9dee786.log` is a
+  different commit and is kept only as history.
+- CPython and SQLite in the pinned container, and the mutation re-run on `3893a18`: pending when this section
+  was written.
 
 **Open.** Known limit, not fixed, found by review A (medium, pre-existing): several recursive paths are not counted by
 `NEST_LIMIT`, so very deep input can crash the compiler instead of giving a diagnostic. The uncounted paths are the

@@ -5,7 +5,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 B=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 INST="$ROOT/tools/install.sh"
-T=$(mktemp -d "${TMPDIR:-/tmp}/bloodc install test.XXXXXX"); pass=0; fail=0
+T=$(mktemp -d "${TMPDIR:-/tmp}/bloodc install test.XXXXXX"); pass=0; fail=0; skipped=0
 trap 'chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
 
 ok() { pass=$((pass+1)); echo "PASS $1"; }
@@ -74,7 +74,7 @@ fresh refusals
 if sh "$INST" --bin "$d/nope" --prefix "$d/p" install >/dev/null 2>&1 || [ -e "$d/p" ]; then bad "missing compiler is refused" "wrote or succeeded"; else ok "missing compiler is refused and nothing is created"; fi
 if sh "$INST" --bin "$B" --prefix relative/dir install >/dev/null 2>&1; then bad "relative prefix is refused" "succeeded"; else ok "relative prefix is refused"; fi
 mkdir -p "$d/ro"; chmod 555 "$d/ro"
-if [ "$(id -u)" = 0 ]; then ok "unwritable prefix (skipped as root)"; elif sh "$INST" --bin "$B" --prefix "$d/ro/p" install >/dev/null 2>&1; then bad "unwritable prefix refused" "succeeded"; else ok "unwritable prefix is refused with no partial install"; fi
+if [ "$(id -u)" = 0 ]; then skipped=$((skipped+1)); echo "SKIP unwritable prefix: running as root, so permissions cannot refuse the install"; elif sh "$INST" --bin "$B" --prefix "$d/ro/p" install >/dev/null 2>&1; then bad "unwritable prefix refused" "succeeded"; else ok "unwritable prefix is refused with no partial install"; fi
 chmod 755 "$d/ro"
 
 # 11. Uninstall without a manifest says so and changes nothing.
@@ -103,5 +103,5 @@ fresh uninstall_dry
 P="$d/prefix"; sh "$INST" --bin "$B" --prefix "$P" install >/dev/null 2>&1
 if sh "$INST" --prefix "$P" --dry-run uninstall >"$T/out.txt" 2>&1 && grep -q 'would remove bin/bloodc' "$T/out.txt" && ! grep -q '^removed' "$T/out.txt" && [ -x "$P/bin/bloodc" ]; then ok "uninstall --dry-run reports 'would remove' and removes nothing"; else bad "uninstall --dry-run wording" "$(cat "$T/out.txt")"; fi
 
-echo "$pass passed, $fail failed"
+echo "$pass passed, $fail failed, $skipped skipped"
 [ $fail = 0 ]
