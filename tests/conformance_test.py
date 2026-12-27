@@ -27,6 +27,7 @@ FAKE = textwrap.dedent('''\
       hang) sleep 5; exit 0;;
       wrong) src=$FAKE_WRONG;;
       exit48) src=$FAKE_EXIT48;;
+      signal) kill -SEGV $$;;
     esac
     exec clang -w $opt -o "$out" "$src" -lm
 ''')
@@ -50,6 +51,7 @@ class Case(unittest.TestCase):
             (self.suite / f"{name}.c.expected").write_text(expected)
         (self.dir / "wrong.c").write_text(WRONG)
         (self.dir / "exit48.c").write_text(EXIT48)
+        (self.dir / "signal.c").write_text("int main(void) { return 0; }\n")
         self.fake = self.dir / "fakebc"
         self.fake.write_text(FAKE)
         self.fake.chmod(self.fake.stat().st_mode | stat.S_IEXEC)
@@ -225,6 +227,48 @@ class Classification(Case):
         code, out = self.run_script()
         self.assertRefused(code, out, "malformed row")
         self.assertIn("malformed row with 3 fields", out)
+
+
+class Hardening(Case):
+    """Transitions the reviewers found: unusable prior outcomes, signal deaths, and class retention."""
+
+    def test_malformed_prior_cell_with_refusal_is_refused_and_record_kept(self):
+        self.write_record(["t_bad", "pass", "pass", "pass ", "defect", "planted"],
+                          ["t_ok", "pass", "pass", "pass", "", ""], ["t_ub", "pass", "pass", "pass", "", ""])
+        self.mode("t_bad", "-O0", "refuse"); self.mode("t_bad", "-O2", "refuse")
+        before = self.record_text()
+        code, out = self.run_script("--update")
+        self.assertRefused(code, out, "malformed prior update")
+        self.assertIn("COMPILE REGRESSION", out)
+        self.assertEqual(self.record_text(), before)
+
+    def test_dropped_row_with_refusal_is_refused(self):
+        self.write_record(["t_ok", "pass", "pass", "pass", "", ""], ["t_ub", "pass", "pass", "pass", "", ""])
+        self.mode("t_bad", "-O2", "refuse")
+        before = self.record_text()
+        code, out = self.run_script("--update", "--accept-regressions")
+        self.assertRefused(code, out, "dropped row update")
+        self.assertIn("no usable recorded outcome", out)
+        self.assertEqual(self.record_text(), before)
+
+    def test_signal_killed_compiler_is_a_compile_loss(self):
+        self.bootstrap(); self.mode("t_ok", "-O2", "signal")
+        code, out = self.run_script()
+        self.assertRefused(code, out, "signal check")
+        self.assertIn("FAIL compile regression", out)
+        self.assertIn("compiler-crash-139", out)
+        before = self.record_text()
+        code, out = self.run_script("--update", "--accept-regressions")
+        self.assertRefused(code, out, "signal update")
+        self.assertEqual(self.record_text(), before)
+
+    def test_undefined_behavior_class_survives_a_clean_rewrite(self):
+        self.write_record(["t_bad", "pass", "pass", "pass", "", ""],
+                          ["t_ok", "pass", "pass", "pass", "", ""],
+                          ["t_ub", "pass", "pass", "pass", "undefined-behavior", "unspecified result"])
+        code, out = self.run_script("--update")
+        self.assertEqual(code, 0, out)
+        self.assertIn("t_ub\tpass\tpass\tpass\tundefined-behavior\tunspecified result", self.record_text())
 
 
 if __name__ == "__main__":

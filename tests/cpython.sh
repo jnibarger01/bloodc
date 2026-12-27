@@ -10,11 +10,11 @@ SRC=$("$R/tools/pins.py" path cpython); J=$(nproc)
 [ -z "$(git -C "$SRC" status --porcelain --untracked-files=no)" ] || { echo "FAIL: CPython source is modified"; exit 1; }
 one() { # directory, compiler
   # Every run is fresh. A previous run's logs are archived, never reused and never deleted.
-  if [ -e "$1/test.log" ] || [ -e "$1/make.log" ]; then
-    a="$1/archive/$(date -u +%Y%m%dT%H%M%SZ)"; mkdir -p "$a"
-    for f in test.log make.log failed failed.names; do [ -e "$1/$f" ] && mv "$1/$f" "$a/"; done
+  mkdir -p "$W/$1"; cd "$W/$1" || exit 1
+  if [ -e test.log ] || [ -e make.log ]; then
+    a="archive/$(date -u +%Y%m%dT%H%M%SZ)"; mkdir -p "$a"
+    for f in test.log make.log failed failed.names; do [ -e "$f" ] && mv "$f" "$a/"; done
   fi
-  mkdir -p "$W/$1"; cd "$W/$1"
   [ -f Makefile ] || CC=$2 "$SRC/configure" --without-ensurepip >configure.log 2>&1
   make -j"$J" >make.log 2>&1 || { echo "FAIL: $1 build"; tail -5 make.log; exit 1; }
   ./python -m test -j"$J" --timeout 300 --junit-xml "$PWD/junit.xml" >test.log 2>&1 || true
@@ -27,6 +27,8 @@ one() { # directory, compiler
   grep -oE 'test[a-z_0-9.]+' failed.section >failed.all || true
   grep -v '^tests\{0,1\}$' failed.all | sort -u >failed.names || { echo "FAIL: $1 failure names unreadable"; exit 1; }
   mv failed.names failed
+  # The summary line itself is required: without it there is no count to check the list against.
+  grep -q '^Total test files: ' test.log || { echo "FAIL: $1 summary has no test-file line"; exit 1; }
   want=$(grep -oE 'Total test files: .* failed=[0-9]+' test.log | tail -1 | grep -oE 'failed=[0-9]+' | cut -d= -f2)
   want=${want:-0}; got=$(wc -l <failed | tr -d ' ')
   [ "$want" = "$got" ] || { echo "FAIL: $1 summary reports $want failing files but $got were listed"; exit 1; }

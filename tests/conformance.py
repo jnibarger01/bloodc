@@ -49,7 +49,9 @@ def attempt(cc, flags, src, opt):
             return "compile-timeout", ""
         if c.returncode:
             err = [l for l in c.stderr.splitlines() if "error" in l] or c.stderr.splitlines() or [""]
-            return "refused" if c.returncode == 1 else f"compiler-crash-{c.returncode}", err[0].replace(str(src), src.name)
+            # A compiler killed by a signal has a negative status: report it as 128 + signal, the shell's convention.
+            code = c.returncode if c.returncode > 0 else 128 - c.returncode
+            return "refused" if code == 1 else f"compiler-crash-{code}", err[0].replace(str(src), src.name)
         try:
             r = subprocess.run([exe], capture_output=True, timeout=20, cwd=d)
         except subprocess.TimeoutExpired:
@@ -115,8 +117,15 @@ def assess(name, prev, new, cls, bloodc):
     prev_l = levels(prev) if prev else None
     for i, lvl in enumerate(LEVELS):
         n = new_l[i]
-        if prev_l is None or prev_l[i] == n:
-            recorded.append(prev_l[i] if prev_l else n)
+        if prev_l is None:
+            # No usable recorded outcome: a missing, dropped or malformed cell. Such a program has no
+            # recorded history to excuse a refusal, so --update must not write it.
+            recorded.append(n)
+            if not compiled(n):
+                compile_regs.append(f"{name} {lvl}: no usable recorded outcome, now {n}")
+            continue
+        if prev_l[i] == n:
+            recorded.append(n)
             continue
         p = prev_l[i]
         if cls == "undefined-behavior" and compiled(p) and compiled(n):
@@ -171,7 +180,8 @@ def main():
             recorded[n] = cell
             changes += ch; compile_regs += cr; runtime_regs += rr; notes += nt
         diag = res[k, "bloodc", "-O0"][1]
-        if recorded["bloodc"] == "pass":
+        if recorded["bloodc"] == "pass" and cls != "undefined-behavior":
+            # An undefined-behavior row keeps its class: its runtime variation is what the class exists for.
             cls = why = ""
         elif cls not in CLASSES:
             bad.append(f"{k}: unclassified: {recorded['bloodc']} {diag}")
