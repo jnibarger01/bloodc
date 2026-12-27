@@ -132,7 +132,11 @@ priv fn fold(k: N, a: u64, b: u64, t: Ty) -> Option<u64> {
     match k {
         .Add => .Some(a + b), .Sub => .Some(a - b), .Mul => .Some(a * b)
         .Div | .Rem => {
-            if b == 0 || (t.signed && sb == -1) { return .None }
+            // Division by zero is undefined, and so is the quotient of the most negative value of the
+            // operand's width by -1 (the remainder too). Anything else is a valid constant.
+            let bits: u64 = if t.size >= 8 || t.size == 0 { 64 } else { t.size * 8 }
+            let min = std.u64.MAX << (bits - 1)
+            if b == 0 || (t.signed && sb == -1 && a == min) { return .None }
             if k is .Div { .Some(if t.signed { (sa / sb).cast_unsigned() } else { a / b }) } else { .Some(if t.signed { (sa % sb).cast_unsigned() } else { a % b }) }
         }
         .And => .Some(a & b), .Or => .Some(a | b), .Xor => .Some(a ^ b)
@@ -491,15 +495,18 @@ priv fn Cc.unary(mut c: Cc) -> u32 fails { CErr } {
         c.pos += 1
         let ty: u32 = 0
         let own: u64 = 0
+        // The operand of a `sizeof` expression is not evaluated, unless its type is variably modified (C11 6.5.3.4p2).
+        let operand: u32 = 0
         if c.paren_type() {
             let start = c.pos
             c.pos += 1
             ty = c.type_name()?
             c.want(P_RPAREN)?
-            if c.is(P_LBRACE) { c.pos = start; let e = c.unary()?; ty = c.at(e).ty }
+            if c.is(P_LBRACE) { c.pos = start; let e = c.unary()?; ty = c.at(e).ty; operand = e }
         } else {
             let e = c.unary()?
             ty = c.at(e).ty
+            operand = e
             let r = c.at(e)
             if r.k is .Var { own = c.objs[r.a.to_u64()].align }
         }
@@ -508,6 +515,8 @@ priv fn Cc.unary(mut c: Cc) -> u32 fails { CErr } {
         if !x.done { fail c.err("sizeof an incomplete type") }
         if x.k is .Void | .Func || t.id == K_ALIGNOF { return c.num(if t.id == K_SIZEOF { 1 } else { x.align }, TY_ULONG) }
         let n = c.size_node(ty)
+        // A variable-length operand is evaluated for its side effects, once, before its size is read.
+        if operand != 0 && x.vsize != 0 && t.id == K_SIZEOF { n = c.nd(Nd { k: .Comma, a: operand, b: n, ty: TY_ULONG }) }
         return c.sized(n)
     }
     c.postfix()?
@@ -668,6 +677,7 @@ priv fn Cc.generic(mut c: Cc) -> u32 fails { CErr } {
     let ty = c.unvol(c.at(e).ty)
     let hit: u32 = 0
     let def: u32 = 0
+    let has_def = false
     let seen: Vec<u32> = []
     while c.eat(P_COMMA) {
         let t: u32 = NOSYM
@@ -675,6 +685,10 @@ priv fn Cc.generic(mut c: Cc) -> u32 fails { CErr } {
             t = c.type_name()?
             for s in seen { if c.same(s, t) { fail c.err("two compatible types in _Generic") } }
             seen.push(t)
+        } else if has_def {
+            fail c.err("duplicate default association in _Generic")
+        } else {
+            has_def = true
         }
         c.want(P_COLON)?
         let x = c.assign_expr()?
