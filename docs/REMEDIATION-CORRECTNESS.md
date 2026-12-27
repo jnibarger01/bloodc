@@ -41,11 +41,19 @@ Findings BC-10 and BC-11 were raised by the second review of `04d3fd1` and are d
 
 - **Intermediates:** link-mode objects and temporary LLVM IR are created in an exclusive `bloodc-PID-TIME-N`
   directory under `$TMPDIR` (or `/tmp`) and removed on every path. A user file is never a temporary.
+- **Scratch directory and `TMPDIR`:** `-E`, `-S`, `-M` need no scratch directory and work with an unusable
+  `TMPDIR`. `-c` and link do need one (the intermediate `.ll` and objects), so with an unusable `TMPDIR` they
+  fail with a diagnostic and leave no output. The base code wrote the intermediate next to the output for
+  `-c`; that changed with the scratch directory and is recorded here as a deliberate behaviour change.
 - **Failed cleanup:** if the scratch directory cannot be removed, a warning names it. The compile's own
   error, or success, is kept.
 - **Duplicate outputs:** with `-c` or `-S`, two inputs that would write the same file are an error
-  (`bloodc: several inputs would write 'foo.o'`). The first output is still written, as gcc does.
+  (`bloodc: several inputs would write 'foo.o'`). Every output name is checked before any input is compiled,
+  so a rejected invocation writes nothing and leaves a pre-existing file byte-identical.
 - **`sizeof`:** a variably-modified operand is evaluated. This matches GCC and Clang. Fixed-size operands are unchanged.
+  Open: for a variably-modified type-name, `sizeof(int (*)[n++])`, BloodC evaluates `n++` and Clang does not
+  (Clang gives `n == 4`, BloodC `n == 5`). This is the type-name form, not the unary-operand form BC-02 covers.
+  It is not fixed in this revision.
 - **Constant folding:** `N / -1` and `N % -1` are accepted except at `MIN / -1` for the operand's width.
 - **`_Generic`:** a second `default` association is rejected.
 - **Conformance record:** `tests/conformance.py` fails on any missing, duplicate, unexpected or malformed row.

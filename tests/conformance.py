@@ -93,6 +93,8 @@ def check_rows(rows, expected):
             errors.append(f"{k}: unknown class {f[4]!r}")
         if f[3] != "pass" and f[4] not in CLASSES:
             errors.append(f"{k}: BloodC does not pass ({f[3]}) and the failure is unclassified")
+        if f[3] != "pass" and not f[5]:
+            errors.append(f"{k}: BloodC does not pass ({f[3]}) and the record gives no reason")
     return errors
 
 def compiled(outcome):
@@ -138,7 +140,8 @@ def assess(name, prev, new, cls, bloodc):
         changes.append(msg)
         if compiled(p) and not compiled(n):
             compile_regs.append(msg)
-        elif bloodc and p == "pass":
+        elif bloodc and n != "pass":
+            # Any change of BloodC's outcome that is not a fix needs an explicit acceptance, whatever it was before.
             runtime_regs.append(msg)
     return cell_of(*recorded), changes, compile_regs, runtime_regs, notes
 
@@ -155,6 +158,8 @@ def main():
     p.add_argument("--update", action="store_true")
     p.add_argument("--accept-regressions", action="store_true")
     a = p.parse_args()
+    if a.update and a.suite and a.record == str(RECORD):
+        sys.exit("conformance: --update with --suite needs --record; the canonical record is for the canonical suite only")
     a.bloodc = os.path.abspath(a.bloodc)
     suite, record = pathlib.Path(a.suite or SUITE), pathlib.Path(a.record)
     tests = sorted(suite.glob("*.c"))

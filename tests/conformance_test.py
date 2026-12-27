@@ -298,6 +298,32 @@ class Hardening(Case):
         self.assertIn("no usable recorded outcome", out)
         self.assertEqual(self.record_text(), before)
 
+    def test_refused_becoming_wrong_output_needs_the_flag(self):
+        self.write_record(["t_ok", "pass", "pass", "refused", "defect", "planted"],
+                          ["t_ub", "pass", "pass", "pass", "", ""], ["t_bad", "pass", "pass", "pass", "", ""])
+        self.mode("t_ok", "-O0", "wrong")
+        before = self.record_text()
+        code, out = self.run_script("--update")
+        self.assertRefused(code, out, "refused to wrong update")
+        self.assertIn("REGRESSION", out)
+        self.assertEqual(self.record_text(), before)
+
+    def test_non_passing_row_without_a_reason_fails_the_check(self):
+        self.write_record(["t_ok", "pass", "pass", "refused", "defect", ""],
+                          ["t_ub", "pass", "pass", "pass", "", ""], ["t_bad", "pass", "pass", "pass", "", ""])
+        code, out = self.run_script()
+        self.assertRefused(code, out, "empty reason check")
+        self.assertIn("gives no reason", out)
+
+    def test_suite_update_without_record_is_refused(self):
+        self.bootstrap()
+        before = self.record_text()
+        r = subprocess.run([sys.executable, str(SCRIPT), "--bloodc", str(self.fake), "--suite", str(self.suite), "--update"],
+                           capture_output=True, text=True, env={**os.environ, "FAKE_MODES": str(self.modes)}, timeout=600)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("needs --record", r.stdout + r.stderr)
+        self.assertEqual(self.record_text(), before)
+
     def test_undefined_behavior_class_survives_a_clean_rewrite(self):
         self.write_record(["t_bad", "pass", "pass", "pass", "", ""],
                           ["t_ok", "pass", "pass", "pass", "", ""],

@@ -69,6 +69,11 @@ fresh object_to_stdout
 printf 'int main(void){return 0;}\n' > s.c
 if "$B" -c s.c -o - >out.bin 2>err.txt; then bad "-c -o - is refused" "exit 0, wrote $(wc -c < out.bin) bytes"; elif grep -q 'not supported' err.txt; then ok "-c -o - is refused"; else bad "-c -o - is refused" "$(cat err.txt)"; fi
 
+# -M on assembly input needs no scratch directory, so an unusable TMPDIR must not stop it.
+fresh dash_m_assembly
+printf '.globl f\nf: ret\n' > a.s
+if TMPDIR="$PWD/missing" "$B" -M a.s >out.txt 2>err.txt; then ok "-M on assembly input works with an unusable TMPDIR"; else bad "-M on assembly input works with an unusable TMPDIR" "$(cat err.txt)"; fi
+
 # A rejected invocation must not overwrite a pre-existing output, even when the collision is found after
 # an earlier input has been compiled. The outputs are named before any input is compiled.
 fresh rejected_collision_keeps_outputs
