@@ -263,8 +263,9 @@ pub fn Cc.array_raw(mut c: Cc, base: u32, n: u64) -> u32 {
     (c.types.len() - 1).to_u32()
 }
 pub const OPEN: u64 = 0xffff_ffff_ffff_ffff
-/// The largest object the compiler lays out (2^56 bytes). Every size stays far below u64 range.
-pub const MAX_OBJECT: u64 = 0x0100_0000_0000_0000
+/// The largest object the compiler lays out (2^32 bytes). Static data is allocated in full, so a larger object would
+/// exhaust the arena; a larger object is refused with a diagnostic. Every size and sum stays far below u64 range.
+pub const MAX_OBJECT: u64 = 0x1_0000_0000
 
 pub fn Ty.is_int(t: Ty) -> bool { t.k is .Int | .Bool }
 pub fn Ty.is_flt(t: Ty) -> bool { t.k is .F32 | .F64 | .F80 }

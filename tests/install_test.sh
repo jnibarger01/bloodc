@@ -415,5 +415,39 @@ inst --dry-run --prefix "$P" uninstall >"$T/o" 2>&1
 if grep -q "would remove $P/lib/bloodc/previous" "$T/o"; then ok "the dry run predicts the removal of previous"
 else bad "dry run previous" "$(cat "$T/o")"; fi
 
+# 45. A version directory that can be searched but not read is kept whole, not listed as empty.
+fresh unreadable_dir
+P="$d/prefix"; fake_bin "$d/nb" 0.3.0
+inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+printf 'mine\n' > "$P/lib/bloodc/0.3.0/share/doc/bloodc/USERFILE"
+chmod 300 "$P/lib/bloodc/0.3.0/share/doc/bloodc"
+inst --prefix "$P" uninstall >"$T/u" 2>&1; urc=$?
+chmod 755 "$P/lib/bloodc/0.3.0/share/doc/bloodc"
+if [ "$urc" -ne 0 ] && [ -f "$P/lib/bloodc/0.3.0/MANIFEST" ] && [ -L "$P/bin/bloodc" ] && [ -f "$P/lib/bloodc/0.3.0/share/doc/bloodc/USERFILE" ]; then
+    ok "a version directory that cannot be listed is kept whole"
+else bad "unreadable dir" "rc=$urc: $(cat "$T/u")"; fi
+
+# 46. An unexpected file in the active version keeps the link, as well as its manifest.
+fresh unexpected_keeps_link
+P="$d/prefix"; fake_bin "$d/nb" 0.3.0
+inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+printf 'mine\n' > "$P/lib/bloodc/0.3.0/bin/extra.txt"
+inst --prefix "$P" uninstall >"$T/u" 2>&1
+if [ -L "$P/bin/bloodc" ] && [ -f "$P/lib/bloodc/0.3.0/bin/extra.txt" ] && grep -q "extra.txt" "$T/u"; then
+    ok "an unexpected file keeps the active link"
+else bad "unexpected keeps link" "$(cat "$T/u")"; fi
+
+# 47. An unreadable manifest in an installed version: uninstall keeps that version, prints a summary and exits non-zero.
+fresh unreadable_manifest
+P="$d/prefix"; fake_bin "$d/nb" 1.0.0; fake_bin "$d/nb2" 2.0.0
+inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+inst --bin "$d/nb2" --prefix "$P" install >/dev/null 2>&1
+chmod 000 "$P/lib/bloodc/2.0.0/MANIFEST"
+inst --prefix "$P" uninstall >"$T/u" 2>&1; urc=$?
+chmod 644 "$P/lib/bloodc/2.0.0/MANIFEST"
+if [ "$urc" -ne 0 ] && grep -q "could not finish" "$T/u" && [ -L "$P/bin/bloodc" ] && [ -f "$P/lib/bloodc/2.0.0/bin/bloodc" ]; then
+    ok "an unreadable manifest is reported with a summary and keeps its version"
+else bad "unreadable manifest" "rc=$urc: $(cat "$T/u")"; fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

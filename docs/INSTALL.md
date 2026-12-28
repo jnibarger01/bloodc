@@ -55,7 +55,7 @@ with `--destdir` works after it is moved.
   A link it cannot read is reported as unreadable, and a checksum that cannot be computed is reported as such, not as a change.
 - **verify** checks the active version against its manifest and runs it. It exits non-zero if either fails, and says
   which of the three happened: an unreadable link, a checksum failure, or a changed version. A directory the installer
-  must read that cannot be searched (a library directory, a version directory or its `bin`, `share` or `doc` directories, or
+  must read that cannot be searched or listed (a library directory, a version directory or its `bin`, `share` or `doc` directories, or
   any directory on the way to the link) is reported as such, and nothing under it is removed or assumed absent.
 
 ## Safety
@@ -100,7 +100,7 @@ with `--destdir` works after it is moved.
 
 ## Tests
 
-`tests/install_test.sh build/bloodc` runs 44 cases in temporary directories: a fresh install, reinstalling, an
+`tests/install_test.sh build/bloodc` runs 47 cases in temporary directories: a fresh install, reinstalling, an
 upgrade, rollback in both directions, rollback that refuses a changed or missing version, an unowned `bin/bloodc`
 with and without `--force` (including a directory planted at the aside name, and a failed move-aside that writes no
 record), uninstall that keeps changed files and never follows a link, `DESTDIR`, dry run, a relative prefix, a signal during

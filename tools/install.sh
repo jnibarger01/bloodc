@@ -119,7 +119,7 @@ plain_rel() {
 # True when a directory of version $1 that the installer reads exists but cannot be searched.
 unsearchable_version() {
     for _d in "$1" "$1/bin" "$1/share" "$1/share/doc" "$1/share/doc/bloodc"; do
-        if [ -e "$_d" ] && [ ! -x "$_d" ]; then return 0; fi
+        if [ -e "$_d" ] && { [ ! -x "$_d" ] || { [ -d "$_d" ] && [ ! -r "$_d" ]; }; }; then return 0; fi
     done
     return 1
 }
@@ -127,6 +127,7 @@ unsearchable_version() {
 manifest_ok() {
     MANIFEST_ERR=changed
     if unsearchable_version "$1"; then MANIFEST_ERR=unreadable; return 1; fi
+    if [ -e "$1/MANIFEST" ] && [ ! -r "$1/MANIFEST" ]; then MANIFEST_ERR=unreadable; return 1; fi
     [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/MANIFEST" ] || return 1
     s1=0; s2=0; s3=0
     while read -r want rel || [ -n "$want" ]; do
@@ -247,6 +248,8 @@ version_left() {
         if [ "$DRY" = 1 ] && removable "$1" "$k"; then continue; fi
         return 0
     done
+    # A file bloodc did not install is still a file of the version, so the link stays.
+    [ -z "$(unexpected_in "$1")" ] || return 0
     return 1
 }
 
@@ -438,6 +441,7 @@ do_uninstall() {
             case "$b" in .staging-*) echo "kept $vdir: an interrupted install left it; remove it by hand"; kept=1; continue ;; esac
             if unsearchable_version "$vdir"; then echo "kept $vdir: it cannot be searched, so bloodc cannot check it"; kept=1; failed=1; continue; fi
             if [ ! -f "$vdir/MANIFEST" ]; then echo "kept $vdir: it has no manifest, so bloodc does not own it"; kept=1; continue; fi
+            if [ ! -r "$vdir/MANIFEST" ]; then echo "kept $vdir: its manifest cannot be read, so bloodc cannot check it"; kept=1; failed=1; continue; fi
             while read -r want rel || [ -n "$want" ]; do
                 [ -n "$rel" ] || continue
                 if ! known_rel "$rel"; then echo "kept: unexpected manifest entry '$rel' in $vdir"; kept=1; continue; fi
@@ -525,6 +529,7 @@ do_status() {
             if unsearchable_version "$vdir"; then state="cannot search"
             elif [ ! -f "$vdir/MANIFEST" ]; then state="no manifest"
             elif manifest_ok "$vdir"; then state="unchanged"
+            elif [ "$MANIFEST_ERR" = unreadable ]; then state="cannot read"
             elif [ "$MANIFEST_ERR" = checksum ]; then state="could not checksum"
             else state="changed"; fi
             echo "version: $v ($state)"
