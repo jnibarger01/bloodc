@@ -410,3 +410,7 @@ Found on `5797179`, whose container gate and SQLite run passed and whose CPython
   expression is charged for its deepest path instead of the sum of its operands (`docs/LIMITS.md`;
   `tests/c/translation_limits.c`). The stack needed by the worst accepted input is unchanged, and 2,608 adversarial
   compiles on a 6 MiB stack ended without a crash. `NEST_LIMIT` and the stack size are unchanged.
+- **Exponential macro expansion trapped the compiler** (`arena_out_of_memory`, exit 101, after 25 s and 1 GiB) on 30
+  short `#define` lines, as the released compiler does. Clang also runs out of memory. Macro replacement now has a
+  budget and a diagnostic (`tests/c/bad_macro_expansion*.c`). The SQLite amalgamation uses about 1/78 of it.
+

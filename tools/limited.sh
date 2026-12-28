@@ -41,9 +41,13 @@ if [ "${1:-}" = --finish ]; then
         echo "service_result=${SERVICE_RESULT:-unknown}"
         echo "exit=${EXIT_CODE:-unknown}:${EXIT_STATUS:-unknown}"
         echo "finished=$(date -Is)"
-        if [ "${SERVICE_RESULT:-}" = success ] && [ "${oom:-0}" = 0 ] && ! grep -qE '^(aborted|container_oom)=' "$status"; then
+        # systemd reports a stopped unit (systemctl stop) as success, so a pass needs the command's own status:
+        # it is written only when the command ran to its end.
+        clean=0
+        if [ "${oom:-0}" = 0 ] && ! grep -qE '^(aborted|container_oom)=' "$status"; then clean=1; fi
+        if [ $clean = 1 ] && [ "${SERVICE_RESULT:-}" = success ] && grep -qx 'command_status=0' "$status"; then
             echo verdict=ok
-        elif [ "${SERVICE_RESULT:-}" = exit-code ] && [ "${oom:-0}" = 0 ] && ! grep -qE '^(aborted|container_oom)=' "$status"; then
+        elif [ $clean = 1 ] && [ "${SERVICE_RESULT:-}" = exit-code ] && grep -q '^command_status=[1-9]' "$status"; then
             echo verdict=failed
         else
             echo verdict=incomplete

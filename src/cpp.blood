@@ -35,6 +35,9 @@ priv struct Tok { k: K, sp: bool = false, bol: bool = false, ne: bool = false, m
 
 /// The value of a macro table entry for names that the preprocessor computes.
 priv const DYNAMIC: u32 = 1
+// The text macro replacement may produce in one translation unit: each token counts one, plus its characters.
+// A few short lines of macros can name exponentially more, and without a budget the compiler ran out of memory.
+priv const MAX_EXPANDED: u64 = 1 << 26
 priv struct Macro { body: Vec<Tok>, params: Vec<u32>, func: bool, variadic: bool, active: u32, va_opt: bool }
 /// Tokens waiting to be read. `mac` is the macro they came from; a `wall` ends the stream.
 priv struct Ctx { own: Vec<Tok>, mac: u32, pos: u64, wall: bool, sp: bool, bol: bool, line: u32 }
@@ -53,7 +56,7 @@ pub struct Pp {
     cfg: Config, names: Vec<str>, ids: Map<str, u32>, macros: Vec<u32>, macs: Vec<Macro>,
     bufs: Vec<Buf>, paths: Map<str, u64>, missing: Map<str, bool>, srcs: Vec<Src>, conds: Vec<Cond>, ctx: Vec<Ctx>,
     out: std.bytes.Bytes, oline: u32, ofile: str, last: Tok, at_bol: bool, vanished: bool, close: u32, counter: u32, in_if: bool, in_dir: bool,
-    saved: Vec<(u32, u32)>, warnings: Vec<Err>, files: Vec<File>, met: Map<str, u8>, depth: u32,
+    saved: Vec<(u32, u32)>, warnings: Vec<Err>, files: Vec<File>, met: Map<str, u8>, depth: u32, spent: u64,
 }
 
 // Names the preprocessor itself looks for, in the order of FIXED.
@@ -190,7 +193,7 @@ priv fn clean(move s: Vec<u8>, iso: bool) -> (Vec<u8>, Vec<u64>) {
 pub fn preprocess(path: str, move cfg: Config) -> Out needs { std.sys.Fs } fails { Err } {
     let c = Pp {
         cfg: move cfg, names: [], ids: Map.new(), macros: [], macs: [], bufs: [], paths: Map.new(), missing: Map.new(), srcs: [], conds: [], ctx: [],
-        out: std.bytes.Bytes.with_capacity(1 << 20), oline: 0, ofile: "", last: Tok { k: .Eol }, at_bol: true, vanished: false, close: 0, counter: 0, in_if: false, in_dir: false, saved: [], warnings: [], files: [], met: Map.new(), depth: 0,
+        out: std.bytes.Bytes.with_capacity(1 << 20), oline: 0, ofile: "", last: Tok { k: .Eol }, at_bol: true, vanished: false, close: 0, counter: 0, in_if: false, in_dir: false, saved: [], warnings: [], files: [], met: Map.new(), depth: 0, spent: 0,
     }
     for s in FIXED { let _ = c.intern(s) }
     // Entries 0 and 1 stand for "no macro" and "computed".
@@ -437,7 +440,10 @@ fn Pp.next(mut c: Pp) -> Tok needs { std.sys.Fs } fails { Err } {
             c.macs[mi].active = 1
             let own: Vec<Tok> = []
             let pasted = false
-            for b in c.macs[mi].body { if b.t == N_PASTE && b.k is .Punct { pasted = true } }
+            let cost: u64 = 0
+            for b in c.macs[mi].body { cost += 1 + c.names[b.t.to_u64()].len(); if b.t == N_PASTE && b.k is .Punct { pasted = true } }
+            // Without `##` the body is read where it stands and `fill` never sees it, so it is charged here.
+            if !pasted { c.charge(cost)? }
             if pasted { own = c.subst(mi, [], t.line)?; if own.len() == 0 { c.macs[mi].active = 0; c.vanished = true; continue } }
             if c.macs[mi].body.len() == 0 { c.macs[mi].active = 0; c.vanished = true; continue }
             c.ctx.push(Ctx { own, mac: m, pos: 0, wall: false, sp: t.sp, bol: t.bol, line: t.line })
@@ -507,6 +513,12 @@ fn Pp.expand(mut c: Pp, a: Vec<Tok>) -> Vec<Tok> needs { std.sys.Fs } fails { Er
     out
 }
 
+/// Charges `n` units of MAX_EXPANDED.
+fn Pp.charge(mut c: Pp, n: u64) fails { Err } {
+    c.spent += n
+    if c.spent > MAX_EXPANDED { fail c.err("macro expansion produces too much text") }
+}
+
 /// Builds the replacement of macro `mi`: parameters, `#`, `##` and `__VA_OPT__`.
 fn Pp.subst(mut c: Pp, mi: u64, args: Vec<Vec<Tok>>, line: u32) -> Vec<Tok> needs { std.sys.Fs } fails { Err } {
     let body = c.macs[mi].body.clone()
@@ -563,6 +575,7 @@ fn Pp.fill(mut c: Pp, mi: u64, body: Vec<Tok>, args: Vec<Vec<Tok>>) -> Vec<Tok> 
             if piece.len() != 0 { piece[0].sp = b.sp && !fused }
         } else { piece.push(b) }
         i += 1
+        for t in piece { c.charge(1 + c.names[t.t.to_u64()].len())? }
         if !join { empty_left = piece.len() == 0; for t in piece { out.push(t) }; continue }
         join = false
         if piece.len() == 0 { continue }
@@ -571,6 +584,7 @@ fn Pp.fill(mut c: Pp, mi: u64, body: Vec<Tok>, args: Vec<Vec<Tok>>) -> Vec<Tok> 
         let r = piece[0]
         let both = "${c.names[l.t.to_u64()]}${c.names[r.t.to_u64()]}"
         let bytes = std.bytes.of_str(both)
+        c.charge(bytes.len())?
         let one = scan(bytes.view_of(), 0)
         if one.1 != bytes.len() || one.0 is .Other {
             fail c.err("pasting '${c.names[l.t.to_u64()]}' and '${c.names[r.t.to_u64()]}' does not give one token")
