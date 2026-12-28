@@ -5,6 +5,15 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 B=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+# Many cases deny permissions, which root ignores. As root (CI's container), the whole suite runs again as the
+# unprivileged user "nobody", from a copy that user can read. No case is skipped.
+if [ "$(id -u)" = 0 ]; then
+    W=$(mktemp -d /tmp/bloodc-unprivileged.XXXXXX) || exit 2
+    mkdir "$W/tools" "$W/tests" "$W/tmp" && cp "$ROOT/tools/install.sh" "$W/tools/" && cp "$ROOT/tests/install_test.sh" "$W/tests/" \
+        && cp "$ROOT/README.md" "$ROOT/LICENSE" "$W/" && cp "$B" "$W/bloodc" && chmod -R a+rX "$W" && chmod 1777 "$W/tmp" || exit 2
+    TMPDIR="$W/tmp" HOME="$W/tmp" setpriv --reuid=65534 --regid=65534 --clear-groups sh "$W/tests/install_test.sh" "$W/bloodc"; rc=$?
+    rm -rf "$W"; exit "$rc"
+fi
 INST="$ROOT/tools/install.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/bloodc install test.XXXXXX"); pass=0; fail=0
 trap 'chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT

@@ -113,4 +113,5 @@ compared with the real one over many damaged and permission-restricted states, a
 link's name, and the round 16 cases: a dry run that predicts the link removal, an unexpected file that keeps its
 manifest, dangling and staging entries reported, a failed removal exiting non-zero, a checksum failure not reported as
 a change, a link whose version is `.` refused, an unreadable link reported by `verify`, and a failed activation that
-leaves no temporary link. It is part of `ci.sh`.
+leaves no temporary link. It is part of `ci.sh`. As root it runs itself again as `nobody` (with `setpriv`), because root ignores
+the permissions many cases deny.
