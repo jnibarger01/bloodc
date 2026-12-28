@@ -21,3 +21,10 @@ a passing candidate. Each one is recorded here for a later release.
   uninstall (status does report it). None of these removes a file it does not own.
 - **Symlinked `bin/` for the installer (low, Reviewer B, not decided).** A symlinked `TARGET/bin` is not refused. This may
   be intended for some setups; the decision is open.
+- **GNU range designators inside a member or a second dimension** (`.a[0 ... 3] = 1`, `[0 ... 1][0 ... 1] = 1`) and
+  an empty scalar initializer (`[0 ... 99] = {}`) are refused with a diagnostic; GCC and Clang accept them. Not C11.
+  Owner: compiler (low).
+- **`__builtin_offsetof` with a variable index** is refused; GCC and Clang accept it as an extension. Owner: compiler (low).
+- **Wide operator chains** stop at the limits in docs/LIMITS.md, for example 389 terms of `a+a+...` in one expression.
+  GCC and Clang accept more. Lowering an operator chain in a loop would raise the limit. Owner: compiler (low).
+

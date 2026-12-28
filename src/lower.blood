@@ -839,7 +839,17 @@ pub fn Cc.stmt_ir(mut c: Cc, n: u32) fails { CErr } {
             c.go(out)
             c.brk = sb
         }
-        .SCase => { c.go(x.b); c.stmt_ir(x.a)? }
+        .SCase => {
+            // Consecutive labels form a chain through `a`; it is walked in a loop so its length costs no stack.
+            let last = n
+            loop {
+                c.go(c.at(last).b)
+                let next = c.at(last).a
+                if !(c.at(next).k is .SCase) { break }
+                last = next
+            }
+            c.stmt_ir(c.at(last).a)?
+        }
         .SBreak | .SContinue => {
             let to = if x.k is .SBreak { c.brk } else { c.cont }
             if to == 0 { fail CErr { line: x.line, msg: "break or continue outside a loop or switch" } }

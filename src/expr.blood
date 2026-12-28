@@ -272,9 +272,10 @@ pub fn Cc.convertible(c: Cc, n: u32, ty: u32) fails { CErr } {
     if !f.is_scalar() || !t.is_scalar() || (f.k is .Ptr && t.is_flt()) || (t.k is .Ptr && f.is_flt()) { fail c.err("incompatible types in conversion") }
 }
 
-// Operator chains and compound assignments charge the shared nesting budget (Cc.nest, see NEST_LIMIT). The units of
-// every chain in one outermost expression accumulate, because lowering walks their combined spine, and are released
-// when that outermost chain ends. A chain nested in another's operand adds to the same total.
+// Operator chains and compound assignments charge the shared nesting budget (Cc.nest, see NEST_LIMIT). The units held
+// for one outermost expression are those on its deepest path, because lowering's stack follows that path: a chain
+// nested in another's operand adds to it, while the other operands of an operator (and the other arguments of a call)
+// stand beside it. They are released when the outermost expression ends.
 fn Cc.chain_enter(mut c: Cc) {
     if c.chain_depth == 0 { c.chain_added = 0 }
     c.chain_depth += 1
@@ -290,9 +291,33 @@ fn Cc.chain_leave(mut c: Cc) {
 
 // Adds `n` units to the budget for the chain being parsed, and refuses past the limit.
 fn Cc.chain_units(mut c: Cc, n: u32) fails { CErr } {
-    c.nest += n
+    c.down(n)
     c.chain_added += n
     if c.nest >= NEST_LIMIT { fail c.err("expression is nested too deeply") }
+}
+
+// The operands of one operator do not stack on each other: lowering returns from one before it enters the next. So
+// each operand is measured by itself, and the operator stands on the deepest. `parse_start` and `depth_since` bracket
+// the parse of one operand; `set_chain` then replaces what this chain holds since `base` with the deepest so far.
+// The measure is the high-water mark, so it also counts the unary, cast and parenthesis levels inside the operand.
+// `leaf` is what the parser spends to reach a plain name (assignment, cast and unary levels), which builds no tree.
+fn Cc.parse_start(mut c: Cc) -> u32 {
+    let outer = c.peak
+    c.peak = c.nest
+    outer
+}
+
+fn Cc.depth_since(mut c: Cc, start: u32, outer: u32, leaf: u32) -> u32 {
+    let d = if c.peak - start > leaf { c.peak - start - leaf } else { 0 }
+    if outer > c.peak { c.peak = outer }
+    d
+}
+
+fn Cc.set_chain(mut c: Cc, base: u32, units: u32) {
+    c.nest -= c.chain_added - base
+    c.chain_added = base
+    c.down(units)
+    c.chain_added += units
 }
 
 // Charges the nodes built since `mark` for an operator whose result is `l`. `mark` is taken after the operator's
@@ -311,9 +336,19 @@ fn Cc.chain_one(mut c: Cc, l: u32) fails { CErr } {
 
 pub fn Cc.expr(mut c: Cc) -> u32 fails { CErr } {
     c.chain_enter()
+    let base = c.chain_added
+    let at = c.nest
+    let outer = c.parse_start()
     let n = c.assign_expr()?
+    let deepest = c.depth_since(at, outer, 3)
     while c.eat(P_COMMA) {
+        c.set_chain(base, 0)
+        let start = c.nest
+        let before = c.parse_start()
         let r = c.assign_expr()?
+        let d = c.depth_since(start, before, 3)
+        c.set_chain(base, if d > deepest { d } else { deepest })
+        deepest = c.chain_added - base
         r = c.rv(r)
         // GCC and Clang fold `((void)sizeof(..), 0)`, so it can appear in a constant.
         let l = if c.at(n).k is .Cast && c.nty(n).k is .Void { c.at(n).a } else { n }
@@ -321,6 +356,7 @@ pub fn Cc.expr(mut c: Cc) -> u32 fails { CErr } {
         let mark = c.nodes.len()
         n = c.nd(Nd { k: .Comma, a: n, b: r, ty: c.at(r).ty })
         c.chain_step(mark, n)?
+        deepest = c.chain_added - base
     }
     c.chain_leave()
     n
@@ -362,7 +398,7 @@ priv fn Cc.compound(mut c: Cc, l: u32, k: N, r0: u32, post: bool) -> u32 fails {
 
 pub fn Cc.assign_expr(mut c: Cc) -> u32 fails { CErr } {
     if c.nest >= NEST_LIMIT { fail c.err("expression is nested too deeply") }
-    c.nest += 1
+    c.down(1)
     let r = c.assign_expr_body()?
     c.nest -= 1
     r
@@ -416,7 +452,7 @@ pub fn Cc.cond(mut c: Cc) -> u32 fails { CErr } {
     // Only the else branch recurses through the conditional itself, so only it spends a nesting unit. Other
     // entries pass through the expression guard already.
     if c.nest >= NEST_LIMIT { fail c.err("expression is nested too deeply") }
-    c.nest += 1
+    c.down(1)
     let b = c.cond()?
     c.nest -= 1
     a = c.rv(a)
@@ -463,14 +499,25 @@ priv fn bin_op(id: u32) -> BinOp {
 
 priv fn Cc.binary(mut c: Cc, min: u32) -> u32 fails { CErr } {
     c.chain_enter()
+    let base = c.chain_added
+    let at = c.nest
+    let outer = c.parse_start()
     let l = c.cast_expr()?
+    // The units under `l`: its own depth, then one step more for each operator applied to it.
+    let left = c.depth_since(at, outer, 2)
     loop {
         let t = c.tk()
         if !(t.k is .Punct) { break }
         let o = bin_op(t.id)
         if o.k is .Nil || o.p <= min { break }
         c.pos += 1
+        c.set_chain(base, 0)
+        let start = c.nest
+        let before = c.parse_start()
         let r = c.binary(o.p)?
+        let right = c.depth_since(start, before, 2)
+        c.set_chain(base, if right > left { right } else { left })
+        left = c.chain_added - base
         let mark = c.nodes.len()
         if o.k is .LAnd | .LOr {
             let a = c.truth(l)?
@@ -486,6 +533,7 @@ priv fn Cc.binary(mut c: Cc, min: u32) -> u32 fails { CErr } {
             l = if o.swap { c.bin(o.k, r, l)? } else { c.bin(o.k, l, r)? }
         }
         c.chain_step(mark, l)?
+        left = c.chain_added - base
     }
     c.chain_leave()
     l
@@ -501,7 +549,7 @@ priv fn Cc.paren_type(mut c: Cc) -> bool {
 
 priv fn Cc.cast_expr(mut c: Cc) -> u32 fails { CErr } {
     if c.nest >= NEST_LIMIT { fail c.err("expression is nested too deeply") }
-    c.nest += 1
+    c.down(1)
     let r = c.cast_expr_body()?
     c.nest -= 1
     r
@@ -525,7 +573,7 @@ priv fn Cc.cast_expr_body(mut c: Cc) -> u32 fails { CErr } {
 
 priv fn Cc.unary(mut c: Cc) -> u32 fails { CErr } {
     if c.nest >= NEST_LIMIT { fail c.err("expression is nested too deeply") }
-    c.nest += 1
+    c.down(1)
     let r = c.unary_body()?
     c.nest -= 1
     r
@@ -633,7 +681,14 @@ priv fn Cc.member(mut c: Cc, s: u32, name: u32) -> u32 fails { CErr } {
 
 priv fn Cc.postfix(mut c: Cc) -> u32 fails { CErr } {
     c.chain_enter()
+    let base = c.chain_added
+    let at = c.nest
+    let outer = c.parse_start()
     let n = c.primary()?
+    let deepest = c.depth_since(at, outer, 0)
+    if c.is(P_LBRACK) || c.is(P_LPAREN) || c.is(P_DOT) || c.is(P_ARROW) || c.is(P_INC) || c.is(P_DEC) {
+        c.set_chain(base, deepest)
+    }
     loop {
         if c.eat(P_LBRACK) {
             let i = c.expr()?
@@ -689,8 +744,15 @@ priv fn Cc.call(mut c: Cc, f0: u32) -> u32 fails { CErr } {
     let first: u32 = 0
     let last: u32 = 0
     let i: u32 = 0
+    let base = c.chain_added
+    let deepest: u32 = 0
     while !c.is(P_RPAREN) {
+        c.set_chain(base, 0)
+        let start = c.nest
+        let before = c.parse_start()
         let a0 = c.assign_expr()?
+        let d = c.depth_since(start, before, 3)
+        if d > deepest { deepest = d }
         let a = c.rv(a0)
         if c.nty(a).opaque { fail c.err("vector types are not supported in calls") }
         if i < ft.mn {
@@ -710,6 +772,7 @@ priv fn Cc.call(mut c: Cc, f0: u32) -> u32 fails { CErr } {
         i += 1
         if !c.eat(P_COMMA) { break }
     }
+    c.set_chain(base, deepest)
     c.want(P_RPAREN)?
     if i < ft.mn { fail c.err("too few arguments in call") }
     if !c.ty(ft.base).done { fail c.err("call returns an incomplete type") }

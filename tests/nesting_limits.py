@@ -120,10 +120,10 @@ def statements_and_chain(n):
     return fn("int a = 1; int x = 0;\n" + "if (a) { " * 100 + "x = a" + "+a" * n + "; " + "} " * 100 + "(void)x;")
 
 
-def grouped_chains(n):
-    # Two parenthesised chains whose operators total n + 1: the groups share one budget, so they cannot stack.
+def stacked_chains(n):
+    # A chain whose first operand is itself a chain: the operators stack, so both spend from one budget.
     h = n // 2
-    return fn("int a = 1; int x = (a" + "+a" * h + ") + (a" + "+a" * (n - h) + "); (void)x;")
+    return fn("int a = 1; int x = (a" + "+a" * h + ")" + "+a" * (n - h) + "; (void)x;")
 
 
 def typeof_nest(n):
@@ -170,6 +170,22 @@ def pp_nested_if(n):
     return "".join("#if 1\n" for _ in range(n)) + "int x;\n" + "#endif\n" * n
 
 
+def case_labels(n):
+    body = "".join(f"case {i}:\n" for i in range(n))
+    return "int f(int x) { switch (x) {\n" + body + "return 1;\n} return 0; }\n"
+
+
+def sibling_groups(n):
+    # Ten parenthesised chains side by side. Lowering finishes one before it starts the next, so they do not stack.
+    group = "(a" + "+a" * n + ")"
+    return fn("int a = 1; int x = " + " + ".join([group] * 10) + "; (void)x;")
+
+
+def sibling_args(n):
+    # Arguments are siblings: many of them, each a chain, cost what the deepest one costs.
+    return ("int f(int a, ...);\n" + fn("int a = 1; int x = f(" + ", ".join(["a" + "+a" * 20] * n) + "); (void)x;"))
+
+
 # (name, generator, depth that must compile, depth that must be refused; None = no refusal expected at this depth)
 CASES = [
     ("parentheses", parens, 259, 260),          # C11 minimum: 63 (measured: 259 accepted, 260 refused)
@@ -199,13 +215,16 @@ CASES = [
     ("assignment chain", assign_chain, 776, 777),
     ("_Atomic type nesting", atomic_nest, 778, 779),
     ("statements and operators share one budget", statements_and_chain, 288, 289),
-    ("grouped operator chains share one budget", grouped_chains, 387, 388),
+    ("stacked operator chains share one budget", stacked_chains, 388, 389),
 ]
 UNLIMITED = [
     # (name, generator, depth that must compile): no refusal below this depth; checked for crashes only
     ("binary operator chain", binary_left, 20000),
     ("#if operator chain", pp_if_chain, 20000),
     ("conditional inclusion", pp_nested_if, 1000),
+    ("consecutive case labels", case_labels, 20000),        # C11 minimum: 1023 case labels
+    ("sibling operator chains", sibling_groups, 370),
+    ("sibling call arguments", sibling_args, 2000),
 ]
 EXCESSIVE = 20000
 

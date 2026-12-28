@@ -301,7 +301,7 @@ priv fn Cc.enum_spec(mut c: Cc) -> u32 fails { CErr } {
 
 priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
     if c.nest >= NEST_LIMIT { fail c.err("struct or union is nested too deeply") }
-    c.nest += 1
+    c.down(1)
     let r = c.struct_spec_body(is_union)?
     c.nest -= 1
     r
@@ -510,7 +510,7 @@ pub fn Cc.find_mem(c: Cc, ty: u32, name: u32) -> Option<Found> {
 /// Parses a declarator. Its nesting counts against the same budget as expressions and statements.
 pub fn Cc.declarator(mut c: Cc, from: u32) -> Dcl fails { CErr } {
     if c.nest >= NEST_LIMIT { fail c.err("declarator is nested too deeply") }
-    c.nest += 1
+    c.down(1)
     let d = c.declarator_body(from)?
     c.nest -= 1
     d
@@ -577,7 +577,7 @@ priv fn Cc.declarator_body(mut c: Cc, from: u32) -> Dcl fails { CErr } {
 /// qualifiers, and its bound does not matter.
 priv fn Cc.suffix(mut c: Cc, ty: u32, param: bool) -> u32 fails { CErr } {
     if c.nest >= NEST_LIMIT { fail c.err("declarator is nested too deeply") }
-    c.nest += 1
+    c.down(1)
     let r = c.suffix_body(ty, param)?
     c.nest -= 1
     r
@@ -689,7 +689,7 @@ pub fn Cc.sized(mut c: Cc, n: u32) -> u32 {
 pub fn Cc.type_name(mut c: Cc) -> u32 fails { CErr } {
     // typeof, _Atomic and _Alignas nest type names inside type names, so this entry point is charged.
     if c.nest >= NEST_LIMIT { fail c.err("type name is nested too deeply") }
-    c.nest += 1
+    c.down(1)
     let st = Stor {}
     let b = c.declspec(mut st)?
     let d = c.declarator(b)?

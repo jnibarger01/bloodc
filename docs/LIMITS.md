@@ -20,9 +20,11 @@ by the native stack each level costs, so the budget bounds the stack, not only t
 - A compound assignment level (`a += ...`) costs 5 units: 4 for the compound chain and 1 for its assignment level.
 - A parenthesised expression costs 3 units, because the parser enters the assignment, cast and unary levels for it.
 
-The units of one operator chain stay spent while its outermost expression is parsed, because lowering walks the
-combined spine. Nested chains (inside parentheses or in another chain's operand) therefore add to one total, and they
-cannot stack past it. The total is released when the outermost expression ends.
+An outermost expression is charged for its deepest path, because the compiler's stack follows that path. A chain
+nested in another chain's operand adds to it. The other operands of an operator, and the other arguments of a call,
+stand beside it and do not add: `(a+a+...) * (b+b+...)` costs what its longer side costs, and a fully expanded 4x4
+determinant is accepted. Each operand's depth includes the unary, cast and parenthesis levels inside it, so a chain
+applied on top of a deeply nested operand spends from the same budget as that operand.
 
 The weights aim at about 5 KiB of native stack per unit. Lowering of a non-constant operator or cast uses more than
 that per level, so the worst accepted form needs about 4480 KiB of the 8192 KiB default. The stack table below measures
@@ -53,7 +55,7 @@ expansions nested inside macro arguments.
 | Compound assignments (`a += a += ...`), per chain | 155 | 156 | — |
 | Plain assignments (`a = a = ... 1`), per chain | 776 | 777 | — |
 | Statements and operators sharing the budget (100 nested braced `if`s, then a chain) | 288 operators | 289 | — |
-| Grouped operator chains sharing the budget (two parenthesised chains) | 387 operators | 388 | — |
+| Stacked operator chains sharing the budget (a parenthesised chain as the first operand of another) | 388 operators | 389 | — |
 | Macro arguments nested in macro arguments | 781 | 782 | — |
 | Array declarator dimensions | 776 | 777 | 12 (declarators) |
 | Parenthesised declarator | 778 | 779 | 12 (declarators) |
@@ -65,17 +67,15 @@ expansions nested inside macro arguments.
 | `#if` unary operators | 778 | 779 | 63 (conditional inclusion) |
 
 The depths are found by a binary search on the built compiler, at both `-O0` and `-O2` (the results agree). The test
-checks the accepted depth and the first refused depth. Nested groups of chains are refused once their combined
-operators pass the budget: one group of 194 operators is accepted, but two groups of 194 (388 operators in all),
-three groups of 130 (390 operators) and 100 groups of 10 (1,000 operators) are each refused with a diagnostic, not
-crashed on.
+checks the accepted depth and the first refused depth. It also checks that chains standing side by side, and the
+arguments of one call, are not added together.
 
 ## Native stack at the largest accepted depth
 
 Measured as the smallest `ulimit -s` (in KiB) on which the input compiles, at both `-O0` and `-O2`:
 
 Each row is an upper bound for the constructs in it, measured at the largest accepted depth of the worst construct in
-the row. The measured minimum for a given construct can be lower (parentheses need about 1024 KiB, blocks about 2.7 MiB).
+the row. The measured minimum for a given construct can be lower (parentheses need about 1.1 MiB, blocks about 2.6 MiB).
 
 | Construct group | Stack needed (upper bound) |
 |---|---|
@@ -100,6 +100,9 @@ the margin is about 3.6 MiB, not the 4 MiB the weights were aimed at.
 ## Unlimited, checked for crashes only
 
 These constructs build no deep tree, so their depth is not limited by the budget.
+
+- Consecutive `case` and `default` labels are read and lowered in a loop: the test checks 20,000 (C11 asks for 1023).
+- Side by side operator chains and call arguments: the test checks ten chains of 370 operators, and 2,000 arguments.
 
 `__builtin_offsetof` designators are read by a flat loop, so they build no tree and need no nesting charge.
 

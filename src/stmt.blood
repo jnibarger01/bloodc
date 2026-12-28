@@ -303,9 +303,32 @@ priv fn Cc.attr_stmt(mut c: Cc) -> bool fails { CErr } {
     false
 }
 
+/// Reads one `case` or `default` label, up to its colon, and links it into the innermost switch.
+priv fn Cc.case_label(mut c: Cc) -> u32 fails { CErr } {
+    let t = c.tk()
+    c.pos += 1
+    if c.switches.len() == 0 { fail c.err("case label outside switch") }
+    let sw = c.switches[c.switches.len() - 1].to_u64()
+    let ct = c.nty(c.nodes[sw].a)
+    if c.live_vlas.len() != c.nodes[sw].w { fail c.err("a case label is in the scope of a variable-length array that the switch is not in") }
+    let lo: u64 = 0
+    let hi: u64 = 0
+    if t.id == K_CASE {
+        lo = norm(c.const_int()?, ct)
+        hi = lo
+        if c.eat(P_ELLIPSIS) { hi = norm(c.const_int()?, ct) }
+        if hi.wrapping_sub(lo) > 1024 { fail c.err("case range is empty or too large") }
+    }
+    c.want(P_COLON)?
+    let k = c.nd(Nd { k: .SCase, v: lo, w: hi })
+    if t.id == K_CASE { c.nodes[k.to_u64()].c = c.nodes[sw].c; c.nodes[sw].c = k }
+    else { if c.nodes[sw].d != 0 { fail c.err("two default labels in one switch") }; c.nodes[sw].d = k }
+    k
+}
+
 priv fn Cc.stmt(mut c: Cc) -> u32 fails { CErr } {
     if c.nest >= NEST_LIMIT { fail c.err("statement is nested too deeply") }
-    c.nest += 1
+    c.down(1)
     let nvla = c.nvla
     let live = c.live_vlas.len()
     let n = c.stmt_body()?
@@ -370,26 +393,18 @@ priv fn Cc.stmt_body(mut c: Cc) -> u32 fails { CErr } {
         return sw
     }
     if t.id == K_CASE || t.id == K_DEFAULT {
-        c.pos += 1
-        if c.switches.len() == 0 { fail c.err("case label outside switch") }
-        let sw = c.switches[c.switches.len() - 1].to_u64()
-        let ct = c.nty(c.nodes[sw].a)
-        if c.live_vlas.len() != c.nodes[sw].w { fail c.err("a case label is in the scope of a variable-length array that the switch is not in") }
-        let lo: u64 = 0
-        let hi: u64 = 0
-        if t.id == K_CASE {
-            lo = norm(c.const_int()?, ct)
-            hi = lo
-            if c.eat(P_ELLIPSIS) { hi = norm(c.const_int()?, ct) }
-            if hi.wrapping_sub(lo) > 1024 { fail c.err("case range is empty or too large") }
+        // Consecutive labels are read in a loop. Reading each as the statement of the one before would spend one
+        // nesting unit per label, and C11 (5.2.4.1) requires 1023 labels in a switch.
+        let head = c.case_label()?
+        let tail = head
+        while c.tk().k is .Punct && (c.tk().id == K_CASE || c.tk().id == K_DEFAULT) {
+            let k = c.case_label()?
+            c.nodes[tail.to_u64()].a = k
+            tail = k
         }
-        c.want(P_COLON)?
-        let k = c.nd(Nd { k: .SCase, v: lo, w: hi })
-        if t.id == K_CASE { c.nodes[k.to_u64()].c = c.nodes[sw].c; c.nodes[sw].c = k }
-        else { if c.nodes[sw].d != 0 { fail c.err("two default labels in one switch") }; c.nodes[sw].d = k }
         let s = if c.is(P_RBRACE) { 0 } else { c.stmt()? }
-        c.nodes[k.to_u64()].a = s
-        return k
+        c.nodes[tail.to_u64()].a = s
+        return head
     }
     if c.eat(K_BREAK) { c.want(P_SEMI)?; return c.nd(Nd { k: .SBreak }) }
     if c.eat(K_CONTINUE) { c.want(P_SEMI)?; return c.nd(Nd { k: .SContinue }) }

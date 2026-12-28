@@ -165,5 +165,25 @@ if [ "$state" != gone ]; then
     if [ -e out.o ] || [ -n "$(ls | grep -v -e big.c)" ]; then bad "interrupted -c leaves no output in the user's directory" "$(ls)"; else ok "interrupted -c leaves no output in the user's directory"; fi
 fi
 
+# An output that is not a regular file is written where it is. Renaming over it would replace the node:
+# as root, `-c -o /dev/null` would turn the device into a regular file.
+fresh special_outputs
+printf 'int x = 1;\n' > o.c
+ln -s /dev/null to_null
+if "$B" -c o.c -o to_null >out.txt 2>&1 && [ -L to_null ] && [ -c to_null ]; then ok "-c -o a link to /dev/null keeps the link"; else bad "-c -o a link to /dev/null keeps the link" "$(cat out.txt; ls -l)"; fi
+if "$B" -c o.c -o /dev/null >out.txt 2>&1 && [ -c /dev/null ]; then ok "-c -o /dev/null succeeds"; else bad "-c -o /dev/null succeeds" "$(cat out.txt)"; fi
+if "$B" -S o.c -o /dev/null >out.txt 2>&1 && "$B" -E o.c -o /dev/null >>out.txt 2>&1 && [ -c /dev/null ]; then ok "-S and -E -o /dev/null succeed"; else bad "-S and -E -o /dev/null succeed" "$(cat out.txt)"; fi
+if "$B" -c -MD -MF /dev/null o.c -o dep.o >out.txt 2>&1 && [ -s dep.o ]; then ok "-MF /dev/null succeeds"; else bad "-MF /dev/null succeeds" "$(cat out.txt)"; fi
+for mode in -c -S -E; do
+    rm -f pipe got; mkfifo pipe
+    timeout 60 cat pipe > got & reader=$!
+    timeout 60 "$B" $mode o.c -o pipe >out.txt 2>&1; rc=$?
+    [ -p pipe ] || { kill $reader 2>/dev/null; rc=not-a-fifo; }
+    wait $reader 2>/dev/null
+    if [ "$rc" = 0 ] && [ -s got ]; then ok "$mode -o a FIFO writes through it"; else bad "$mode -o a FIFO writes through it" "rc=$rc $(cat out.txt)"; fi
+done
+printf 'USER-FILE' > target; ln -s target to_file
+if "$B" -c o.c -o to_file >out.txt 2>&1 && [ "$(cat target)" = USER-FILE ] && [ ! -L to_file ]; then ok "-c -o a link to a file replaces the link, not the file"; else bad "-c -o a link to a file replaces the link, not the file" "$(cat out.txt; ls -l)"; fi
+
 echo "$pass passed, $fail failed"
 [ $fail = 0 ]

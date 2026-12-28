@@ -394,3 +394,19 @@ reviews of `2b3079b` stopped before a verdict, so it was audited directly, with 
   run on unwritable directories and on `previous`; a planted record link was removed. Dry and real runs now share one
   removal predicate, and `tests/install_test.sh` (76 cases) compares them over 22 states. Version names `previous`
   and `-...` are refused.
+
+## Round 18: the CPython gate, translation limits, output files (2026-12-28)
+
+Found on `5797179`, whose container gate and SQLite run passed and whose CPython run failed.
+
+- **CPython configure failed in the container** (`./config.status: line 530: 0a1,846: command not found`). The driver
+  wrote `-S`, `-E`, `-MF` and `-c` outputs with an atomic rename, which replaces the destination node.
+  `tests/diagnostics.py` compiles with `-S -o /dev/null`, and the CI container runs as root, so `/dev/null` became a
+  9 KiB file of LLVM IR for the rest of the job. Reproduced on the unchanged commit with a watcher on the device
+  node. Non-regular destinations are now written in place (`write_output` in `src/main.blood`; `special_outputs` in
+  `tests/driver.sh`). Run unprivileged, the old compiler failed with `I/O error on /dev/null` instead.
+- **Valid input past the nesting budget.** 775 consecutive `case` labels were refused, below the C11 minimum of 1023,
+  and so were wide expressions such as a 4x4 determinant. Labels are now parsed and lowered in a loop, and an
+  expression is charged for its deepest path instead of the sum of its operands (`docs/LIMITS.md`;
+  `tests/c/translation_limits.c`). The stack needed by the worst accepted input is unchanged, and 2,608 adversarial
+  compiles on a 6 MiB stack ended without a crash. `NEST_LIMIT` and the stack size are unchanged.

@@ -104,3 +104,21 @@ the pull requests.
   CPython, Blood, and the headers of LLVM and GCC. Two casts in `tests/c/params.c` were close to
   c-testsuite's 00210 and have been replaced. `src/predef.blood` lists macro names and values from
   Clang's output. See [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)
+
+## Running heavy checks within limits
+
+The full gate, the CPython and SQLite runs and mutation testing can each use several GiB. On a workstation that runs
+`systemd-oomd`, run them one at a time through `tools/limited.sh`, which puts the command in its own memory-limited
+cgroup so that a runaway child is killed instead of the whole session:
+
+```sh
+tools/limited.sh --name gate --log /tmp/bloodc-verify --timeout 3600 -- ./ci.sh gate
+tools/limited.sh --name linux --log /tmp/bloodc-verify --docker -- -v "$PWD:/src:ro" ubuntu:24.04 sh /src/ci.sh
+```
+
+It needs Linux with cgroup v2 and a systemd user manager, and Docker for `--docker`. Limits: `MemoryHigh` 8 GiB,
+`MemoryMax` 10 GiB, no swap, CPUs 0 and 1; a container gets 8 GiB and no swap. It refuses to start with less than
+6 GiB available or while another run is active, and stops the run if the host falls below 3 GiB. `NAME.status` in
+the log folder records the command, the revision, the limits, the peak memory and `verdict=ok|failed|incomplete`.
+A run stopped by a limit or a timeout is `incomplete`, never a pass.
+

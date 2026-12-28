@@ -239,7 +239,7 @@ priv fn own_cpp(f: str, o: Opts) -> str needs { std.sys.Process, std.sys.Stdio, 
         let had: Map<str, bool> = Map.new()
         for x in r.files { if !(o.d.users && x.system) && had.lookup(x.path) is .None { had.insert(x.path.clone(), true); names.push(x.path.clone()) } }
         let text = deps.rule(targets, names, o.d.phony)
-        try { if file == "-" { std.sys.Stdio.write_out(text)? } else { std.sys.Fs.write_atomic(file, std.bytes.of_str(text))? } } catch { _ => fail Fail.Msg("bloodc: cannot write $file") }
+        try { if file == "-" { std.sys.Stdio.write_out(text)? } else { write_output(file, std.bytes.of_str(text).view_of())? } } catch { _ => fail Fail.Msg("bloodc: cannot write $file") }
     }
     r.text.to_str() ?? { fail Fail.Msg("bloodc: internal: preprocessed text is not UTF-8") }
 }
@@ -359,12 +359,12 @@ priv fn compile(o: Opts, ws: str) needs { std.sys.Process, std.sys.Stdio, std.sy
             }
         }
         if o.d.only { std.sys.Stdio.write_out(if needs_clang(o) || !o.own_cpp { src } else { "" })?; continue }
-        if o.e { if o.out.len() == 0 || o.out == "-" { std.sys.Stdio.write_out(src)? } else { std.sys.Fs.write_atomic(o.out, std.bytes.of_str(src))? }; continue }
+        if o.e { if o.out.len() == 0 || o.out == "-" { std.sys.Stdio.write_out(src)? } else { write_output(o.out, std.bytes.of_str(src).view_of())? }; continue }
         let done = try { translate_with(src, bcir.llvm.Options { pic: o.pic, frame_pointer: o.fp, hidden: o.hidden }, o.w)? } catch { Diag { text } => fail Fail.Msg(text.clone()) }
         for m in done.1 { std.sys.Stdio.eprintln(m) }
         let ll = done.0
         let base = if o.c || o.s { if o.out.len() != 0 { o.out.clone() } else { "${stem(f)}.${if o.s { "ll" } else { "o" }}" } } else { "$scratch.o" }
-        if o.s { if base == "-" { std.sys.Stdio.write_out(ll.view_of())? } else { std.sys.Fs.write_atomic(base, ll.view_of())? }; continue }
+        if o.s { if base == "-" { std.sys.Stdio.write_out(ll.view_of())? } else { write_output(base, ll.view_of())? }; continue }
         // The IR goes to clang through a pipe, so no intermediate file exists that an interrupted compile could leave behind.
         // With -c the object is built in the scratch directory and moved into place only after clang succeeds. A clang
         // that outlives a killed driver then cannot leave a finished-looking object in the user's directory.
@@ -375,7 +375,7 @@ priv fn compile(o: Opts, ws: str) needs { std.sys.Process, std.sys.Stdio, std.sy
         run_ir(cc, ll.view_of(), o.v)?
         if staged != base {
             let bytes = std.sys.Fs.read(staged.clone())?;
-            std.sys.Fs.write_atomic(base.clone(), bytes.view_of())?;
+            write_output(base, bytes.view_of())?;
             std.sys.Fs.remove(staged)?
         }
         objs.push(base)
@@ -387,6 +387,33 @@ priv fn compile(o: Opts, ws: str) needs { std.sys.Process, std.sys.Stdio, std.sy
     argv.push("-o")
     argv.push(if o.out.len() != 0 { o.out.clone() } else { "a.out" })
     match (try run(argv, o.v)) { .Err(e) => match e { Fail.Msg(m) => fail Fail.Msg(m.clone()) }, .Ok(_) => () }
+}
+
+/// Writes an output file. A regular or missing file is replaced atomically. Anything else (`/dev/null`, a FIFO,
+/// `/dev/stdout`) is written where it is: renaming over it would replace the node itself, so `-o /dev/null` run
+/// as root would turn the device into a regular file. A symbolic link to a regular file is replaced, which leaves
+/// its target alone; under `/dev` and `/proc` there are no such files to protect, and every path is written in place.
+priv fn write_output(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !in_place(path)? { std.sys.Fs.write_atomic(path, bytes)?; return }
+    let fd = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes)?
+}
+
+priv fn in_place(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Ok(st) = try std.sys.Fs.lstat(path) else { return false }
+    if path.starts_with("/dev/") || path.starts_with("/proc/") { return !(st.kind is .Dir) }
+    if st.kind is .Other { return true }
+    if !(st.kind is .Symlink) { return false }
+    // The link's target decides. Opening to read, without blocking, never waits for a FIFO's writer.
+    let opened = try std.sys.Fs.open(path, .ReadNonBlock)
+    match opened {
+        .Ok(fd) => {
+            defer std.sys.Fs.close_quiet(move fd)
+            !(std.sys.Fs.stat_fd(fd)?.kind is .File)
+        }
+        .Err(e) => if e.kind is .NotFound { false } else { fail e }
+    }
 }
 
 /// Records `path` as an output of this invocation. Two inputs that would write the same file are an error,
