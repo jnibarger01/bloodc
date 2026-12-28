@@ -313,7 +313,7 @@ their earlier depth: 259 accepted, which satisfies the project's requirement of 
 **Installation (replaced in `fc795ad`).** The installer now installs each version into `lib/bloodc/V/` and makes it
 active with one rename of the relative symlink `bin/bloodc`. Rollback re-points the link, so it copies nothing. The
 earlier in-place design was reviewed in rounds 3 to 5, and each round found a new window for interruption in its
-rollback; the new layout has no in-place file replacement. `tests/install_test.sh` runs 22 cases. Round 6 review of
+rollback; the new layout has no in-place file replacement. `tests/install_test.sh` runs 22 cases at round 8 (27 at round 9). Round 6 review of
 `ae2aedf` found five installer defects (the record written before the link moved, a failed activation that left a
 broken link, a move-aside name collision, a predictable temporary name, and a link removed while its version still had a
 file). Round 7 review of `921fcba` found more: operator chains that build several nodes per operator (a crash below the

@@ -115,8 +115,19 @@ def float_chain(n):
     return fn("double x = 1.0" + "+1.0" * n + "; (void)x;")
 
 
+def statements_and_chain(n):
+    # 100 nested braced if statements, then an assignment whose operator chain has n operators: one budget covers both.
+    return fn("int a = 1; int x = 0;\n" + "if (a) { " * 100 + "x = a" + "+a" * n + "; " + "} " * 100 + "(void)x;")
+
+
+def grouped_chains(n):
+    # Two parenthesised chains whose operators total n + 1: the groups share one budget, so they cannot stack.
+    h = n // 2
+    return fn("int a = 1; int x = (a" + "+a" * h + ") + (a" + "+a" * (n - h) + "); (void)x;")
+
+
 def compound_chain(n):
-    # Compound assignments nest to the right: a += a += ... The lowering walks the chain, so each level costs two units.
+    # Compound assignments nest to the right: a += a += ... The lowering walks the chain, so each level costs four units.
     return fn("int a = 1; a " + "+= a " * n + ";")
 
 
@@ -153,8 +164,8 @@ CASES = [
     ("unary operators", unary, 388, 389),
     ("casts", cast, 777, 778),
     ("sizeof", sizeof, 194, 195),
-    ("call arguments", call_chain, 194, 195),
-    ("postfix chain", postfix, 389, 390),
+    ("call arguments", call_chain, 259, 260),
+    ("postfix chain", postfix, 194, 195),
     ("array declarator dimensions", arr_dims, 776, 777),  # C11 minimum: 12 declarator levels
     ("parenthesized declarator", decl_paren, 778, 779),
     ("struct nesting", struct_nest, 778, 779),          # C11 minimum: 15 levels
@@ -164,12 +175,14 @@ CASES = [
     ("#if parentheses", pp_if_paren, 389, 390),          # C11 minimum: 63 levels of conditional inclusion
     ("#if unary operators", pp_unary, 778, 779),
     ("binary operator chain (non-constant)", binary_var, 389, 390),
-    ("comma chain (non-constant)", comma_var, 390, 391),
+    ("comma chain (non-constant)", comma_var, 388, 389),
     ("macro argument nesting", macro_args, 781, 782),
-    ("binary operators, mixed types", binary_mixed, 259, 260),
-    ("subscript chain", subscript_chain, 155, 156),
+    ("binary operators, mixed types", binary_mixed, 193, 194),
+    ("subscript chain", subscript_chain, 97, 98),
     ("floating-point operator chain", float_chain, 389, 390),
-    ("compound assignment chain", compound_chain, 388, 389),
+    ("compound assignment chain", compound_chain, 155, 156),
+    ("statements and operators share one budget", statements_and_chain, 288, 289),
+    ("grouped operator chains share one budget", grouped_chains, 387, 388),
 ]
 UNLIMITED = [
     # (name, generator, depth that must compile): no refusal below this depth; checked for crashes only

@@ -5,17 +5,24 @@ status 1. It does not crash or hang on such input. `tests/nesting_limits.py` che
 and `-O2`: each construct compiles at the depth listed as accepted, and is refused one step past the last
 accepted depth. The test asserts those exact pairs, so a boundary that moves fails it.
 
-## Shared nesting budget
+## One nesting budget
 
-Expressions, statements, declarators, struct bodies, initializers and the array suffixes of declarators share one
-budget, `NEST_LIMIT` = 780 units (`src/ctx.blood`). Each level of a nested construct spends one unit. A parenthesised
-expression spends three, because the parser enters the assignment, cast and unary levels for each one. The budget
-is shared, so mixed nesting uses up the same total.
+Every nested construct spends from one budget, `NEST_LIMIT` = 780 units (`src/ctx.blood`). The units are weighted
+by the native stack each level costs, so the budget bounds the stack, not only the depth:
 
-A chain of operators (binary, comma, subscript, member access, call) is bounded by the number of tree nodes it
-builds, not by the number of operators. One operator can build more than one node: an implicit conversion wraps an
-operand, and a subscript builds an addition and a dereference. Constant operands that fold to one number build no
-node, so such a chain is not limited.
+- A statement, declarator, parenthesis, cast, initializer or macro-argument level costs 1 unit (about 5 KB of stack).
+- An operator chain (binary, comma, subscript, member access, call) costs 2 units for each tree node it builds. An
+  implicit conversion wraps an operand, so it adds a node; a subscript builds an addition and a dereference. A folded
+  constant builds no node, so a chain of integer constants is not limited.
+- A compound assignment level (`a += ...`) costs 4 units.
+- A parenthesised expression costs 3 units, because the parser enters the assignment, cast and unary levels for it.
+
+The units of one operator chain stay spent while its outermost expression is parsed, because lowering walks the
+combined spine. Nested chains (inside parentheses or in another chain's operand) therefore add to one total, and they
+cannot stack past it. The total is released when the outermost expression ends.
+
+Lowering uses about 10 KB of native stack per tree level, and the default stack is 8 MB. So the largest construct,
+and any mixture the budget accepts, must fit in about 4 MB. The stack table below measures this with `ulimit -s`.
 
 The preprocessor has its own depth counter, with the same limit. It counts `#if` expression levels and macro
 expansions nested inside macro arguments.
@@ -30,14 +37,16 @@ expansions nested inside macro arguments.
 | Unary operators | 388 | 389 | — |
 | Casts | 777 | 778 | — |
 | `sizeof` operand | 194 | 195 | — |
-| Call arguments | 194 | 195 | — |
-| Postfix chain (`->`, `.`, `()`), per chain | 389 | 390 | — |
-| Subscript chain (`p[0][0]...`), per chain | 155 | 156 | — |
+| Call arguments | 259 | 260 | — |
+| Postfix chain (`->`, `.`, `()`), per chain | 194 | 195 | — |
+| Subscript chain (`p[0][0]...`), per chain | 97 | 98 | — |
 | Binary operators on non-constant operands (`a+a+...`), per chain | 389 | 390 | — |
-| Binary operators with implicit conversions (`(a<b)==b...`), per chain | 259 | 260 | — |
+| Binary operators with implicit conversions (`(a<b)==b...`), per chain | 193 | 194 | — |
 | Floating-point operator chain (`1.0+1.0+...`), per chain | 389 | 390 | — |
-| Comma operators on non-constant operands, per chain | 390 | 391 | — |
-| Compound assignments (`a += a += ...`), per chain; each level costs two units | 388 | 389 | — |
+| Comma operators on non-constant operands, per chain | 388 | 389 | — |
+| Compound assignments (`a += a += ...`), per chain | 155 | 156 | — |
+| Statements and operators sharing the budget (100 nested braced `if`s, then a chain) | 288 operators | 289 | — |
+| Grouped operator chains sharing the budget (two parenthesised chains) | 387 operators | 388 | — |
 | Macro arguments nested in macro arguments | 781 | 782 | — |
 | Array declarator dimensions | 776 | 777 | 12 (declarators) |
 | Parenthesised declarator | 778 | 779 | 12 (declarators) |
@@ -49,7 +58,23 @@ expansions nested inside macro arguments.
 | `#if` unary operators | 778 | 779 | 63 (conditional inclusion) |
 
 The depths are found by a binary search on the built compiler, at both `-O0` and `-O2` (the results agree). The test
-checks the accepted depth and the first refused depth.
+checks the accepted depth and the first refused depth. Nested groups of chains are refused once their combined
+operators pass the budget: one group of 194 operators is accepted, but two groups of 194 (about 580 operators in all),
+three groups of 130 (about 520) and 100 groups of 10 (about 1,010) are each refused with a diagnostic, not crashed on.
+
+## Native stack at the largest accepted depth
+
+Measured as the smallest `ulimit -s` (in KB) on which the input compiles, at both `-O0` and `-O2`:
+
+| Construct | Stack needed |
+|---|---|
+| Unary operators, casts | 512 KB |
+| Ternary chain, `sizeof`, initializer braces | 1 MB |
+| Parenthesised expression, call arguments, postfix chain, struct nesting, macro arguments, subscript chain, compound chain | 2 MB |
+| Blocks, `if` statements, binary, comma, floating-point and mixed-type chains | 4 MB |
+
+The worst accepted mixture was checked too: 100 nested braced `if`s with a chain of 289 terms at the innermost statement
+compiles in 4 MB. Each of these is half the 8 MB default, so the compiler has headroom.
 
 ## Unlimited, checked for crashes only
 
@@ -68,6 +93,6 @@ compiler never raises the process stack size and never suppresses a crash.
 
 ## Changing a limit
 
-A limit is a constant in `src/ctx.blood` (`NEST_LIMIT`) or in the guard of the construct. Changing either requires
+A limit is the constant `NEST_LIMIT` in `src/ctx.blood`, or the weight a construct charges against it. Changing either requires
 rerunning `tests/nesting_limits.py`, and updating this table from the new boundary search. The test compares exact
 pairs, so a change that moves a boundary fails the test until the numbers are updated.

@@ -272,29 +272,57 @@ pub fn Cc.convertible(c: Cc, n: u32, ty: u32) fails { CErr } {
     if !f.is_scalar() || !t.is_scalar() || (f.k is .Ptr && t.is_flt()) || (t.k is .Ptr && f.is_flt()) { fail c.err("incompatible types in conversion") }
 }
 
-// Adds the nodes built since `mark` to `grown`, unless the result `l` is a constant: a folded constant builds no
-// level of the tree, so constant chains are not limited.
-fn Cc.charge(c: Cc, grown: u64, mark: u64, l: u32) -> u64 {
-    if c.at(l).k is .Num { grown } else { grown + (c.nodes.len() - mark) }
+// Operator chains and compound assignments charge the shared nesting budget (Cc.nest, see NEST_LIMIT). The units of
+// every chain in one outermost expression accumulate, because lowering walks their combined spine, and are released
+// when that outermost chain ends. A chain nested in another's operand adds to the same total.
+fn Cc.chain_enter(mut c: Cc) {
+    if c.chain_depth == 0 { c.chain_added = 0 }
+    c.chain_depth += 1
+}
+
+fn Cc.chain_leave(mut c: Cc) {
+    c.chain_depth -= 1
+    if c.chain_depth == 0 {
+        c.nest -= c.chain_added
+        c.chain_added = 0
+    }
+}
+
+// Adds `n` units to the budget for the chain being parsed, and refuses past the limit.
+fn Cc.chain_units(mut c: Cc, n: u32) fails { CErr } {
+    c.nest += n
+    c.chain_added += n
+    if c.nest >= NEST_LIMIT { fail c.err("expression is nested too deeply") }
+}
+
+// Charges the nodes built since `mark` for an operator whose result is `l`. `mark` is taken after the operator's
+// operands are parsed, so each step charges only the nodes it builds itself. A folded constant builds no level.
+fn Cc.chain_step(mut c: Cc, mark: u64, l: u32) fails { CErr } {
+    if !(c.at(l).k is .Num) {
+        let k: u32 = (c.nodes.len() - mark).to_u32()
+        c.chain_units(2 * k)?
+    }
+}
+
+// Charges one level for an operator that builds one node after its operands, such as a call.
+fn Cc.chain_one(mut c: Cc, l: u32) fails { CErr } {
+    if !(c.at(l).k is .Num) { c.chain_units(2)? }
 }
 
 pub fn Cc.expr(mut c: Cc) -> u32 fails { CErr } {
+    c.chain_enter()
     let n = c.assign_expr()?
-    // The chain is bounded by the nodes it creates, since each node can add one level to the tree. Constant
-    // operands fold and create none, so they are not limited.
-    let grown: u64 = 0
-    let mark = c.nodes.len()
     while c.eat(P_COMMA) {
-        grown = c.charge(grown, mark, n)
-        if grown >= NEST_LIMIT.to_u64() { fail c.err("expression is nested too deeply") }
-        mark = c.nodes.len()
         let r = c.assign_expr()?
         r = c.rv(r)
         // GCC and Clang fold `((void)sizeof(..), 0)`, so it can appear in a constant.
         let l = if c.at(n).k is .Cast && c.nty(n).k is .Void { c.at(n).a } else { n }
         if c.at(l).k is .Num && c.at(r).k is .Num { n = r; continue }
+        let mark = c.nodes.len()
         n = c.nd(Nd { k: .Comma, a: n, b: r, ty: c.at(r).ty })
+        c.chain_step(mark, n)?
     }
+    c.chain_leave()
     n
 }
 
@@ -349,10 +377,11 @@ fn Cc.assign_expr_body(mut c: Cc) -> u32 fails { CErr } {
         if !(k is .Nil) {
             c.pos += 1
             // A compound level lowers to several nested steps, each deeper than a plain assignment's, and the
-            // lowering walks the chain without a bound of its own. Each compound level therefore costs two units.
-            c.nest += 1
+            // lowering walks the chain without a bound of its own. Each compound level therefore costs four units.
+            c.chain_enter()
+            c.chain_units(4)?
             let r = c.assign_expr()?
-            c.nest -= 1
+            c.chain_leave()
             return c.compound(l, k, r, false)?
         }
     }
@@ -433,21 +462,16 @@ priv fn bin_op(id: u32) -> BinOp {
 }
 
 priv fn Cc.binary(mut c: Cc, min: u32) -> u32 fails { CErr } {
+    c.chain_enter()
     let l = c.cast_expr()?
-    // The chain is bounded by the nodes it creates: an operator can build more than one node (an implicit cast
-    // wraps an operand), and each node can add a level to the tree. Constant operators fold and create none.
-    let grown: u64 = 0
-    let mark = c.nodes.len()
     loop {
-        grown = c.charge(grown, mark, l)
-        if grown >= NEST_LIMIT.to_u64() { fail c.err("expression is nested too deeply") }
-        mark = c.nodes.len()
         let t = c.tk()
         if !(t.k is .Punct) { break }
         let o = bin_op(t.id)
         if o.k is .Nil || o.p <= min { break }
         c.pos += 1
         let r = c.binary(o.p)?
+        let mark = c.nodes.len()
         if o.k is .LAnd | .LOr {
             let a = c.truth(l)?
             let b = c.truth(r)?
@@ -461,7 +485,9 @@ priv fn Cc.binary(mut c: Cc, min: u32) -> u32 fails { CErr } {
         } else {
             l = if o.swap { c.bin(o.k, r, l)? } else { c.bin(o.k, l, r)? }
         }
+        c.chain_step(mark, l)?
     }
+    c.chain_leave()
     l
 }
 
@@ -606,29 +632,33 @@ priv fn Cc.member(mut c: Cc, s: u32, name: u32) -> u32 fails { CErr } {
 }
 
 priv fn Cc.postfix(mut c: Cc) -> u32 fails { CErr } {
+    c.chain_enter()
     let n = c.primary()?
-    // Bounded by the nodes the chain creates, as for binary operators: a subscript builds an add and a dereference.
-    let grown: u64 = 0
-    let mark = c.nodes.len()
     loop {
-        grown = c.charge(grown, mark, n)
-        if grown >= NEST_LIMIT.to_u64() { fail c.err("postfix chain is nested too deeply") }
-        mark = c.nodes.len()
         if c.eat(P_LBRACK) {
             let i = c.expr()?
             c.want(P_RBRACK)?
+            let mark = c.nodes.len()
             let p = c.bin(.Add, n, i)?
             n = c.deref(p)?
-        } else if c.is(P_LPAREN) { n = c.call(n)? }
-        else if c.eat(P_DOT) { let m = c.name()?; n = c.member(n, m)? }
-        else if c.eat(P_ARROW) { let m = c.name()?; let d = c.deref(n)?; n = c.member(d, m)? }
+            c.chain_step(mark, n)?
+        } else if c.is(P_LPAREN) {
+            // The arguments are parsed inside the call and charge their own chains, so the call charges one level.
+            n = c.call(n)?
+            c.chain_one(n)?
+        }
+        else if c.eat(P_DOT) { let m = c.name()?; let mark = c.nodes.len(); n = c.member(n, m)?; c.chain_step(mark, n)? }
+        else if c.eat(P_ARROW) { let m = c.name()?; let mark = c.nodes.len(); let d = c.deref(n)?; n = c.member(d, m)?; c.chain_step(mark, n)? }
         else if c.is(P_INC) || c.is(P_DEC) {
             let k: N = if c.is(P_INC) { .Add } else { .Sub }
             c.pos += 1
             let one = c.num(1, TY_INT)
+            let mark = c.nodes.len()
             n = c.compound(n, k, one, true)?
+            c.chain_step(mark, n)?
         } else { break }
     }
+    c.chain_leave()
     n
 }
 

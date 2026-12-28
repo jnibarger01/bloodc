@@ -36,9 +36,9 @@ with `--destdir` works after it is moved.
 ## What each action does
 
 - **install** installs the compiler as the version it reports. The version is written in a staging directory and
-  renamed into place only when complete. The record is written as `PREVIOUS CURRENT` (the version being replaced,
-  then the new one) before the link moves, then the link
-  is pointed at the new version with one rename. If the install stops before the link moves, the record and the link
+  renamed into place only when complete. Any unowned `bin/bloodc` is moved aside (with `--force`). The record is then
+  written as `PREVIOUS CURRENT` (the version being replaced, then the new one), and the link is pointed at the new
+  version with one rename. If the install stops before the link moves, the record and the link
   disagree, and the next rollback or install finishes the change. Reinstalling the same build changes nothing. Installing a different build under
   a version that is already installed is refused, so a build is never replaced silently.
 - **rollback** makes the recorded earlier version active again. It writes the record as `PREVIOUS CURRENT` first (the
@@ -59,11 +59,15 @@ with `--destdir` works after it is moved.
   aside also puts it back. The earlier state is then in place.
 - An existing `bin/bloodc` that bloodc did not make is refused. `--force` moves it to `bin/bloodc.replaced-<time>-<pid>/bloodc` (a new directory holds it, so nothing is replaced),
   so its contents are kept.
-- A signal (INT, TERM, HUP) during an install removes this run's staging directory and temporary names, and puts back
-  a file moved aside. Before activation the link is unchanged. After it, the link names the new version, and a
-  rerun or `status` shows the state. A version directory is never half written.
+- A signal (INT, TERM, HUP) during an install puts back a file moved aside, and removes this run's staging directory
+  and temporary names once this run has created them. A name created just before a signal arrives, and before the
+  run records it, can be left behind; `status` and a rerun show the state. Before activation the link is unchanged.
+  After it, the link names the new version. A version directory is never half written.
 - Temporary names and the staging directory are removed only when this run created them. Manifest entries are
   limited to the three files install writes; any other entry is kept and reported by uninstall.
+- Uninstall and the checksum checks never follow a symbolic link: a version directory, or a directory on the path to
+  a file, that is a link is kept and reported. A directory or non-link at the link's name is refused, so a new link is
+  never moved into it. A record path that is not a regular file is refused before any change.
 - Activation and rollback are single renames of the link, so the link always names a complete version. The record
   is written with noclobber, and a planted file or symlink at its temporary name is not followed.
 
@@ -79,13 +83,15 @@ with `--destdir` works after it is moved.
 - The installer does not install the C runtime or the system toolchain. The compiler calls `clang` for
   preprocessing, assembly and linking, so `clang` must be on `PATH` when bloodc runs. The reference toolchain is
   listed in `docs/COMPATIBILITY.md`.
-- The installer is POSIX `sh`. The pinned CI image runs it under `dash`, and the container gate is the check for
-  that.
+- The installer is POSIX `sh`. It was tested under bash, the `/bin/sh` of the development machine; `dash` is not
+  installed there, so its behaviour under `dash` is not verified.
 
 ## Tests
 
-`tests/install_test.sh build/bloodc` runs 22 cases in temporary directories: a fresh install, reinstalling, an
+`tests/install_test.sh build/bloodc` runs 27 cases in temporary directories: a fresh install, reinstalling, an
 upgrade, rollback in both directions, rollback that refuses a changed or missing version, an unowned `bin/bloodc`
-with and without `--force`, uninstall that keeps changed files, `DESTDIR`, dry run, a relative prefix, a signal during
+with and without `--force` (including a directory planted at the aside name, and a failed move-aside that writes no
+record), uninstall that keeps changed files and never follows a link, `DESTDIR`, dry run, a relative prefix, a signal during
 staging, `verify` after a change, a binary without a version, an interrupted install completed by rollback, a failed
-activation restored with and without `--force`, and a link kept while a file of its version remains. It is part of `ci.sh`.
+activation restored with and without `--force`, and a link kept while a file of its version remains, a record path that is not a regular file, and a directory at the
+link's name. It is part of `ci.sh`.

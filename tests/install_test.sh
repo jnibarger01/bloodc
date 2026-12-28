@@ -202,5 +202,47 @@ if [ -f "$P/bin/bloodc" ] && [ "$(cat "$P/bin/bloodc")" = "someone else" ]; then
     ok "a signal after --force moves the unowned file aside puts it back"
 else bad "signal after move-aside" "$(cat "$T/o") $(ls -la "$P/bin" 2>&1)"; fi
 
+# 22. A directory planted at the aside name, after the directory is made, is refused: the link stays where it was.
+fresh aside_planted
+P="$d/prefix"; mkdir -p "$P/bin"; printf 'someone else\n' > "$P/bin/bloodc"
+mkdir -p "$d/shim3"; printf '#!/bin/sh\ncase "$2" in */bloodc.replaced-*/bloodc) mkdir "$2" ;; esac\nexec /bin/ln "$@"\n' > "$d/shim3/ln"; chmod +x "$d/shim3/ln"
+if ! PATH="$d/shim3:$PATH" inst --bin "$B" --prefix "$P" --force install >"$T/o" 2>&1 && [ -f "$P/bin/bloodc" ] && [ ! -L "$P/bin/bloodc" ] \
+   && [ "$(cat "$P/bin/bloodc")" = "someone else" ]; then
+    ok "a directory planted at the aside name is refused and the unowned link is left in place"
+else bad "planted aside" "$(cat "$T/o")"; fi
+
+# 23. A failed move-aside writes no rollback record, and the unowned file stays in place.
+fresh aside_failed
+P="$d/prefix"; mkdir -p "$P/bin"; printf 'someone else\n' > "$P/bin/bloodc"
+mkdir -p "$d/shim4"; printf '#!/bin/sh\ncase "$2" in */bloodc.replaced-*/bloodc) exit 1 ;; esac\nexec /bin/ln "$@"\n' > "$d/shim4/ln"; chmod +x "$d/shim4/ln"
+if ! PATH="$d/shim4:$PATH" inst --bin "$B" --prefix "$P" --force install >"$T/o" 2>&1 && [ ! -e "$P/lib/bloodc/previous" ] \
+   && [ "$(cat "$P/bin/bloodc")" = "someone else" ]; then
+    ok "a failed move-aside writes no record and keeps the unowned file"
+else bad "failed move-aside" "$(cat "$T/o")"; fi
+
+# 24. Uninstall never follows a symbolic link: a version directory that is a link is kept, and its target is untouched.
+fresh symlink_version
+P="$d/prefix"; mkdir -p "$d/outside" "$P/lib/bloodc"; printf 'victim\n' > "$d/outside/bloodc"
+printf '%s bin/bloodc\n' "$(sha256sum "$d/outside/bloodc" | cut -d' ' -f1)" > "$d/outside/MANIFEST"
+ln -s "$d/outside" "$P/lib/bloodc/0.3.0"
+inst --prefix "$P" uninstall >"$T/o" 2>&1
+if [ "$(cat "$d/outside/bloodc")" = "victim" ] && [ -f "$d/outside/MANIFEST" ]; then
+    ok "uninstall keeps a version directory that is a link, and what it points to"
+else bad "symlinked version" "$(cat "$T/o")"; fi
+
+# 25. A record path that is not a regular file is refused before anything changes.
+fresh record_link
+P="$d/prefix"; mkdir -p "$P/lib/bloodc"; ln -s "$d/nowhere" "$P/lib/bloodc/previous"
+if ! inst --bin "$B" --prefix "$P" install >"$T/o" 2>&1 && [ -L "$P/lib/bloodc/previous" ] && [ ! -e "$P/bin/bloodc" ]; then
+    ok "a record path that is not a regular file is refused and left alone"
+else bad "record path" "$(cat "$T/o")"; fi
+
+# 26. A directory at the link name is never replaced by a new link, even with --force.
+fresh link_dir
+P="$d/prefix"; mkdir -p "$P/bin/bloodc/keep"; fake_bin "$d/one" 0.3.0
+if ! inst --bin "$d/one" --prefix "$P" --force install >"$T/o" 2>&1 && [ -d "$P/bin/bloodc/keep" ] && [ ! -L "$P/bin/bloodc" ]; then
+    ok "a directory at the link name is kept and no link is made over it"
+else bad "link directory" "$(cat "$T/o")"; fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

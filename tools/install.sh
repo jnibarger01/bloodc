@@ -68,15 +68,43 @@ link_version() {
     printf '%s\n' "$t" | sed -n 's|^\.\./lib/bloodc/\([^/][^/]*\)/bin/bloodc$|\1|p'
 }
 
+# True when something is at PATH, even a dangling symbolic link.
+present() { [ -e "$1" ] || [ -L "$1" ]; }
+
+# True when the version directory $1, and every directory and the entry $2 on the way to it, is not a symbolic link.
+# Removal and checksums use this, so a planted link never sends them outside the version directory.
+plain_rel() {
+    [ -d "$1" ] && [ ! -L "$1" ] || return 1
+    _p=$1; _r=$2
+    while :; do
+        case "$_r" in
+            */*) _s=${_r%%/*}; _r=${_r#*/} ;;
+            *) _s=$_r; _r="" ;;
+        esac
+        _p="$_p/$_s"
+        [ ! -L "$_p" ] || return 1
+        [ -n "$_r" ] || break
+    done
+    return 0
+}
+
 # True when every file a version's manifest lists is present and unchanged.
 manifest_ok() {
-    [ -f "$1/MANIFEST" ] || return 1
+    [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/MANIFEST" ] || return 1
     while read -r want rel; do
         [ -n "$rel" ] || continue
-        known_rel "$rel" || return 1
-        [ -f "$1/$rel" ] && [ "$(sha "$1/$rel")" = "$want" ] || return 1
+        known_rel "$rel" && plain_rel "$1" "$rel" || return 1
+        [ -f "$1/$rel" ] && [ ! -L "$1/$rel" ] && [ "$(sha "$1/$rel")" = "$want" ] || return 1
     done < "$1/MANIFEST"
     return 0
+}
+
+# The record path must be a regular file or absent: install and rollback write it, and restore cannot put back
+# anything else that was there.
+check_record_path() {
+    if [ -L "$PREVFILE" ] || { [ -e "$PREVFILE" ] && [ ! -f "$PREVFILE" ]; }; then
+        die "$PREVFILE is not a regular file; move it away and run again"
+    fi
 }
 
 # The rollback record is one line, "PREVIOUS CURRENT", where CURRENT is the version the record was written for
@@ -113,6 +141,8 @@ cleanup() {
 # Points the link at version $1 with one rename. Returns non-zero, and leaves the link as it was, on failure.
 activate() {
     tmp="$LINK.tmp.$$"
+    # A directory, or a file that is not a link, at the link's name is refused: mv would move the new link into it.
+    if [ -d "$LINK" ] || { [ -e "$LINK" ] && [ ! -L "$LINK" ]; }; then return 1; fi
     # ln does not replace a name that exists, so a file of the user's at that name is never touched.
     if ! ln -s "../lib/bloodc/$1/bin/bloodc" "$tmp" 2>/dev/null; then return 1; fi
     LTMP_MADE=1
@@ -130,15 +160,27 @@ put_back_aside() {
 
 # True when some file that a version's manifest lists still exists.
 version_left() {
-    [ -f "$1/MANIFEST" ] || return 1
+    [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/MANIFEST" ] || return 1
     while read -r _ rel; do
-        [ -n "$rel" ] && known_rel "$rel" && [ -e "$1/$rel" ] && return 0
+        if [ -n "$rel" ] && known_rel "$rel" && plain_rel "$1" "$rel" && present "$1/$rel"; then return 0; fi
     done < "$1/MANIFEST"
     return 1
 }
 
 # True when FILE runs and reports version VERSION.
 reports_version() { [ "$(version_of "$1")" = "$2" ]; }
+
+# Puts back what was there before this install: the earlier link and record, or no link, and the moved-aside file.
+# The link is removed only when it is the one this install made.
+restore_earlier() {
+    if [ -n "$CUR" ]; then
+        if [ "$(link_version)" != "$CUR" ]; then activate "$CUR" || echo "install: could not restore the link to $CUR" >&2; fi
+    elif [ "$(link_version)" = "$V" ]; then
+        rm -f "$LINK"
+    fi
+    if [ "$HAD_REC" = 1 ]; then write_rec "$OLD_P" "$OLD_C"; else rm -f "$PREVFILE"; fi
+    put_back_aside
+}
 
 do_install() {
     [ -f "$BIN" ] && [ -x "$BIN" ] || die "no executable compiler at $BIN (build it with: blood build -o build/bloodc)"
@@ -148,6 +190,7 @@ do_install() {
     CUR=$(link_version)
     read_rec
     OLD_P=$REC_P; OLD_C=$REC_C
+    check_record_path
     HAD_REC=0; if [ -f "$PREVFILE" ]; then HAD_REC=1; fi
     if [ -n "$CUR" ]; then FROM=$CUR; else FROM=-; fi
     if [ -e "$LINK" ] || [ -L "$LINK" ]; then
@@ -188,30 +231,31 @@ do_install() {
             printf '%s %s\n' "$(sha "$STG/$rel")" "$rel" >> "$STG/MANIFEST"
         done
         mv "$STG" "$VDIR" || die "could not move the staged version into $VDIR"
+        STG_MADE=0
     fi
 
-    # The record names the version being replaced before the link moves. If the install is interrupted before the
-    # link moves, the record is out of step with the link, and rollback finishes the swap or a rerun of install does.
+    if [ -n "$ASIDE" ]; then
+        # A fresh directory is made with mkdir, which fails if the name exists. The link is hard-linked to the aside
+        # name, which must not exist, and only then is the original removed. A directory that is not a link is refused.
+        mkdir "$ASIDE_DIR" || die "could not move $LINK aside: $ASIDE_DIR is taken"
+        if present "$ASIDE" || ! ln "$LINK" "$ASIDE" 2>/dev/null; then rmdir "$ASIDE_DIR" 2>/dev/null; die "could not move $LINK aside"; fi
+        if [ -d "$ASIDE" ]; then die "could not move $LINK aside: $ASIDE is a directory, so $LINK was left in place"; fi
+        if ! rm -f "$LINK"; then rm -f "$ASIDE"; rmdir "$ASIDE_DIR" 2>/dev/null; die "could not move $LINK aside"; fi
+        echo "install: moved the unowned $LINK aside to $ASIDE" >&2
+    fi
+
+    # The record names the version being replaced, and is written after the move-aside and before the link moves.
+    # If an install is interrupted before the link moves, the record is out of step with the link, and rollback finishes
+    # the swap or a rerun of install does.
     if [ -n "$CUR" ] && [ "$CUR" != "$V" ]; then write_rec "$FROM" "$V"
     elif [ -z "$CUR" ] && [ "$HAD_REC" = 1 ]; then write_rec - "$V"; fi
 
-    if [ -n "$ASIDE" ]; then
-        # A fresh directory is made with mkdir, which fails if the name exists. The link is then hard-linked into it,
-        # which fails if the name inside exists, and only then is the original removed. Nothing existing is replaced.
-        mkdir "$ASIDE_DIR" || die "could not move $LINK aside: $ASIDE_DIR is taken"
-        if ! ln "$LINK" "$ASIDE" 2>/dev/null; then rmdir "$ASIDE_DIR"; die "could not move $LINK aside"; fi
-        if ! rm -f "$LINK"; then rm -f "$ASIDE"; rmdir "$ASIDE_DIR"; die "could not move $LINK aside"; fi
-        echo "install: moved the unowned $LINK aside to $ASIDE" >&2
+    if ! activate "$V"; then
+        restore_earlier
+        die "could not point $LINK at version $V; the earlier state was restored"
     fi
-    if ! activate "$V" || ! reports_version "$LINK" "$V"; then
-        # Put back what was there before: the earlier link and record, or nothing and the moved-aside file.
-        if [ -n "$CUR" ]; then
-            if [ "$(link_version)" != "$CUR" ]; then activate "$CUR" || echo "install: could not restore the link to $CUR" >&2; fi
-        else
-            rm -f "$LINK"
-        fi
-        if [ "$HAD_REC" = 1 ]; then write_rec "$OLD_P" "$OLD_C"; else rm -f "$PREVFILE"; fi
-        put_back_aside
+    if ! reports_version "$LINK" "$V"; then
+        restore_earlier
         die "the new link does not run version $V; the earlier state was restored"
     fi
     echo "installed bloodc $V at $TARGET"
@@ -222,6 +266,7 @@ do_install() {
 }
 
 do_rollback() {
+    check_record_path
     CUR=$(link_version)
     [ -n "$CUR" ] || die "$LINK is not a link made by bloodc's installer; not changed"
     read_rec
@@ -254,14 +299,16 @@ do_uninstall() {
     if [ -d "$LIBDIR" ]; then
         for vdir in "$LIBDIR"/*; do
             [ -d "$vdir" ] || continue
+            if [ -L "$vdir" ]; then echo "kept $vdir: it is a link, so bloodc does not own what it points to"; kept=1; continue; fi
             if [ ! -f "$vdir/MANIFEST" ]; then echo "kept $vdir: it has no manifest, so bloodc does not own it"; kept=1; continue; fi
             while read -r want rel; do
                 [ -n "$rel" ] || continue
                 if ! known_rel "$rel"; then echo "kept: unexpected manifest entry '$rel' in $vdir"; kept=1; continue; fi
                 f="$vdir/$rel"
-                if [ -f "$f" ] && [ "$(sha "$f")" = "$want" ]; then
+                if ! plain_rel "$vdir" "$rel"; then echo "kept $f: a directory on its path is a link"; kept=1; continue; fi
+                if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(sha "$f")" = "$want" ]; then
                     if [ "$DRY" = 1 ]; then echo "would remove $f"; else rm -f "$f"; echo "removed $f"; fi
-                elif [ -e "$f" ] || [ -L "$f" ]; then
+                elif present "$f"; then
                     echo "kept $f: it changed after installation"; kept=1
                 fi
             done < "$vdir/MANIFEST"
@@ -269,7 +316,7 @@ do_uninstall() {
                 # Remove only what is now empty, and the manifest only when every file it lists is gone.
                 all_gone=1
                 while read -r _ rel; do
-                    [ -n "$rel" ] && [ -e "$vdir/$rel" ] && all_gone=0
+                    [ -n "$rel" ] && present "$vdir/$rel" && all_gone=0
                 done < "$vdir/MANIFEST"
                 if [ "$all_gone" = 1 ]; then rm -f "$vdir/MANIFEST"; fi
                 for d in "$vdir/bin" "$vdir/share/doc/bloodc" "$vdir/share/doc" "$vdir/share" "$vdir"; do rmdir "$d" 2>/dev/null || true; done
