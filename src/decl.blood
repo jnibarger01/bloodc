@@ -683,9 +683,13 @@ pub fn Cc.sized(mut c: Cc, n: u32) -> u32 {
 }
 
 pub fn Cc.type_name(mut c: Cc) -> u32 fails { CErr } {
+    // typeof, _Atomic and _Alignas nest type names inside type names, so this entry point is charged.
+    if c.nest >= NEST_LIMIT { fail c.err("type name is nested too deeply") }
+    c.nest += 1
     let st = Stor {}
     let b = c.declspec(mut st)?
     let d = c.declarator(b)?
     if d.name != 0 { fail c.err("unexpected name in type") }
+    c.nest -= 1
     d.ty
 }

@@ -126,6 +126,15 @@ def grouped_chains(n):
     return fn("int a = 1; int x = (a" + "+a" * h + ") + (a" + "+a" * (n - h) + "); (void)x;")
 
 
+def typeof_nest(n):
+    # typeof nests a type name inside a type name; the type name is charged against the budget.
+    return fn("__typeof__(" * n + "int" + ")" * n + " x = 0; (void)x;")
+
+
+def atomic_nest(n):
+    return fn("_Atomic(" * n + "int" + ")" * n + " x = 0; (void)x;")
+
+
 def compound_chain(n):
     # Compound assignments nest to the right: a += a += ... The lowering walks the chain, so each level costs four units.
     return fn("int a = 1; a " + "+= a " * n + ";")
@@ -162,7 +171,7 @@ CASES = [
     ("ternary chain, else branch", ternary_else, 777, 778),
     ("ternary chain, middle branch", ternary_mid, 777, 778),
     ("unary operators", unary, 388, 389),
-    ("casts", cast, 777, 778),
+    ("casts", cast, 776, 777),
     ("sizeof", sizeof, 194, 195),
     ("call arguments", call_chain, 259, 260),
     ("postfix chain", postfix, 194, 195),
@@ -181,6 +190,8 @@ CASES = [
     ("subscript chain", subscript_chain, 97, 98),
     ("floating-point operator chain", float_chain, 389, 390),
     ("compound assignment chain", compound_chain, 155, 156),
+    ("typeof nesting", typeof_nest, 778, 779),
+    ("_Atomic type nesting", atomic_nest, 778, 779),
     ("statements and operators share one budget", statements_and_chain, 288, 289),
     ("grouped operator chains share one budget", grouped_chains, 387, 388),
 ]

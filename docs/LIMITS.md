@@ -10,7 +10,9 @@ accepted depth. The test asserts those exact pairs, so a boundary that moves fai
 Every nested construct spends from one budget, `NEST_LIMIT` = 780 units (`src/ctx.blood`). The units are weighted
 by the native stack each level costs, so the budget bounds the stack, not only the depth:
 
-- A statement, declarator, parenthesis, cast, initializer or macro-argument level costs 1 unit (about 5 KB of stack).
+- A statement, declarator, parenthesis, initializer or macro-argument level costs 1 unit (about 5 KB of stack).
+- A type name (the operand of a cast, `typeof`, `_Atomic` or `_Alignas`) costs 1 unit, and a cast also costs 1 for its
+  own level, so a cast chain costs 2 units per level.
 - An operator chain (binary, comma, subscript, member access, call) costs 2 units for each tree node it builds. An
   implicit conversion wraps an operand, so it adds a node; a subscript builds an addition and a dereference. A folded
   constant builds no node, so a chain of integer constants is not limited.
@@ -21,8 +23,9 @@ The units of one operator chain stay spent while its outermost expression is par
 combined spine. Nested chains (inside parentheses or in another chain's operand) therefore add to one total, and they
 cannot stack past it. The total is released when the outermost expression ends.
 
-Lowering uses about 10 KB of native stack per tree level, and the default stack is 8 MB. So the largest construct,
-and any mixture the budget accepts, must fit in about 4 MB. The stack table below measures this with `ulimit -s`.
+The weights aim at about 5 KB of native stack per unit. Lowering of a non-constant operator or cast uses more than
+that per level, so the worst accepted form needs about 4.5 MB of the 8 MB default. The stack table below measures
+this with `ulimit -s`, and it is the basis of the claim that the default stack is enough.
 
 The preprocessor has its own depth counter, with the same limit. It counts `#if` expression levels and macro
 expansions nested inside macro arguments.
@@ -35,7 +38,9 @@ expansions nested inside macro arguments.
 | Ternary chain, else branch | 777 | 778 | — |
 | Ternary chain, middle branch | 777 | 778 | — |
 | Unary operators | 388 | 389 | — |
-| Casts | 777 | 778 | — |
+| Casts, `(int)(int)...` (each level also charges its type name) | 776 | 777 | — |
+| `typeof` nesting (`__typeof__(__typeof__(int)))` | 778 | 779 | — |
+| `_Atomic` nesting (`_Atomic(_Atomic(int)))`) | 778 | 779 | — |
 | `sizeof` operand | 194 | 195 | — |
 | Call arguments | 259 | 260 | — |
 | Postfix chain (`->`, `.`, `()`), per chain | 194 | 195 | — |
@@ -68,13 +73,17 @@ Measured as the smallest `ulimit -s` (in KB) on which the input compiles, at bot
 
 | Construct | Stack needed |
 |---|---|
-| Unary operators, casts | 512 KB |
-| Ternary chain, `sizeof`, initializer braces | 1 MB |
+| Unary operators, constant-folded casts | 512 KB |
+| Constant-folded ternary chain, `sizeof`, initializer braces, constant-folded cast chain | 1 MB |
 | Parenthesised expression, call arguments, postfix chain, struct nesting, macro arguments, subscript chain, compound chain | 2 MB |
 | Blocks, `if` statements, binary, comma, floating-point and mixed-type chains | 4 MB |
+| Non-constant ternary chain (`a?a:a?a:...`) and non-constant cast chain (`(long)(int)...a`), the worst case | 4.5 MB (4480 KB) |
 
-The worst accepted mixture was checked too: 100 nested braced `if`s with a chain of 289 terms at the innermost statement
-compiles in 4 MB. Each of these is half the 8 MB default, so the compiler has headroom.
+The table uses folded constants for some rows, which need less stack. The non-constant ternary and cast chains are the
+worst case: 4.5 MB, which is 56 % of the 8 MB default. A mixture the budget accepts was checked too: 100 nested braced
+`if`s with a chain of 289 terms at the innermost statement compiles in 4 MB, and a ternary of 700 with a 37-term chain
+leaf needs about 4.3 MB. The compiler does not use more than the default stack on any accepted input we measured, but
+the margin is about 3.5 MB, not the 4 MB the weights were aimed at.
 
 ## Unlimited, checked for crashes only
 

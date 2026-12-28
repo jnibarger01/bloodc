@@ -114,6 +114,9 @@ read_rec() {
     if [ -f "$PREVFILE" ]; then read -r REC_P REC_C < "$PREVFILE" || true; fi
     [ -n "$REC_P" ] || REC_P=-
     [ -n "$REC_C" ] || REC_C=-
+    # A field that is neither "-" nor a version name is not trusted: it reads as "-".
+    [ "$REC_P" = "-" ] || valid_version "$REC_P" || REC_P=-
+    [ "$REC_C" = "-" ] || valid_version "$REC_C" || REC_C=-
 }
 
 # Writes the record atomically. noclobber makes the write fail, and touch nothing, if the temporary name is taken.
@@ -143,6 +146,8 @@ activate() {
     tmp="$LINK.tmp.$$"
     # A directory, or a file that is not a link, at the link's name is refused: mv would move the new link into it.
     if [ -d "$LINK" ] || { [ -e "$LINK" ] && [ ! -L "$LINK" ]; }; then return 1; fi
+    # ln -s would write into a directory, or follow a link, at the temporary name, so an occupied name is refused.
+    if present "$tmp"; then return 1; fi
     # ln does not replace a name that exists, so a file of the user's at that name is never touched.
     if ! ln -s "../lib/bloodc/$1/bin/bloodc" "$tmp" 2>/dev/null; then return 1; fi
     LTMP_MADE=1
@@ -160,9 +165,10 @@ put_back_aside() {
 
 # True when some file that a version's manifest lists still exists.
 version_left() {
-    [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/MANIFEST" ] || return 1
+    if [ -L "$1" ]; then return 0; fi
+    [ -d "$1" ] && [ -f "$1/MANIFEST" ] || return 1
     while read -r _ rel; do
-        if [ -n "$rel" ] && known_rel "$rel" && plain_rel "$1" "$rel" && present "$1/$rel"; then return 0; fi
+        if [ -n "$rel" ] && known_rel "$rel" && present "$1/$rel"; then return 0; fi
     done < "$1/MANIFEST"
     return 1
 }
@@ -319,7 +325,10 @@ do_uninstall() {
                     [ -n "$rel" ] && present "$vdir/$rel" && all_gone=0
                 done < "$vdir/MANIFEST"
                 if [ "$all_gone" = 1 ]; then rm -f "$vdir/MANIFEST"; fi
-                for d in "$vdir/bin" "$vdir/share/doc/bloodc" "$vdir/share/doc" "$vdir/share" "$vdir"; do rmdir "$d" 2>/dev/null || true; done
+                for d in bin share/doc/bloodc share/doc share; do
+                    if plain_rel "$vdir" "$d"; then rmdir "$vdir/$d" 2>/dev/null || true; fi
+                done
+                rmdir "$vdir" 2>/dev/null || true
             fi
         done
     fi
