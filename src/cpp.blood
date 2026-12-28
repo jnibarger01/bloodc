@@ -514,6 +514,8 @@ fn Pp.expand(mut c: Pp, a: Vec<Tok>) -> Vec<Tok> needs { std.sys.Fs } fails { Er
     // A macro whose arguments contain macro calls expands inside this call, so the depth is counted here.
     if c.depth >= bloodc.NEST_LIMIT { fail c.err("macro expansion is nested too deeply") }
     c.depth += 1
+    // Each level holds a copy of its argument, so nested calls grow with the depth times the length.
+    for t in a { c.charge(1 + c.names[t.t.to_u64()].len())? }
     c.ctx.push(Ctx { own: a.clone(), mac: 0, pos: 0, wall: true, sp: false, bol: false, line: 0 })
     let out: Vec<Tok> = []
     loop { let t = c.next()?; if t.k is .Eof { break }; if t.bol { t.sp = true; t.bol = false }; out.push(t) }
@@ -557,6 +559,7 @@ fn Pp.fill(mut c: Pp, mi: u64, body: Vec<Tok>, args: Vec<Vec<Tok>>, mut done: Ve
     let owed = false
     while i < body.len() {
         let b = body[i]
+        let spaced = b.sp
         if b.k is .Punct && b.t == N_PASTE && b.p == 0 && i != 0 && i + 1 < body.len() { join = true; i += 1; continue }
         let piece: Vec<Tok> = []
         let glue = i + 1 < body.len() && body[i + 1].k is .Punct && body[i + 1].t == N_PASTE && body[i + 1].p == 0
@@ -591,13 +594,15 @@ fn Pp.fill(mut c: Pp, mi: u64, body: Vec<Tok>, args: Vec<Vec<Tok>>, mut done: Ve
                 if v.len() != 0 { join = false }
                 piece = v
                 fused = true
+                // Its space went with the comma, so none is owed to the next token.
+                spaced = false
             } else if join || glue { piece = v } else if have { piece = c.once(args, a, mut done)? }
             // After `, ##` the argument keeps the space it was written with.
             if piece.len() != 0 && !fused { piece[0].sp = b.sp }
         } else { piece.push(b) }
         i += 1
         for t in piece { c.charge(1 + c.names[t.t.to_u64()].len())? }
-        if !join && !glue && piece.len() == 0 && b.sp { owed = true }
+        if !join && !glue && piece.len() == 0 && spaced { owed = true }
         if owed && !join && piece.len() != 0 { piece[0].sp = true; owed = false }
         if !join { empty_left = piece.len() == 0; for t in piece { out.push(t) }; continue }
         join = false

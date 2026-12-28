@@ -345,11 +345,14 @@ priv fn Cc.struct_spec_body(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
         let st = Stor {}
         c.at_align = 0
         c.at_packed = false
+        c.untagged = false
         let base = c.declspec(mut st)?
+        let anonymous = c.untagged
         let base_align = c.at_align
         let base_packed = c.at_packed
         if c.eat(P_SEMI) {
-            if c.ty(base).is_agg() { ms.push(Mem { name: 0, ty: base, off: 0 }); aligns.push(base_align); packs.push(base_packed) }
+            // Without -fms-extensions, a tagged or typedef'd struct with no declarator declares no member.
+            if anonymous && c.ty(base).is_agg() { ms.push(Mem { name: 0, ty: base, off: 0 }); aligns.push(base_align); packs.push(base_packed) }
             continue
         }
         loop {
@@ -489,6 +492,7 @@ priv fn Cc.struct_spec_body(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
     c.at_packed = sp
     c.at_align = sa
     c.at_ms = sm
+    c.untagged = tag == 0
     id
 }
 

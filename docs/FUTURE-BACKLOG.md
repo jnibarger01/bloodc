@@ -28,3 +28,7 @@ a passing candidate. Each one is recorded here for a later release.
 - **Wide operator chains** stop at the limits in docs/LIMITS.md, for example 389 terms of `a+a+...` in one expression.
   GCC and Clang accept more. Lowering an operator chain in a loop would raise the limit. Owner: compiler (low).
 
+- **GNU inline linkage** (from Reviewer A, round 19). `extern __inline__ __attribute__((__gnu_inline__))` after a plain
+  declaration emits an external definition in every translation unit, so two such units do not link. Under
+  `-std=gnu89`, three declaration orders still differ from GCC. The released compiler has the first. Owner: compiler (medium).
+- **Runs of `goto` labels** stop near 780 with a diagnostic; `case` labels do not. Owner: compiler (low).

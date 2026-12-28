@@ -3,6 +3,11 @@ namespace bloodc
 
 priv fn item(off: u64, ty: u32, mem: u32, nd: u32) -> Item { Item { off, ty, mem, nd, str_id: NOSTR, len: 0 } }
 
+/// An aggregate that a designator went into. What follows the designated part is initialized next, from element or
+/// member `next`; `off` is where the aggregate starts.
+@derive(Copy)
+priv struct Level { ty: u32, off: u64, next: u64 }
+
 /// Steps over the comma between two elements of an unbraced aggregate. Designators and the closing
 /// brace belong to the enclosing list.
 priv fn Cc.more(mut c: Cc) -> bool {
@@ -112,13 +117,16 @@ priv fn Cc.init_array(mut c: Cc, t: Ty, off: u64, mut out: Vec<Item>) -> u64 fai
             // An unknown bound does not limit the index, so the size it implies does.
             if sz != 0 && hi >= MAX_OBJECT / sz { fail c.err("array is too large") }
             let from = out.len()
-            c.designated(t.base, off + i * sz, NOMEM, mut out)?
+            let path: Vec<Level> = []
+            c.designated(t.base, off + i * sz, NOMEM, mut path, mut out)?
             let to = out.len()
             if hi != i && to != from {
                 c.charge_range(hi - i, to - from)?
                 for k in from..to { if c.has_effects(out[k].nd) { fail c.err("side effects in a range designator are not supported") } }
                 for j in (i + 1)..=hi { for k in from..to { let it = out[k]; it.off += (j - i) * sz; out.push(it) } }
             }
+            // After a range, what follows goes into its last element.
+            c.rest(path, (hi - i) * sz, mut out)?
             i = hi
         } else {
             if i >= t.n { fail c.err("too many initializers") }
@@ -139,12 +147,42 @@ priv fn Cc.charge_range(mut c: Cc, copies: u64, each: u64) fails { CErr } {
     c.range_items += copies * cost
 }
 
+/// The direct member of `ty` that is, or holds, the member `name`.
+priv fn Cc.holder(c: Cc, ty: u32, name: u32) -> Option<u32> {
+    let t = c.ty(ty)
+    for k in t.m0..(t.m0 + t.mn) {
+        let m = c.mems[k.to_u64()]
+        if m.name == name || (m.name == 0 && c.ty(m.ty).is_agg() && c.find_mem(m.ty, name) is .Some(_)) { return .Some(k) }
+    }
+    .None
+}
+
+/// `.name` in `ty`. `rest` adds `ty` to the levels that are initialized after the designated member; the braced
+/// list itself continues on its own. A member of an anonymous struct or union is reached through it.
+priv fn Cc.member_designator(mut c: Cc, ty: u32, off: u64, name: u32, rest: bool, mut path: Vec<Level>, mut out: Vec<Item>) fails { CErr } {
+    let .Some(k) = c.holder(ty, name) else { fail c.err("no such member in designator") }
+    let m = c.mems[k.to_u64()]
+    let t = c.ty(ty)
+    if rest && t.k is .Struct { path.push(Level { ty, off, next: (k - t.m0 + 1).to_u64() }) }
+    if m.name == name { return c.designated(m.ty, off + m.off, k, mut path, mut out)? }
+    if c.nest >= NEST_LIMIT { fail c.err("initializer is nested too deeply") }
+    c.down(1)
+    c.member_designator(m.ty, off + m.off, name, true, mut path, mut out)?
+    c.nest -= 1
+}
+
 /// After one designator: follow any further ones, then `=` and the value.
-priv fn Cc.designated(mut c: Cc, ty: u32, off: u64, mem: u32, mut out: Vec<Item>) fails { CErr } {
+priv fn Cc.designated(mut c: Cc, ty: u32, off: u64, mem: u32, mut path: Vec<Level>, mut out: Vec<Item>) fails { CErr } {
+    if c.nest >= NEST_LIMIT { fail c.err("initializer is nested too deeply") }
+    c.down(1)
+    c.designated_body(ty, off, mem, mut path, mut out)?
+    c.nest -= 1
+}
+
+fn Cc.designated_body(mut c: Cc, ty: u32, off: u64, mem: u32, mut path: Vec<Level>, mut out: Vec<Item>) fails { CErr } {
     if c.eat(P_DOT) {
         let m = c.name()?
-        let .Some(f) = c.find_mem(ty, m) else { fail c.err("no such member in designator") }
-        return c.designated(c.mems[f.mem.to_u64()].ty, off + f.off, f.mem, mut out)?
+        return c.member_designator(ty, off, m, true, mut path, mut out)?
     }
     if c.eat(P_LBRACK) {
         if !(c.k(ty) is .Arr) { fail c.err("array designator applies only to an array") }
@@ -154,10 +192,38 @@ priv fn Cc.designated(mut c: Cc, ty: u32, off: u64, mem: u32, mut out: Vec<Item>
         let sz = c.size(el)
         if i >= c.ty(ty).n { fail c.err("designator is past the end of the array") }
         if sz != 0 && i >= MAX_OBJECT / sz { fail c.err("array is too large") }
-        return c.designated(el, off + i * sz, NOMEM, mut out)?
+        path.push(Level { ty, off, next: i + 1 })
+        return c.designated(el, off + i * sz, NOMEM, mut path, mut out)?
     }
     let _ = c.eat(P_ASSIGN)
     let _ = c.init(ty, off, mem, mut out)?
+}
+
+/// The initializers without a designator that follow a designated one fill what comes after it, in the innermost
+/// aggregate first (C11 6.7.9). `shift` moves every level to the last element of a range designator.
+priv fn Cc.rest(mut c: Cc, path: Vec<Level>, shift: u64, mut out: Vec<Item>) fails { CErr } {
+    let n = path.len()
+    while n != 0 {
+        n -= 1
+        let l = path[n]
+        let t = c.ty(l.ty)
+        let j = l.next
+        if t.k is .Arr {
+            let sz = c.size(t.base)
+            while j < t.n && c.more() {
+                if sz != 0 && j >= MAX_OBJECT / sz { fail c.err("array is too large") }
+                let _ = c.init(t.base, l.off + shift + j * sz, NOMEM, mut out)?
+                j += 1
+            }
+        } else {
+            while j < t.mn.to_u64() && c.more() {
+                let k = t.m0 + j.to_u32()
+                let m = c.mems[k.to_u64()]
+                let _ = c.init(m.ty, l.off + shift + m.off, k, mut out)?
+                j += 1
+            }
+        }
+    }
 }
 
 priv fn Cc.init_struct(mut c: Cc, ty: u32, off: u64, mut out: Vec<Item>) fails { CErr } {
@@ -187,13 +253,12 @@ priv fn Cc.init_struct(mut c: Cc, ty: u32, off: u64, mut out: Vec<Item>) fails {
     while !c.is(P_RBRACE) {
         if c.eat(P_DOT) {
             let n = c.name()?
-            let .Some(f) = c.find_mem(ty, n) else { fail c.err("no such member in initializer") }
             // Continue after the direct member that holds the designated one.
-            for k in t.m0..(t.m0 + t.mn) {
-                let m = c.mems[k.to_u64()]
-                if m.off <= f.off && (k == f.mem || (m.name == 0 && c.find_mem(m.ty, n) is .Some(_))) { i = k }
-            }
-            c.designated(c.mems[f.mem.to_u64()].ty, off + f.off, f.mem, mut out)?
+            let .Some(k) = c.holder(ty, n) else { fail c.err("no such member in initializer") }
+            i = k
+            let path: Vec<Level> = []
+            c.member_designator(ty, off, n, false, mut path, mut out)?
+            c.rest(path, 0, mut out)?
         } else {
             if i >= t.m0 + t.mn { fail c.err("too many initializers") }
             let m = c.mems[i.to_u64()]

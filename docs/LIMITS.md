@@ -21,8 +21,8 @@ by the native stack each level costs, so the budget bounds the stack, not only t
 - A parenthesised expression costs 3 units, because the parser enters the assignment, cast and unary levels for it.
 
 An outermost expression is charged for its deepest path, because the compiler's stack follows that path. A chain
-nested in another chain's operand adds to it. The other operands of an operator, and the other arguments of a call,
-stand beside it and do not add: `(a+a+...) * (b+b+...)` costs what its longer side costs, and a fully expanded 4x4
+nested in another chain's operand adds to it. The other operands of an operator, the other arguments of a call, and the
+other statements and initializers inside an expression, stand beside it and do not add: `(a+a+...) * (b+b+...)` costs what its longer side costs, and a fully expanded 4x4
 determinant is accepted. Each operand's depth includes the unary, cast and parenthesis levels inside it, so a chain
 applied on top of a deeply nested operand spends from the same budget as that operand.
 

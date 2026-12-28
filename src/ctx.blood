@@ -106,8 +106,10 @@ pub struct Cc {
     types: Vec<Ty>, mems: Vec<Mem>, prms: Vec<Prm>, ptrs: Map<u32, u32>, vols: Map<u32, u32>,
     binds: Vec<Bind>, head: Vec<u32>, tags: Vec<u32>, depth: u32, objs: Vec<Obj>, tentative: Vec<u32>,
     nodes: Vec<Nd>, items: Vec<Item>, pending: u32,
-    // Chain units added to Cc.nest by the outermost operator chain being parsed, released when it ends (see Cc.chain_leave).
-    chain_added: u32, chain_depth: u32,
+    // Chain units added to Cc.nest by the operator chains being parsed (see Cc.chain_leave).
+    chain_added: u32,
+    // Whether the last declaration specifiers had a struct or union body without a tag, which alone makes a member anonymous.
+    untagged: bool,
     // What this translation unit has used of MAX_STATIC_DATA and MAX_RANGE_ITEMS.
     static_bytes: u64 = 0, range_items: u64 = 0,
     m: bcir.Module, f: bcir.Func, ret_ty: u32, sret: bcir.Opd, brk: u32, cont: u32, labels: Vec<Label>, switches: Vec<u32>,
@@ -125,7 +127,7 @@ pub fn Cc.new() -> Cc {
     ]
     let c = Cc {
         files: ["<input>"], toks: [], pos: 0, names: [], ids: Map.new(), strs: [], str_ty: [], types, mems: [], prms: [], ptrs: Map.new(), vols: Map.new(),
-        binds: [], head: [], tags: [], depth: 0, objs: [], tentative: [], nodes: [], items: [], pending: 0, chain_added: 0, chain_depth: 0,
+        binds: [], head: [], tags: [], depth: 0, objs: [], tentative: [], nodes: [], items: [], pending: 0, chain_added: 0, untagged: false,
         m: bcir.Module.new(), f: bcir.Func.new(0, [], .Void, false), ret_ty: 0, sret: .None, brk: 0, cont: 0, labels: [], switches: [],
         glob: Map.new(), param_loc: [], old: .None, va_list: 0, fname: 0, nanon: 0, at_packed: false, at_align: 0, at_mode: 0, at_weak: false, at_vis: .Unset, packs: [], viss: [], pack_stack: [], vis_stack: [], weaks: [], at_vector: 0, at_tu: false, at_ms: false, at_gnu_inline: false, at_ctor: .None, at_dtor: .None, in_params: false, in_struct: false, at_keep: false, at_section: "", param_arr: false, arr_vol: false, arr_cst: false, in_static: false, vla_code: [], nest: 0, peak: 0, vsets: [[]], nvla: 0, asms: [], at_noreturn: false, warnings: [], gnu89: false, live_vlas: [], brk_live: 0, cont_live: 0, jumps: [], sys: [false],
     }

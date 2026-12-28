@@ -422,3 +422,24 @@ against the candidate as of round 18, its own tests failed: 77 of 400 jump progr
 (crashes among them), 349 of 600 include trees, jumps into variably modified scope that were accepted, the predefined
 inline macros of C90, and the order of `-W` options. Its commits are merged here. Its way of writing to devices is
 replaced by `write_output` of round 18; the IR still reaches Clang through a pipe.
+
+## Round 20: review of `3b92ee3` (2026-12-28)
+
+An independent compiler review blocked the candidate. All six findings are fixed; all but the first were also in the
+released compiler.
+
+- **Valid code refused as nested too deeply.** A chain's units were held until the outermost expression ended, so the
+  statements of a statement expression, the elements of a compound literal, and the operands of `=` and `?:` added up.
+  Each chain now releases its units when it ends, and a subscript counts the deeper of its two sides.
+- **Endless compile** on a structure with a flexible array member, or many empty elements, passed or returned by value.
+- **Wrong return convention** for a structure holding only a `long double`: it comes back in `st0`.
+- **Silently wrong initialization** after a nested designator: what follows now continues from the designated member
+  (`tests/c/designator_continue.c`).
+- **Memory growth** on deeply nested macro arguments, ahead of the depth diagnostic: argument copies now count against
+  the macro budget.
+- **Stack overflow** on a designator or a structure argument through very many typedef levels.
+
+Found while fixing these, also in the released compiler: a tagged or typedef'd struct or union with no declarator
+inside another (`struct outer { struct inner { int a; }; int x; };`) became an anonymous member, as if
+`-fms-extensions` were given, so the outer one had another size than with GCC and Clang
+(`tests/c/anon_member.c`).

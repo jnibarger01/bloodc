@@ -120,12 +120,15 @@ priv fn Cc.linked(mut c: Cc, name: u32, ty: u32, st: Stor, label: str) -> u32 fa
     id
 }
 
-/// Whether a type depends on the value of an expression.
-priv fn Cc.variable(c: Cc, t: u32) -> bool {
-    let x = c.ty(t)
-    if x.vsize != 0 { return true }
-    if x.k is .Ptr | .Arr | .Func { return c.variable(x.base) }
-    false
+/// Whether a type depends on the value of an expression. A loop: typedefs build chains of any length.
+priv fn Cc.variable(c: Cc, t0: u32) -> bool {
+    let t = t0
+    loop {
+        let x = c.ty(t)
+        if x.vsize != 0 { return true }
+        if !(x.k is .Ptr | .Arr | .Func) { return false }
+        t = x.base
+    }
 }
 
 pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {

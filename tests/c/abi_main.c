@@ -13,4 +13,9 @@ int main(void) { S1 a = {1, 2}; a = f1(a, 10); printf("%ld %ld\n", a.a, a.b); S2
     printf("%d %ld %d %d\n", (int)t_msbf(3, ms, 4).b, (long)st.b, st.a, st.c);
     printf("%ld\n", t_va(3, h, b, l, q, n, o, 1, h, b, l, q, n, o, 2, h, b, l, q, n, o, 3));
   }
+  { X1 a = {3.25L}; a = x1(a, 4); X2 b = {{{1.5L}}}; X3 c = {2.5L}; X4 d; d.w[0] = 7; d.w[1] = 8; X5 e = {4.5L}; X6 f = {5.5L};
+    d = x4(d, 3); printf("%Lg %Lg %Lg %ld %ld %Lg %Lg\n", a.l, x2(b).in[0].l, x3(2, c).l, d.w[0], d.w[1], x5(e).l, x6(f).l);
+    printf("%Lg %Lg\n", x1p(x1, a).l, x1v(3, a, 1, x1(a, 1), 2, a, 3).l);
+    struct flex g; g.x = 5; struct flexc i, j; i.n = 2; j.n = 40; printf("%d %ld\n", fl(g, 6).x, flc(i, j).n);
+  }
   return 0; }

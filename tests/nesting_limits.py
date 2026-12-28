@@ -217,6 +217,68 @@ CASES = [
     ("statements and operators share one budget", statements_and_chain, 288, 289),
     ("stacked operator chains share one budget", stacked_chains, 388, 389),
 ]
+# Siblings inside one expression stand beside each other, so their number is not nesting.
+def stmt_expr(statement):
+    def gen(n):
+        return ("int a, b, s; void h(int);\nvoid g(void) { int r = ({ " + statement * n + "s; }); (void)r; }\n")
+    return gen
+
+
+def literal_members(n):
+    return ("struct c { int a; };\nvoid g(struct c c, struct c *p) { int *q = (int[]){ "
+            + ", ".join(f"c.a+{i}, p->a" for i in range(n)) + " }; (void)q; }\n")
+
+
+def wide_operands(n):
+    sum_ = "+".join(["a"] * n)
+    return (f"int p[8];\nvoid g(int a, int x) {{ int s; p[{sum_}] = {sum_}; s = x ? {sum_} : {sum_};"
+            f" s += x ? {sum_} : 0; (void)s; }}\n")
+
+
+def index_under_subscripts(n):
+    """A deep index followed by a long run of subscripts: the deeper of the two counts, and neither may crash."""
+    return ("void g(int a) { extern int p" + "[1]" * n + "; (void)p[" + "+".join(["a"] * n) + "]" + "[0]" * (n - 1) + "; }\n")
+
+
+def macro_arguments(n):
+    return "#define f(x) x\nint v = " + "f(" * n + "1" + ")" * n + ";\n"
+
+
+def type_chain(n):
+    return "typedef int A0;\n" + "".join(f"typedef A{i} A{i + 1}[1];\n" for i in range(n))
+
+
+def deep_designator(n):
+    return type_chain(n) + f"A{n} a = {{ {'[0]' * n} = 1 }};\n"
+
+
+def deep_struct_by_value(n):
+    return ("typedef struct { int x; } A0;\n" + "".join(f"typedef struct {{ A{i} m; }} A{i + 1};\n" for i in range(n))
+            + f"A{n} f(A{n} a) {{ return a; }}\n")
+
+
+def repeated_union(n):
+    """Each level holds the one below twice: classifying it for a call must not take exponential time."""
+    return ("typedef int U0;\n" + "".join(f"typedef union {{ U{i} a; U{i} b; }} U{i + 1};\n" for i in range(n))
+            + f"U{n} f(U{n} a) {{ return a; }}\n")
+
+
+def flexible_by_value(n):
+    """A struct with a flexible array member, or with a great many empty elements, passed and returned."""
+    return ("struct e {}; struct l { int x; double z[]; }; struct m { int x; struct e z[4000000000u]; };\n"
+            "struct l f(struct l a) { return a; }\nstruct m g(struct m a) { return a; }\n")
+
+
+# (name, source, exit codes allowed): adversarial sizes that once exhausted memory or the stack, or never ended
+HOSTILE = [
+    ("deep index under subscripts", index_under_subscripts(370), (0, 1)),
+    ("macro arguments 100000 deep", macro_arguments(100000), (1,)),
+    ("designator through 60000 array types", deep_designator(60000), (1,)),
+    ("struct 100000 types deep by value", deep_struct_by_value(100000), (0, 1)),
+    ("union repeated at 40 levels by value", repeated_union(40), (0, 1)),
+    ("flexible and empty-element arrays by value", flexible_by_value(0), (0,)),
+]
+
 UNLIMITED = [
     # (name, generator, depth that must compile): no refusal below this depth; checked for crashes only
     ("binary operator chain", binary_left, 20000),
@@ -225,6 +287,11 @@ UNLIMITED = [
     ("consecutive case labels", case_labels, 20000),        # C11 minimum: 1023 case labels
     ("sibling operator chains", sibling_groups, 370),
     ("sibling call arguments", sibling_args, 2000),
+    ("if statements in a statement expression", stmt_expr("if (a<b) s++; "), 5000),
+    ("assignments in a statement expression", stmt_expr("s += a+b; "), 5000),
+    ("calls in a statement expression", stmt_expr("h(s+1); "), 5000),
+    ("member chains in a compound literal", literal_members, 2000),
+    ("wide operands of one assignment", wide_operands, 250),
 ]
 EXCESSIVE = 20000
 
@@ -268,6 +335,13 @@ def main():
                     bad(label, f"depth {must_ok} should compile, got exit {rc}: {err[:120]}")
                 else:
                     ok(f"{label}: depth {must_ok} compiles")
+            for name, src, allowed in HOSTILE:
+                label = f"{name} {opt}"
+                rc, err = compile_one(src, opt, d)
+                if rc not in allowed:
+                    bad(label, f"expected exit in {allowed}, got exit {rc}: {err[:120]}")
+                else:
+                    ok(f"{label}: exit {rc}")
             # malformed nesting: unbalanced input is a diagnostic, not a crash
             for label, src in [
                 ("unbalanced parentheses", fn("int x = ((((1)); (void)x;")),

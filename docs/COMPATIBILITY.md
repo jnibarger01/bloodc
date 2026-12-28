@@ -119,6 +119,9 @@ evidence of conformance.
 
 ## Known differences between Clang and GCC
 
+A structure with a flexible array member, passed or returned by value, goes in memory as with Clang. GCC passes a
+small one in registers, so such a call does not work across a BloodC and GCC object boundary.
+
 Both are references here. Where they disagree, BloodC follows Clang, except as noted:
 
 - A struct whose first eight bytes are padding is passed differently, so the two cannot call each

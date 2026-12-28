@@ -272,21 +272,16 @@ pub fn Cc.convertible(c: Cc, n: u32, ty: u32) fails { CErr } {
     if !f.is_scalar() || !t.is_scalar() || (f.k is .Ptr && t.is_flt()) || (t.k is .Ptr && f.is_flt()) { fail c.err("incompatible types in conversion") }
 }
 
-// Operator chains and compound assignments charge the shared nesting budget (Cc.nest, see NEST_LIMIT). The units held
-// for one outermost expression are those on its deepest path, because lowering's stack follows that path: a chain
-// nested in another's operand adds to it, while the other operands of an operator (and the other arguments of a call)
-// stand beside it. They are released when the outermost expression ends.
-fn Cc.chain_enter(mut c: Cc) {
-    if c.chain_depth == 0 { c.chain_added = 0 }
-    c.chain_depth += 1
-}
+// Operator chains and compound assignments charge the shared nesting budget (Cc.nest, see NEST_LIMIT). The units
+// charged for an expression are those on its deepest path, because lowering's stack follows that path: a chain nested
+// in another's operand adds to it, while siblings (the other operands of an operator, the other arguments of a call,
+// the other statements and initializers inside an expression) stand beside it. So a chain releases its units when it
+// ends, and the high-water mark keeps its depth for the chain around it, which measures it as an operand.
+fn Cc.chain_enter(mut c: Cc) -> u32 { c.chain_added }
 
-fn Cc.chain_leave(mut c: Cc) {
-    c.chain_depth -= 1
-    if c.chain_depth == 0 {
-        c.nest -= c.chain_added
-        c.chain_added = 0
-    }
+fn Cc.chain_leave(mut c: Cc, mark: u32) {
+    c.nest -= c.chain_added - mark
+    c.chain_added = mark
 }
 
 // Adds `n` units to the budget for the chain being parsed, and refuses past the limit.
@@ -335,8 +330,7 @@ fn Cc.chain_one(mut c: Cc, l: u32) fails { CErr } {
 }
 
 pub fn Cc.expr(mut c: Cc) -> u32 fails { CErr } {
-    c.chain_enter()
-    let base = c.chain_added
+    let base = c.chain_enter()
     let at = c.nest
     let outer = c.parse_start()
     let n = c.assign_expr()?
@@ -358,7 +352,7 @@ pub fn Cc.expr(mut c: Cc) -> u32 fails { CErr } {
         c.chain_step(mark, n)?
         deepest = c.chain_added - base
     }
-    c.chain_leave()
+    c.chain_leave(base)
     n
 }
 
@@ -414,10 +408,10 @@ fn Cc.assign_expr_body(mut c: Cc) -> u32 fails { CErr } {
             c.pos += 1
             // A compound level lowers to several nested steps, each deeper than a plain assignment's, and the
             // lowering walks the chain without a bound of its own. Each compound level therefore costs four units.
-            c.chain_enter()
+            let mark = c.chain_enter()
             c.chain_units(4)?
             let r = c.assign_expr()?
-            c.chain_leave()
+            c.chain_leave(mark)
             return c.compound(l, k, r, false)?
         }
     }
@@ -498,8 +492,7 @@ priv fn bin_op(id: u32) -> BinOp {
 }
 
 priv fn Cc.binary(mut c: Cc, min: u32) -> u32 fails { CErr } {
-    c.chain_enter()
-    let base = c.chain_added
+    let base = c.chain_enter()
     let at = c.nest
     let outer = c.parse_start()
     let l = c.cast_expr()?
@@ -535,7 +528,7 @@ priv fn Cc.binary(mut c: Cc, min: u32) -> u32 fails { CErr } {
         c.chain_step(mark, l)?
         left = c.chain_added - base
     }
-    c.chain_leave()
+    c.chain_leave(base)
     l
 }
 
@@ -680,8 +673,7 @@ priv fn Cc.member(mut c: Cc, s: u32, name: u32) -> u32 fails { CErr } {
 }
 
 priv fn Cc.postfix(mut c: Cc) -> u32 fails { CErr } {
-    c.chain_enter()
-    let base = c.chain_added
+    let base = c.chain_enter()
     let at = c.nest
     let outer = c.parse_start()
     let n = c.primary()?
@@ -691,7 +683,14 @@ priv fn Cc.postfix(mut c: Cc) -> u32 fails { CErr } {
     }
     loop {
         if c.eat(P_LBRACK) {
+            // The index stands beside what is subscripted.
+            let left = c.chain_added - base
+            c.set_chain(base, 0)
+            let start = c.nest
+            let before = c.parse_start()
             let i = c.expr()?
+            let right = c.depth_since(start, before, 3)
+            c.set_chain(base, if right > left { right } else { left })
             c.want(P_RBRACK)?
             let mark = c.nodes.len()
             let p = c.bin(.Add, n, i)?
@@ -713,7 +712,7 @@ priv fn Cc.postfix(mut c: Cc) -> u32 fails { CErr } {
             c.chain_step(mark, n)?
         } else { break }
     }
-    c.chain_leave()
+    c.chain_leave(base)
     n
 }
 
