@@ -105,7 +105,8 @@ These constructs build no deep tree, so their depth is not limited by the budget
 designator is type-checked: a subscript applies only to an array, and a constant index must be below the array's
 length (a flexible array, length 0, takes any index that fits in 32 bits). `a[0][0]` on `int a[1]` and `a[2]` on
 `int a[2]` are refused with a diagnostic. A negative index (`a[-1]`) is refused as out of range, though clang accepts it.
-A product that would overflow the 64-bit offset is refused with the same diagnostic, not a trap. The valid nested designators are covered by `tests/c/offsetof_designators.c`,
+A sum or product that would overflow the 64-bit offset is refused with the same diagnostic, not a trap. Object sizes
+above 2^56 bytes are refused (`array is too large`, `struct is too large`), so no size computation can overflow. The valid nested designators are covered by `tests/c/offsetof_designators.c`,
 whose output matches clang. The refusals are `tests/c/bad_offsetof_scalar.c` and `tests/c/bad_offsetof_range.c`.
 
 - Binary operator chains on integer constants (`1+1+...`): the test checks 20,000 terms. A probe accepted 1,000,000.

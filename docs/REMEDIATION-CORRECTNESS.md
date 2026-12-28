@@ -370,7 +370,7 @@ documentation items were applied: this record, the offsetof entry above, the KiB
 docs/LIMITS.md, and the superseded round 12 figure.
 
 **Round 16 (Phase 1 of the final remediation, batch on top of `e67b4a8`).** The eight installer findings from the
-round 15 reviews are each fixed with a regression case in `tests/install_test.sh` (now 40 cases): the dry run predicts
+round 15 reviews are each fixed with a regression case in `tests/install_test.sh` (now 44 cases): the dry run predicts
 the link removal; an unexpected file keeps its version manifest and is reported; dangling and staging entries are
 reported; a removal failure is reported with a non-zero exit; a checksum failure is reported as such; a link whose
 version is `.` or `..` is not treated as bloodc's; an unreadable link is reported as unreadable; and a failed

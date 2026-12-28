@@ -379,5 +379,41 @@ if [ "$src" -eq 0 ] && grep -q "unreadable link" "$T/s" && [ "$vrc" -ne 0 ] && g
     ok "an unsearchable bin keeps every version and is reported as unreadable"
 else bad "unsearchable bin" "status: $(cat "$T/s") verify: $(cat "$T/v") uninstall: $(cat "$T/u")"; fi
 
+# 42. An unsearchable prefix hides the link: status and verify say unreadable, and uninstall keeps every version and fails.
+fresh unsearchable_prefix
+P="$d/prefix"; fake_bin "$d/nb" 0.3.0
+inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+chmod 000 "$P"
+inst --prefix "$P" status >"$T/s" 2>&1; src=$?
+inst --prefix "$P" verify >"$T/v" 2>&1; vrc=$?
+inst --prefix "$P" uninstall >"$T/u" 2>&1; urc=$?
+chmod 755 "$P"
+if [ "$src" -eq 0 ] && grep -q "unreadable link" "$T/s" && [ "$vrc" -ne 0 ] && grep -q "could not read" "$T/v" \
+   && [ "$urc" -ne 0 ] && [ -f "$P/lib/bloodc/0.3.0/bin/bloodc" ] && [ -L "$P/bin/bloodc" ]; then
+    ok "an unsearchable prefix is reported as unreadable and keeps the install"
+else bad "unsearchable prefix" "status: $(cat "$T/s") verify: $(cat "$T/v") uninstall rc=$urc: $(cat "$T/u")"; fi
+
+# 43. A version directory that cannot be searched is kept whole: uninstall fails, and no file, manifest or link goes.
+fresh unsearchable_version
+P="$d/prefix"; fake_bin "$d/nb" 0.3.0
+inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+chmod 000 "$P/lib/bloodc/0.3.0/share/doc/bloodc"
+inst --prefix "$P" uninstall >"$T/u" 2>&1; urc=$?
+inst --prefix "$P" status >"$T/s" 2>&1
+chmod 755 "$P/lib/bloodc/0.3.0/share/doc/bloodc"
+if [ "$urc" -ne 0 ] && grep -q "cannot be searched" "$T/u" && [ -f "$P/lib/bloodc/0.3.0/MANIFEST" ] \
+   && [ -f "$P/lib/bloodc/0.3.0/bin/bloodc" ] && [ -L "$P/bin/bloodc" ] && grep -q "cannot search" "$T/s"; then
+    ok "an unsearchable version directory is kept whole and uninstall fails"
+else bad "unsearchable version" "uninstall rc=$urc: $(cat "$T/u") status: $(cat "$T/s")"; fi
+
+# 44. A dry run predicts the removal of lib/bloodc/previous, which the real run then removes.
+fresh dry_previous
+P="$d/prefix"; fake_bin "$d/nb" 1.0.0; fake_bin "$d/nb2" 2.0.0
+inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+inst --bin "$d/nb2" --prefix "$P" install >/dev/null 2>&1
+inst --dry-run --prefix "$P" uninstall >"$T/o" 2>&1
+if grep -q "would remove $P/lib/bloodc/previous" "$T/o"; then ok "the dry run predicts the removal of previous"
+else bad "dry run previous" "$(cat "$T/o")"; fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

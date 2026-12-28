@@ -49,13 +49,14 @@ with `--destdir` works after it is moved.
   prefix are never touched, and directories are removed only when they are empty. A file bloodc did not install
   inside a version (for example `notes.txt`), a dangling entry in `lib/bloodc`, and an interrupted-install directory
   are each listed and kept, and the manifest of a version that keeps such a file is kept too. A dry run reports the
-  same things, and prints "would remove" for each file it would remove. One known exception: a dry run does not
-  predict the removal of `lib/bloodc/previous`, which the real run removes (see docs/FUTURE-BACKLOG.md). If a file cannot be removed, uninstall reports
+  same things, and prints "would remove" for each file it would remove, including `lib/bloodc/previous`. If a file cannot be removed, uninstall reports
   it, finishes what it can, and exits non-zero.
 - **status** prints the active version, the earlier version, and each installed version with whether its files match.
   A link it cannot read is reported as unreadable, and a checksum that cannot be computed is reported as such, not as a change.
 - **verify** checks the active version against its manifest and runs it. It exits non-zero if either fails, and says
-  which of the three happened: an unreadable link, a checksum failure, or a changed version.
+  which of the three happened: an unreadable link, a checksum failure, or a changed version. A directory the installer
+  must read that cannot be searched (a library directory, a version directory or its `bin`, `share` or `doc` directories, or
+  any directory on the way to the link) is reported as such, and nothing under it is removed or assumed absent.
 
 ## Safety
 
@@ -88,7 +89,7 @@ with `--destdir` works after it is moved.
   `status` shows that it is not active.
 - If a changed file of the active version is kept, uninstall keeps the link too, and `verify` reports the change.
 - If uninstall cannot read the link, it keeps the link and removes no version at all, because the link might point at
-  one of them. A version directory with a file the manifest does not list keeps its manifest and reports that file.
+  one of them, and it exits non-zero. A version directory that cannot be searched is kept whole, and uninstall exits non-zero. A version directory with a file the manifest does not list keeps its manifest and reports that file.
 - An interrupted install or rollback leaves the record and the link out of step. `status` reports the pending swap,
   and the next rollback completes it. A rerun of install completes an interrupted install.
 - The installer does not install the C runtime or the system toolchain. The compiler calls `clang` for
@@ -99,7 +100,7 @@ with `--destdir` works after it is moved.
 
 ## Tests
 
-`tests/install_test.sh build/bloodc` runs 40 cases in temporary directories: a fresh install, reinstalling, an
+`tests/install_test.sh build/bloodc` runs 44 cases in temporary directories: a fresh install, reinstalling, an
 upgrade, rollback in both directions, rollback that refuses a changed or missing version, an unowned `bin/bloodc`
 with and without `--force` (including a directory planted at the aside name, and a failed move-aside that writes no
 record), uninstall that keeps changed files and never follows a link, `DESTDIR`, dry run, a relative prefix, a signal during

@@ -12,7 +12,7 @@ pub fn Cc.str_obj(mut c: Cc, id: u32) -> u32 {
     let el = c.str_ty[id.to_u64()]
     let w = c.size(el)
     let n = c.strs[id.to_u64()].len() + w
-    let ty = c.array(el, n / w)
+    let ty = c.array_raw(el, n / w)
     let k = c.nanon
     c.nanon += 1
     let sym = c.new_sym(".str.${k}", .Inline, false)
@@ -41,7 +41,7 @@ priv fn Cc.auto_init(mut c: Cc, o: u32) -> u32 fails { CErr } {
     let its: Vec<Item> = []
     let n = c.init(ty, 0, NOMEM, mut its)?
     if c.k(ty) is .Arr && c.ty(ty).n == OPEN {
-        ty = c.array(c.ty(ty).base, n)
+        ty = c.array(c.ty(ty).base, n)?
         c.objs[o.to_u64()].ty = ty
         c.objs[o.to_u64()].loc = c.f.slot(c.size(ty), c.ty(ty).align)
     }
@@ -57,7 +57,7 @@ pub fn Cc.compound_literal(mut c: Cc, ty0: u32) -> u32 fails { CErr } {
     if c.depth == 0 || c.in_static {
         let its: Vec<Item> = []
         let n = c.init(ty, 0, NOMEM, mut its)?
-        if c.k(ty) is .Arr && c.ty(ty).n == OPEN { ty = c.array(c.ty(ty).base, n) }
+        if c.k(ty) is .Arr && c.ty(ty).n == OPEN { ty = c.array(c.ty(ty).base, n)? }
         let k = c.nanon
         c.nanon += 1
         let sym = c.new_sym(".lit.${k}", .Internal, false)
@@ -245,14 +245,14 @@ priv fn Cc.define_static(mut c: Cc, o: u32) fails { CErr } {
     c.in_static = true
     let n = c.init(c.objs[i].ty, 0, NOMEM, mut its)?
     c.in_static = false
-    if c.k(c.objs[i].ty) is .Arr && !c.ty(c.objs[i].ty).done { let e = c.ty(c.objs[i].ty).base; c.objs[i].ty = c.array(e, n) }
+    if c.k(c.objs[i].ty) is .Arr && !c.ty(c.objs[i].ty).done { let e = c.ty(c.objs[i].ty).base; c.objs[i].ty = c.array(e, n)? }
     let t = c.ty(c.objs[i].ty)
     c.objs[i].defined = true
     c.static_data(c.objs[i].sym, t.size, if c.objs[i].align > t.align { c.objs[i].align } else { t.align }, its, false)?
 }
 priv fn Cc.zero_static(mut c: Cc, o: u32) fails { CErr } {
     let i = o.to_u64()
-    if c.k(c.objs[i].ty) is .Arr && !c.ty(c.objs[i].ty).done { let e = c.ty(c.objs[i].ty).base; c.objs[i].ty = c.array(e, 1) }
+    if c.k(c.objs[i].ty) is .Arr && !c.ty(c.objs[i].ty).done { let e = c.ty(c.objs[i].ty).base; c.objs[i].ty = c.array(e, 1)? }
     let t = c.ty(c.objs[i].ty)
     if !t.done { fail c.err("variable has incomplete type") }
     c.objs[i].defined = true

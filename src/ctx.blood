@@ -164,7 +164,10 @@ priv fn Cc.make_va_list(mut c: Cc) -> u32 {
     for m in [Mem { name: 0, ty: TY_UINT, off: 0 }, Mem { name: 0, ty: TY_UINT, off: 4 }, Mem { name: 0, ty: p, off: 8 }, Mem { name: 0, ty: p, off: 16 }] { c.mems.push(m) }
     c.types.push(Ty { k: .Struct, size: 24, align: 8, m0, mn: 4 })
     let _ = s
-    c.array((c.types.len() - 1).to_u32(), 1)
+    // A fixed 24-byte array of the structure just added: it cannot exceed MAX_OBJECT, so it is built directly.
+    let sb = (c.types.len() - 1).to_u32()
+    c.types.push(Ty { k: .Arr, size: 24, align: 8, base: sb, n: 1, done: true })
+    (c.types.len() - 1).to_u32()
 }
 
 /// The type `id`. A variant reads its layout from the original, which may have been completed
@@ -203,7 +206,7 @@ pub fn Cc.make_variant(mut c: Cc, id: u32, vol: bool, cst: bool, atm: bool, al: 
     if t.k is .Arr && al == 0 {
         let b = c.make_variant(t.base, vol, cst, atm, 0)
         t.base = b
-        if t.vsize == 0 { return c.array(b, t.n) }
+        if t.vsize == 0 { return c.array_raw(b, t.n) }
         c.types.push(t)
         return (c.types.len() - 1).to_u32()
     }
@@ -244,13 +247,24 @@ pub fn Cc.vla(mut c: Cc, base: u32, size: u32) -> u32 {
     c.types.push(Ty { k: .Arr, size: 0, align: c.ty(base).align, base, n: OPEN, vsize: size + 1 })
     (c.types.len() - 1).to_u32()
 }
-/// An array of `n` elements; `OPEN` elements means the bound is not known yet.
-pub fn Cc.array(mut c: Cc, base: u32, n: u64) -> u32 {
+/// An array of `n` elements; `OPEN` elements means the bound is not known yet. A size over MAX_OBJECT is refused,
+/// so no size, and no sum of sizes, can overflow u64.
+pub fn Cc.array(mut c: Cc, base: u32, n: u64) -> u32 fails { CErr } {
+    let b = c.ty(base)
+    if n != OPEN && b.size != 0 && n > MAX_OBJECT / b.size { fail c.err("array is too large") }
+    c.types.push(Ty { k: .Arr, size: if n == OPEN { 0 } else { b.size * n }, align: b.align, base, n, done: n != OPEN })
+    (c.types.len() - 1).to_u32()
+}
+/// `c.array` without the size check, for a type whose size is already known to be within MAX_OBJECT (a copy of one,
+/// or an element of a string literal). The caller must uphold that.
+pub fn Cc.array_raw(mut c: Cc, base: u32, n: u64) -> u32 {
     let b = c.ty(base)
     c.types.push(Ty { k: .Arr, size: if n == OPEN { 0 } else { b.size * n }, align: b.align, base, n, done: n != OPEN })
     (c.types.len() - 1).to_u32()
 }
 pub const OPEN: u64 = 0xffff_ffff_ffff_ffff
+/// The largest object the compiler lays out (2^56 bytes). Every size stays far below u64 range.
+pub const MAX_OBJECT: u64 = 0x0100_0000_0000_0000
 
 pub fn Ty.is_int(t: Ty) -> bool { t.k is .Int | .Bool }
 pub fn Ty.is_flt(t: Ty) -> bool { t.k is .F32 | .F64 | .F80 }

@@ -831,6 +831,7 @@ priv fn Cc.builtin(mut c: Cc, nm: str) -> u32 fails { CErr } {
             if !dot || c.eat(P_DOT) {
                 let m = c.name()?
                 let .Some(f) = c.find_mem(ty, m) else { fail c.err("no such member in offsetof") }
+                if f.off > 0xFFFF_FFFF_FFFF_FFFF - off { fail c.err("offsetof subscript is out of range") }
                 off += f.off
                 ty = c.mems[f.mem.to_u64()].ty
             } else if c.eat(P_LBRACK) {

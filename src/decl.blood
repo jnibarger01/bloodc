@@ -389,6 +389,8 @@ priv fn Cc.struct_spec_body(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
     let bits: u64 = 0
     let size: u64 = 0
     for i in 0..ms.len() {
+        // Each member adds at most MAX_OBJECT, so the running size stays far below u64 range.
+        if size > MAX_OBJECT { fail c.err("struct is too large") }
         let t = c.ty(ms[i].ty)
         let al = if packed || packs[i] { 1 } else { t.align }
         if aligns[i] > al { al = aligns[i] }
@@ -480,6 +482,7 @@ priv fn Cc.struct_spec_body(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
     c.types[at].m0 = m0
     c.types[at].mn = c.mems.len().to_u32() - m0
     c.types[at].align = align
+    if size > MAX_OBJECT { fail c.err("struct is too large") }
     c.types[at].size = align_up(size, align)
     c.types[at].done = true
     c.at_packed = sp
@@ -621,7 +624,7 @@ priv fn Cc.suffix_body(mut c: Cc, ty: u32, param: bool) -> u32 fails { CErr } {
             c.vla_code.push(set)
             return c.vla(el, so)
         }
-        return c.array(el, n)
+        return c.array(el, n)?
     }
     if !c.eat(P_LPAREN) { return ty }
     if c.k(ty) is .Func | .Arr { fail c.err("function returns a function or array") }

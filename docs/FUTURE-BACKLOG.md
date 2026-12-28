@@ -17,14 +17,6 @@ a passing candidate. Each one is recorded here for a later release.
   A symlinked `MANIFEST` is followed by the checksum check and reported as "changed"; nothing is removed. A manifest
   line with a checksum and no path is skipped silently by uninstall. A plain file at the link's name is ignored by
   uninstall (status does report it). None of these removes a file it does not own.
-- **Dry-run prediction of `previous` (low, Reviewer B).** `uninstall --dry-run` does not print "would remove" for
-  `lib/bloodc/previous`, although the real run removes it. Cause: the record check runs after the bin paths it tests
-  still exist during a dry run.
-- **Install checksum wording for a version's binary (low, Reviewer B).** Install now distinguishes a checksum failure
-  from different contents when the manifest is read; a binary that cannot be checksummed during the compare reports
-  the checksum error, and the wording of the first check is unchanged. Refusing is still safe.
-- **Missing `bin/bloodc` wording (low, Reviewer B).** `verify` and `status` report a version whose binary is missing as
-  "changed". The wording is misleading; nothing is removed.
 - **Uninstall and the record path (low, Reviewer B).** Uninstall does not refuse a `previous` record path that is a
   link or not a regular file, so it removes the link and not its target. The target is kept. Install and rollback
   refuse this case.
