@@ -443,3 +443,13 @@ Found while fixing these, also in the released compiler: a tagged or typedef'd s
 inside another (`struct outer { struct inner { int a; }; int x; };`) became an anonymous member, as if
 `-fms-extensions` were given, so the outer one had another size than with GCC and Clang
 (`tests/c/anon_member.c`).
+
+## Round 21: review of `a49bfac` (2026-12-28)
+
+The review found the six fixes of round 20 mostly holding, and blocked on one defect the third of them introduced.
+
+- **Wrong calling convention** for some unions of a `long double` with other members: the new loop merged all members
+  into one result, and with x87 the order matters. Each aggregate is now classed on its own, in declaration order
+  (`x7` to `x11` in `tests/c/abi.h`).
+- **Stack overflow** on types stacked thousands deep through typedefs: a declared type now has at most 2048
+  derivations (docs/LIMITS.md). The released compiler crashed on these too, at other depths.

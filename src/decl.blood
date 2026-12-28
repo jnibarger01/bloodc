@@ -517,6 +517,8 @@ pub fn Cc.declarator(mut c: Cc, from: u32) -> Dcl fails { CErr } {
     c.down(1)
     let d = c.declarator_body(from)?
     c.nest -= 1
+    // Comparing, qualifying and lowering a type recurse over it, and typedefs stack derivations without limit.
+    if c.ty(d.ty).deep > TYPE_LIMIT { fail c.err("type is nested too deeply") }
     d
 }
 
@@ -670,8 +672,9 @@ priv fn Cc.suffix_body(mut c: Cc, ty: u32, param: bool) -> u32 fails { CErr } {
         c.want(P_RPAREN)?
     }
     let m0 = c.prms.len().to_u32()
-    for p in ps { c.prms.push(p) }
-    c.types.push(Ty { k: .Func, size: 1, align: 1, base: ty, m0, mn: ps.len().to_u32(), variadic, noproto, vset })
+    let deep = c.ty(ty).deep
+    for p in ps { deep = std.num.max(deep, c.ty(p.ty).deep); c.prms.push(p) }
+    c.types.push(Ty { k: .Func, size: 1, align: 1, base: ty, m0, mn: ps.len().to_u32(), variadic, noproto, vset, deep: deep + 1 })
     (c.types.len() - 1).to_u32()
 }
 

@@ -9,4 +9,10 @@ typedef union { long double l; long w[2]; } X4; typedef union { long double l; c
 /* A flexible array member sends the whole structure to memory. */
 struct flex { int x; double z[]; }; struct flexc { long n; char c[]; };
 X1 x1(X1, int); X2 x2(X2); X3 x3(int, X3); X4 x4(X4, int); X5 x5(X5); X6 x6(X6); X1 x1p(X1 (*)(X1, int), X1);
+/* With x87 the merge depends on member order: a long double first and then a double is memory, the other way round
+   is two integer registers. Each nested union is merged on its own first. */
+typedef union { long double l; double d; long w[2]; } X7; typedef union { long double l; double d[2]; long w[2]; } X8;
+typedef union { union { long double l; double d; } in; long w[2]; } X9; typedef union { long w[2]; double d; long double l; } X10;
+typedef union { long w[2]; union { double d; long double l; } in; } X11;
+X7 x7(X7, long); X8 x8(X8, long); X9 x9(X9, long); X10 x10(X10, long); X11 x11(X11, long);
 struct flex fl(struct flex, int); struct flexc flc(struct flexc, struct flexc); X1 x1v(int, ...);

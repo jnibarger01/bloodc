@@ -24,6 +24,8 @@ pub struct Ty {
     vsize: u32 = 0,
     /// For a function type: the `vsets` entry that sizes its variably-modified parameters.
     vset: u32 = 0, tag: u32 = 0,
+    /// How many pointer, array and function derivations lead to this type from one that has none.
+    deep: u32 = 0,
 }
 @derive(Copy)
 /// A bit-field starts `bit` bits into the unit at `off`. One in a packed struct may straddle units, so
@@ -161,6 +163,9 @@ pub fn Cc.warn(mut c: Cc, kind: str, msg: str) {
 // costs 1. A parenthesis costs 3 and a unary operator 2. An operator-chain node costs 2 (lowering uses about 10 KB
 // per tree level). A subscript level costs about 8. A compound assignment level costs 5. Nested levels of every kind share this budget, so their stack costs add to one bounded total.
 pub const NEST_LIMIT: u32 = 780
+/// The most pointer, array and function derivations a declared type may stack, typedefs included. C11 asks for 12.
+/// Each costs a few hundred bytes of stack in the functions that walk types.
+pub const TYPE_LIMIT: u32 = 2048
 
 /// Spends `n` units of the nesting budget and keeps the high-water mark that `Cc.depth_since` reads.
 pub fn Cc.down(mut c: Cc, n: u32) {
@@ -206,7 +211,7 @@ pub fn Cc.unvol(c: Cc, id: u32) -> u32 { let t = c.types[id.to_u64()]; if t.vari
 
 pub fn Cc.ptr(mut c: Cc, base: u32) -> u32 {
     if c.ptrs.get_view(base) is .Some(p) { return p.to_owned() }
-    c.types.push(Ty { k: .Ptr, size: 8, align: 8, base })
+    c.types.push(Ty { k: .Ptr, size: 8, align: 8, base, deep: c.ty(base).deep + 1 })
     let id = (c.types.len() - 1).to_u32()
     c.ptrs.insert(base, id)
     id
@@ -258,7 +263,7 @@ pub fn Cc.same(c: Cc, a: u32, b: u32) -> bool {
 }
 /// An array whose size is known only at run time; `size` is the object that holds it.
 pub fn Cc.vla(mut c: Cc, base: u32, size: u32) -> u32 {
-    c.types.push(Ty { k: .Arr, size: 0, align: c.ty(base).align, base, n: OPEN, vsize: size + 1 })
+    c.types.push(Ty { k: .Arr, size: 0, align: c.ty(base).align, base, n: OPEN, vsize: size + 1, deep: c.ty(base).deep + 1 })
     (c.types.len() - 1).to_u32()
 }
 /// An array of `n` elements; `OPEN` elements means the bound is not known yet. A size over MAX_OBJECT is refused,
@@ -266,14 +271,14 @@ pub fn Cc.vla(mut c: Cc, base: u32, size: u32) -> u32 {
 pub fn Cc.array(mut c: Cc, base: u32, n: u64) -> u32 fails { CErr } {
     let b = c.ty(base)
     if n != OPEN && b.size != 0 && n > MAX_OBJECT / b.size { fail c.err("array is too large") }
-    c.types.push(Ty { k: .Arr, size: if n == OPEN { 0 } else { b.size * n }, align: b.align, base, n, done: n != OPEN })
+    c.types.push(Ty { k: .Arr, size: if n == OPEN { 0 } else { b.size * n }, align: b.align, base, n, done: n != OPEN, deep: b.deep + 1 })
     (c.types.len() - 1).to_u32()
 }
 /// `c.array` without the size check, for a type whose size is already known to be within MAX_OBJECT (a copy of one,
 /// or an element of a string literal). The caller must uphold that.
 pub fn Cc.array_raw(mut c: Cc, base: u32, n: u64) -> u32 {
     let b = c.ty(base)
-    c.types.push(Ty { k: .Arr, size: if n == OPEN { 0 } else { b.size * n }, align: b.align, base, n, done: n != OPEN })
+    c.types.push(Ty { k: .Arr, size: if n == OPEN { 0 } else { b.size * n }, align: b.align, base, n, done: n != OPEN, deep: b.deep + 1 })
     (c.types.len() - 1).to_u32()
 }
 pub const OPEN: u64 = 0xffff_ffff_ffff_ffff

@@ -269,6 +269,24 @@ def flexible_by_value(n):
             "struct l f(struct l a) { return a; }\nstruct m g(struct m a) { return a; }\n")
 
 
+def typedef_chains(step, n, use):
+    """Two separate chains of `n` typedefs, so that comparing their ends walks every level."""
+    chains = "".join(f"typedef int {c}0;\n" + "".join(step(c, i) for i in range(n)) for c in "AB")
+    return chains + use(f"A{n}", f"B{n}")
+
+
+def pointer_step(c, i):
+    return f"typedef {c}{i} *{c}{i + 1};\n"
+
+
+def function_step(c, i):
+    return f"typedef {c}{i} (*{c}{i + 1})(void);\n"
+
+
+def array_step(c, i):
+    return f"typedef {c}{i} {c}{i + 1}[1];\n"
+
+
 # (name, source, exit codes allowed): adversarial sizes that once exhausted memory or the stack, or never ended
 HOSTILE = [
     ("deep index under subscripts", index_under_subscripts(370), (0, 1)),
@@ -277,6 +295,14 @@ HOSTILE = [
     ("struct 100000 types deep by value", deep_struct_by_value(100000), (0, 1)),
     ("union repeated at 40 levels by value", repeated_union(40), (0, 1)),
     ("flexible and empty-element arrays by value", flexible_by_value(0), (0,)),
+    # The most derivations a type may have is 2048; comparing two such types must not exhaust the stack.
+    ("pointer types at the cap", typedef_chains(pointer_step, 2048, lambda a, b: f"extern {a} v; extern {b} v;\n"), (0,)),
+    ("pointer types past the cap", typedef_chains(pointer_step, 2049, lambda a, b: f"extern {a} v; extern {b} v;\n"), (1,)),
+    # Each level is a function and a pointer to it; `f` adds one more for itself.
+    ("function types at the cap", typedef_chains(function_step, 1023,
+     lambda a, b: f"extern {a} v; extern {b} v; void f({a} p, {b} q) {{ p = q; (void)(p == q); }}\n"), (0,)),
+    ("function types 30000 deep", typedef_chains(function_step, 30000, lambda a, b: f"extern {a} v; extern {b} v;\n"), (1,)),
+    ("qualified array types 60000 deep", typedef_chains(array_step, 60000, lambda a, b: f"const {a} v; volatile {b} w;\n"), (1,)),
 ]
 
 UNLIMITED = [

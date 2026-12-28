@@ -30,57 +30,84 @@ priv fn merge(a: Cls, b: Cls) -> Cls {
     .Sse
 }
 
-/// Classes the two eightbytes of a struct of at most 16 bytes. The walk uses a list and looks at each type once per
-/// offset, so deeply nested types and unions of repeated types cost neither stack nor exponential time.
-priv fn Cc.flat(c: Cc, ty: u32, mut cls: Vec<Cls>) {
+/// Classes the two eightbytes of a struct of at most 16 bytes, as GCC and Clang do: one aggregate at a time, member
+/// by member in declaration order, because with x87 the result of a merge depends on the order. A list stands in for
+/// recursion, and each type is classed once per offset, so deep types and unions of repeated types stay cheap.
+priv fn Cc.flat(c: Cc, ty: u32) -> (Cls, Cls) {
+    let done: Map<u64, (Cls, Cls)> = Map.new()
     let todo: Vec<(u32, u64)> = [(ty, 0)]
-    let seen: Set<u64> = Set.new()
-    while todo.len() != 0 {
-        let (ty, off) = todo[todo.len() - 1]
+    loop {
+        let (t, off) = todo[todo.len() - 1]
+        let key = t.to_u64() * 64 + off
+        if !done.contains(key) {
+            let waiting = todo.len()
+            for p in c.parts(t, off) { if !done.contains(p.0.to_u64() * 64 + p.1) { todo.push(p) } }
+            if todo.len() != waiting { continue }
+            let r = c.combine(t, off, done)
+            done.insert(key, r)
+        }
         todo.truncate(todo.len() - 1)
-        if !seen.insert(ty.to_u64() * 64 + off) { continue }
-        let t = c.ty(ty)
-        // One misaligned field of any kind sends the whole struct to memory. What counts is the type's
-        // own alignment, not one a typedef gave it: GCC and Clang 23 agree on that, Clang 18 did not.
-        let own = if t.variant { c.types[t.orig.to_u64()].align } else { t.align }
-        if off % own != 0 { cls[0] = .Mem; return }
-        match t.k {
-            .Struct | .Union => for i in t.m0..(t.m0 + t.mn) {
-                let m = c.mems[i.to_u64()]
-                if !m.is_bf { todo.push((m.ty, off + m.off)); continue }
-                // A bit-field may be misaligned and still travel in registers.
-                let first = (off + m.off) * 8 + m.bit
-                for e in first / 64..(first + m.width - 1) / 64 + 1 { if e < 2 { cls[e] = merge(cls[e], .Int) } }
-            }
-            .Arr => {
-                // A struct with a flexible array member travels in memory. Empty elements hold nothing.
-                if t.n == OPEN { cls[0] = .Mem; return }
-                let s = c.size(t.base)
-                if s != 0 { for i in 0..t.n { if off + i * s >= 16 { break }; todo.push((t.base, off + i * s)) } }
-            }
-            _ => {
-                let i = off / 8
-                if i > 1 { continue }
-                if t.k is .F80 {
-                    if i != 0 { cls[0] = .Mem; return }
-                    cls[0] = merge(cls[0], .X87)
-                    cls[1] = merge(cls[1], .X87Up)
-                    continue
-                }
-                let k: Cls = if t.is_flt() { .Sse } else { .Int }
-                cls[i] = merge(cls[i], k)
-                if t.size == 16 { cls[1] = merge(cls[1], .Int) }
-            }
+        if todo.len() == 0 { return done.lookup(key) ?? (.Mem, .None) }
+    }
+}
+/// The members and elements of an aggregate at `off` that hold data in its first 16 bytes. Bit-fields are not parts.
+priv fn Cc.parts(c: Cc, ty: u32, off: u64) -> Vec<(u32, u64)> {
+    let t = c.ty(ty)
+    let out: Vec<(u32, u64)> = []
+    if t.k is .Struct | .Union {
+        for i in t.m0..(t.m0 + t.mn) { let m = c.mems[i.to_u64()]; if !m.is_bf { out.push((m.ty, off + m.off)) } }
+    } else if t.k is .Arr && t.n != OPEN {
+        let s = c.size(t.base)
+        if s != 0 { for i in 0..t.n { if off + i * s >= 16 { break }; out.push((t.base, off + i * s)) } }
+    }
+    out
+}
+/// The classes of one type at `off`, its parts already classed in `done` (SysV 3.2.3).
+priv fn Cc.combine(c: Cc, ty: u32, off: u64, done: Map<u64, (Cls, Cls)>) -> (Cls, Cls) {
+    let t = c.ty(ty)
+    // One misaligned field of any kind sends the whole struct to memory. What counts is the type's
+    // own alignment, not one a typedef gave it: GCC and Clang 23 agree on that, Clang 18 did not.
+    let own = if t.variant { c.types[t.orig.to_u64()].align } else { t.align }
+    if off % own != 0 { return (.Mem, .None) }
+    // A struct with a flexible array member travels in memory.
+    if t.k is .Arr && t.n == OPEN { return (.Mem, .None) }
+    let cls: Vec<Cls> = [.None, .None]
+    if !(t.k is .Struct | .Union | .Arr) {
+        let i = off / 8
+        if i > 1 { return (.None, .None) }
+        if t.k is .F80 { return if i == 0 { (.X87, .X87Up) } else { (.Mem, .None) } }
+        cls[i] = if t.is_flt() { .Sse } else { .Int }
+        if t.size == 16 { cls[1] = .Int }
+        return (cls[0], cls[1])
+    }
+    if t.k is .Arr {
+        for p in c.parts(ty, off) { c.add(p, done, mut cls) }
+    } else {
+        for i in t.m0..(t.m0 + t.mn) {
+            let m = c.mems[i.to_u64()]
+            if !m.is_bf { c.add((m.ty, off + m.off), done, mut cls); continue }
+            // A bit-field may be misaligned and still travel in registers.
+            let first = (off + m.off) * 8 + m.bit
+            for e in first / 64..(first + m.width - 1) / 64 + 1 { if e < 2 { cls[e] = merge(cls[e], .Int) } }
         }
     }
+    if cls[1] is .Mem || (cls[1] is .X87Up && !(cls[0] is .X87)) { cls[0] = .Mem }
+    (cls[0], cls[1])
+}
+priv fn Cc.add(c: Cc, p: (u32, u64), done: Map<u64, (Cls, Cls)>, mut cls: Vec<Cls>) {
+    // Memory is final: nothing merged after it changes the result.
+    if cls[0] is .Mem || cls[1] is .Mem { return }
+    let r = done.lookup(p.0.to_u64() * 64 + p.1) ?? (.None, .None)
+    cls[0] = merge(cls[0], r.0)
+    cls[1] = merge(cls[1], r.1)
 }
 priv fn piece(k: Cls, left: u64) -> bcir.Ty { if !(k is .Sse) { .I64 } else if left == 4 { .F32 } else { .F64 } }
 /// How a struct of type `ty` travels in registers, if it does.
 priv fn Cc.classify(c: Cc, ty: u32) -> Pass {
     let t = c.ty(ty)
     if t.size > 16 || t.size == 0 { return .Mem }
-    let cls: Vec<Cls> = [.None, .None]
-    c.flat(ty, mut cls)
+    let (lo, hi) = c.flat(ty)
+    let cls = [lo, hi]
     if cls[0] is .Mem || cls[1] is .Mem { return .Mem }
     if cls[0] is .X87 || cls[1] is .X87Up { return if cls[0] is .X87 && cls[1] is .X87Up { .X87 } else { .Mem } }
     // An eightbyte that holds only padding takes no register.

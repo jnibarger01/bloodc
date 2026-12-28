@@ -112,6 +112,13 @@ These constructs build no deep tree, so their depth is not limited by the budget
 - Conditional inclusion (`#if` blocks nested inside one another): the test checks 1,000 levels. An earlier probe
   accepted 20,000 without a crash.
 
+## Derived types
+
+A declared type may stack 2048 pointer, array and function derivations, counted through typedefs; a function counts
+from its deepest parameter or result. C11 asks for 12. Beyond that the compiler reports
+`type is nested too deeply`, because comparing, qualifying and lowering such a type recurse over it. Structure and union
+members do not count.
+
 ## Designators, object sizes and static data
 
 `__builtin_offsetof` designators are type-checked: a subscript applies only to an array, and a member only to a struct
@@ -131,7 +138,7 @@ An initializer designator (`[i]`, `.m[i]`) must be inside the array it names; th
 | Size of one object, or of a `vector_size` type | 2^32 bytes | `array is too large`, `struct is too large`, `vector size is too large` |
 | Static data with a nonzero value, per translation unit | 256 MiB | `static data is too large` |
 | Values added by range designators (`[a ... b] =`), per translation unit | 2^26 in static storage, 2^20 in automatic storage (shared budget) | `initializer is too large` |
-| Text produced by macro replacement, per translation unit (each token counts one, plus its characters) | 2^25 | `macro expansion produces too much text` |
+| Text produced by macro replacement, per translation unit (each token counts one, plus its characters; copies of arguments that contain macro calls count too) | 2^25 | `macro expansion produces too much text` |
 
 The macro budget belongs to the built-in preprocessor; `-fpreprocessor=clang` has Clang's limits. A file at that
 budget can still make the compiler use about 2.5 GiB, the same as the expanded text written out.
