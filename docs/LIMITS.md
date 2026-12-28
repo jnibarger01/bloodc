@@ -11,12 +11,12 @@ Every nested construct spends from one budget, `NEST_LIMIT` = 780 units (`src/ct
 by the native stack each level costs, so the budget bounds the stack, not only the depth:
 
 - A statement, declarator, parenthesis, initializer or macro-argument level costs 1 unit (about 5 KB of stack).
-- A type name (the operand of a cast, `typeof`, `_Atomic` or `_Alignas`) costs 1 unit, and a cast also costs 1 for its
-  own level, so a cast chain costs 2 units per level.
+- A cast level costs 1 unit. Its type name (also the operand of `typeof`, `_Atomic` or `_Alignas`) costs 1 more while it
+  is parsed, so the boundary of a cast chain is set by the cast levels alone.
 - An operator chain (binary, comma, subscript, member access, call) costs 2 units for each tree node it builds. An
   implicit conversion wraps an operand, so it adds a node; a subscript builds an addition and a dereference. A folded
   constant builds no node, so a chain of integer constants is not limited.
-- A compound assignment level (`a += ...`) costs 4 units.
+- A compound assignment level (`a += ...`) costs 5 units: 4 for the compound chain and 1 for its assignment level.
 - A parenthesised expression costs 3 units, because the parser enters the assignment, cast and unary levels for it.
 
 The units of one operator chain stay spent while its outermost expression is parsed, because lowering walks the
@@ -50,6 +50,7 @@ expansions nested inside macro arguments.
 | Floating-point operator chain (`1.0+1.0+...`), per chain | 389 | 390 | — |
 | Comma operators on non-constant operands, per chain | 388 | 389 | — |
 | Compound assignments (`a += a += ...`), per chain | 155 | 156 | — |
+| Plain assignments (`a = a = ... 1`), per chain | 776 | 777 | — |
 | Statements and operators sharing the budget (100 nested braced `if`s, then a chain) | 288 operators | 289 | — |
 | Grouped operator chains sharing the budget (two parenthesised chains) | 387 operators | 388 | — |
 | Macro arguments nested in macro arguments | 781 | 782 | — |

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs bloodc into its own versioned directory and makes it active with a symlink. Rollback re-points the link.
-# POSIX sh; needs coreutils, sed and sha256sum.
+# POSIX sh with GNU coreutils (ln -T, mv -n, sha256sum) and sed.
 #
 # usage: tools/install.sh [--bin FILE] [--prefix DIR] [--destdir DIR] [--force] [--dry-run] ACTION
 #   install     install FILE (default build/bloodc) as the version it reports, and make that version active
@@ -57,7 +57,7 @@ LINK="$TARGET/bin/bloodc"
 LIBDIR="$TARGET/lib/bloodc"
 PREVFILE="$LIBDIR/previous"
 
-sha() { sha256sum "$1" | cut -d' ' -f1; }
+sha() { h=$(sha256sum "$1") || return 1; printf '%s\n' "${h%% *}"; }
 version_of() { "$1" --version 2>/dev/null | sed -n 's/^bloodc \([^ ]*\).*/\1/p' | head -n 1; }
 valid_version() { case "$1" in ""|.*|*/*|*[!A-Za-z0-9._+-]*) return 1 ;; esac; return 0; }
 
@@ -96,6 +96,10 @@ manifest_ok() {
         known_rel "$rel" && plain_rel "$1" "$rel" || return 1
         [ -f "$1/$rel" ] && [ ! -L "$1/$rel" ] && [ "$(sha "$1/$rel")" = "$want" ] || return 1
     done < "$1/MANIFEST"
+    # A manifest that omits one of the three files cannot vouch for the version.
+    for k in bin/bloodc share/doc/bloodc/README.md share/doc/bloodc/LICENSE; do
+        grep -q " $k\$" "$1/MANIFEST" || return 1
+    done
     return 0
 }
 
@@ -149,7 +153,7 @@ activate() {
     # ln -s would write into a directory, or follow a link, at the temporary name, so an occupied name is refused.
     if present "$tmp"; then return 1; fi
     # ln does not replace a name that exists, so a file of the user's at that name is never touched.
-    if ! ln -s "../lib/bloodc/$1/bin/bloodc" "$tmp" 2>/dev/null; then return 1; fi
+    if ! ln -s -T "../lib/bloodc/$1/bin/bloodc" "$tmp" 2>/dev/null; then return 1; fi
     LTMP_MADE=1
     if mv -f "$tmp" "$LINK"; then LTMP_MADE=0; return 0; fi
     return 1
@@ -165,7 +169,7 @@ put_back_aside() {
 
 # True when some file that a version's manifest lists still exists.
 version_left() {
-    if [ -L "$1" ]; then return 0; fi
+    if [ -L "$1" ] || present "$1/bin/bloodc"; then return 0; fi
     [ -d "$1" ] && [ -f "$1/MANIFEST" ] || return 1
     while read -r _ rel; do
         if [ -n "$rel" ] && known_rel "$rel" && present "$1/$rel"; then return 0; fi
@@ -244,7 +248,7 @@ do_install() {
         # A fresh directory is made with mkdir, which fails if the name exists. The link is hard-linked to the aside
         # name, which must not exist, and only then is the original removed. A directory that is not a link is refused.
         mkdir "$ASIDE_DIR" || die "could not move $LINK aside: $ASIDE_DIR is taken"
-        if present "$ASIDE" || ! ln "$LINK" "$ASIDE" 2>/dev/null; then rmdir "$ASIDE_DIR" 2>/dev/null; die "could not move $LINK aside"; fi
+        if present "$ASIDE" || ! ln -T "$LINK" "$ASIDE" 2>/dev/null; then rmdir "$ASIDE_DIR" 2>/dev/null; die "could not move $LINK aside"; fi
         if [ -d "$ASIDE" ]; then die "could not move $LINK aside: $ASIDE is a directory, so $LINK was left in place"; fi
         if ! rm -f "$LINK"; then rm -f "$ASIDE"; rmdir "$ASIDE_DIR" 2>/dev/null; die "could not move $LINK aside"; fi
         echo "install: moved the unowned $LINK aside to $ASIDE" >&2
@@ -293,7 +297,10 @@ do_rollback() {
     trap 'exit 143' TERM
     trap 'exit 129' HUP
     write_rec "$CUR" "$P"
-    activate "$P" || die "could not point $LINK at version $P"
+    if ! activate "$P"; then
+        write_rec "$REC_P" "$REC_C"
+        die "could not point $LINK at version $P; the record was restored"
+    fi
     echo "rolled back: active version is $P (was $CUR)"
     exit 0
 }
@@ -378,6 +385,8 @@ do_verify() {
     echo "verified: bloodc $CUR at $LINK matches its manifest and runs"
     exit 0
 }
+
+if [ -L "$TARGET/lib" ] || [ -L "$LIBDIR" ]; then die "$TARGET/lib or $LIBDIR is a link; refused"; fi
 
 case "$ACTION" in
     install) do_install ;;

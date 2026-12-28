@@ -328,3 +328,11 @@ race at the move-aside are not covered by a test.
 
 **Gates for the current candidate.** See the candidate record at the end of this section. Earlier gate and mutation
 results name the commits they ran on and are not evidence for later commits.
+
+**Rounds 10 and 11 (installer and nesting, commits `96a9b85`, `59803f4`).** Round 10 reviewers found an unbounded
+type-name recursion (`typeof`, `_Atomic`, `_Alignas`), which is now charged, and a temporary-name write that followed
+a planted link. Round 11 found that `ln -s` wrote through an existing name, that a failed rollback left the record
+changed, that a manifest could omit the binary, that a failed checksum was masked, and that a symlinked library
+directory was followed. Each is fixed and covered by `tests/install_test.sh` (27 cases) or the nesting harness
+(180 checks). The installer now needs GNU coreutils (`ln -T`). Reviews of the round 11 fixes are not yet run.
+

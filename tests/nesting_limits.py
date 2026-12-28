@@ -135,6 +135,11 @@ def atomic_nest(n):
     return fn("_Atomic(" * n + "int" + ")" * n + " x = 0; (void)x;")
 
 
+def assign_chain(n):
+    # Plain assignments nest to the right: a = a = ... 1. Each level is an assignment level and costs one unit.
+    return fn("int a = 1; " + "a = " * n + "1; (void)a;")
+
+
 def compound_chain(n):
     # Compound assignments nest to the right: a += a += ... The lowering walks the chain, so each level costs four units.
     return fn("int a = 1; a " + "+= a " * n + ";")
@@ -191,6 +196,7 @@ CASES = [
     ("floating-point operator chain", float_chain, 389, 390),
     ("compound assignment chain", compound_chain, 155, 156),
     ("typeof nesting", typeof_nest, 778, 779),
+    ("assignment chain", assign_chain, 776, 777),
     ("_Atomic type nesting", atomic_nest, 778, 779),
     ("statements and operators share one budget", statements_and_chain, 288, 289),
     ("grouped operator chains share one budget", grouped_chains, 387, 388),

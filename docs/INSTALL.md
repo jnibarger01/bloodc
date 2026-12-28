@@ -83,7 +83,7 @@ with `--destdir` works after it is moved.
 - The installer does not install the C runtime or the system toolchain. The compiler calls `clang` for
   preprocessing, assembly and linking, so `clang` must be on `PATH` when bloodc runs. The reference toolchain is
   listed in `docs/COMPATIBILITY.md`.
-- The installer is POSIX `sh`. It was tested under bash, the `/bin/sh` of the development machine; `dash` is not
+- The installer is POSIX `sh` with GNU coreutils (`ln -T`, `mv -n`, `sha256sum`). It was tested under bash, the `/bin/sh` of the development machine; `dash` is not
   installed there, so its behaviour under `dash` is not verified.
 
 ## Tests
