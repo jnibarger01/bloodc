@@ -88,7 +88,7 @@ with `--destdir` works after it is moved.
 
 ## Tests
 
-`tests/install_test.sh build/bloodc` runs 29 cases in temporary directories: a fresh install, reinstalling, an
+`tests/install_test.sh build/bloodc` runs 31 cases in temporary directories: a fresh install, reinstalling, an
 upgrade, rollback in both directions, rollback that refuses a changed or missing version, an unowned `bin/bloodc`
 with and without `--force` (including a directory planted at the aside name, and a failed move-aside that writes no
 record), uninstall that keeps changed files and never follows a link, `DESTDIR`, dry run, a relative prefix, a signal during

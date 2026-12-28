@@ -220,7 +220,7 @@ do_install() {
     V=$(version_of "$BIN")
     valid_version "$V" || die "cannot read a version from $BIN (its --version output must start with 'bloodc VERSION')"
     VDIR="$LIBDIR/$V"
-    CUR=$(link_version)
+    CUR=$(link_version); [ "$CUR" != "?" ] || die "could not read $LINK; check it by hand, then try again"
     read_rec
     OLD_P=$REC_P; OLD_C=$REC_C
     check_record_path
@@ -274,7 +274,7 @@ do_install() {
         # name, which must not exist, and only then is the original removed. A directory that is not a link is refused.
         mkdir "$ASIDE_DIR" || die "could not move $LINK aside: $ASIDE_DIR is taken"
         if present "$ASIDE" || ! ln -T "$LINK" "$ASIDE" 2>/dev/null; then rmdir "$ASIDE_DIR" 2>/dev/null; die "could not move $LINK aside"; fi
-        if [ -d "$ASIDE" ]; then die "could not move $LINK aside: $ASIDE is a directory, so $LINK was left in place"; fi
+        if [ -d "$ASIDE" ]; then rm -f "$ASIDE"; rmdir "$ASIDE_DIR" 2>/dev/null; die "could not move $LINK aside: $ASIDE is a directory, so $LINK was left in place"; fi
         if ! rm -f "$LINK"; then rm -f "$ASIDE"; rmdir "$ASIDE_DIR" 2>/dev/null; die "could not move $LINK aside"; fi
         echo "install: moved the unowned $LINK aside to $ASIDE" >&2
     fi
@@ -302,7 +302,7 @@ do_install() {
 
 do_rollback() {
     check_record_path
-    CUR=$(link_version)
+    CUR=$(link_version); [ "$CUR" != "?" ] || die "could not read $LINK; check it by hand, then try again"
     [ -n "$CUR" ] || die "$LINK is not a link made by bloodc's installer; not changed"
     read_rec
     if [ "$REC_C" = "$CUR" ] && [ "$REC_P" != "-" ] && [ "$REC_P" != "$CUR" ]; then
@@ -339,7 +339,7 @@ do_uninstall() {
             [ -d "$vdir" ] || continue
             if [ -L "$vdir" ]; then echo "kept $vdir: it is a link, so bloodc does not own what it points to"; kept=1; continue; fi
             if [ ! -f "$vdir/MANIFEST" ]; then echo "kept $vdir: it has no manifest, so bloodc does not own it"; kept=1; continue; fi
-            while read -r want rel; do
+            while read -r want rel || [ -n "$want" ]; do
                 [ -n "$rel" ] || continue
                 if ! known_rel "$rel"; then echo "kept: unexpected manifest entry '$rel' in $vdir"; kept=1; continue; fi
                 f="$vdir/$rel"
@@ -353,7 +353,7 @@ do_uninstall() {
             if [ "$DRY" != 1 ]; then
                 # Remove only what is now empty, and the manifest only when every file it lists is gone.
                 all_gone=1
-                while read -r _ rel; do
+                while read -r _ rel || [ -n "$rel" ]; do
                     [ -n "$rel" ] && present "$vdir/$rel" && all_gone=0
                 done < "$vdir/MANIFEST"
                 if [ "$all_gone" = 1 ]; then rm -f "$vdir/MANIFEST"; fi

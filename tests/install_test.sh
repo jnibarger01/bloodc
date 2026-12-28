@@ -262,5 +262,24 @@ printf 'tampered\n' >> "$P/lib/bloodc/0.3.0/share/doc/bloodc/LICENSE"
 if ! inst --prefix "$P" verify >"$T/o" 2>&1; then ok "a changed last file is caught when the manifest has no final newline"
 else bad "unterminated manifest" "verify passed"; fi
 
+# 30. Uninstall removes the last file even when the manifest has no final newline.
+fresh uninst_nonl
+P="$d/prefix"; fake_bin "$d/nb" 0.3.0
+inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+m="$P/lib/bloodc/0.3.0/MANIFEST"; printf '%s' "$(cat "$m")" > "$m.new" && mv "$m.new" "$m"
+inst --prefix "$P" uninstall >"$T/o" 2>&1
+if [ ! -e "$P/lib/bloodc/0.3.0/share/doc/bloodc/LICENSE" ]; then ok "uninstall removes the last listed file without a final newline"
+else bad "uninstall last line" "LICENSE kept"; fi
+
+# 31. An install refuses to run when the current link cannot be read, and changes nothing.
+fresh unreadable_link
+P="$d/prefix"; mkdir -p "$d/shim"; fake_bin "$d/nb" 0.3.0; fake_bin "$d/nb2" 0.4.0
+inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+printf '#!/bin/sh\nexit 1\n' > "$d/shim/readlink"; chmod +x "$d/shim/readlink"
+PATH="$d/shim:$PATH" inst --bin "$d/nb2" --prefix "$P" install >"$T/o" 2>&1; rc=$?
+if [ "$rc" -ne 0 ] && [ "$(readlink "$P/bin/bloodc")" = "../lib/bloodc/0.3.0/bin/bloodc" ] && [ ! -e "$P/lib/bloodc/0.4.0" ]; then
+    ok "an unreadable link stops the install and nothing changes"
+else bad "unreadable link" "rc=$rc"; fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

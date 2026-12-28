@@ -83,17 +83,18 @@ the row. The measured minimum for a given construct can be lower (parentheses ne
 | Constant-folded ternary chain, `sizeof`, initializer braces, constant-folded cast chain | 1 MB |
 | Parenthesised expression, call arguments, postfix chain, struct nesting, macro arguments, subscript chain, compound chain | 2 MB |
 | Blocks, `if` statements, binary, comma, floating-point and mixed-type chains | 4 MB |
-| Assignment chain (`a = a = ...`), 776 levels | about 4.5 MB (4476 KB measured) |
-| Non-constant ternary chain (`a?a:a?a:...`) and non-constant cast chain (`(long)(int)...a`), the worst case | 4.5 MB (4476 KB measured) |
+| Assignment chain (`a = a = ...`), 776 levels | about 4.5 MB (about 4480 KB measured) |
+| Non-constant ternary chain (`a?a:a?a:...`) and non-constant cast chain (`(long)(int)...a`), the worst case | 4.5 MB (about 4480 KB measured) |
 
-Precondition: an accepted worst-case input needs about 4476 KB of stack. Below that size the compiler can crash (SIGSEGV)
-on those inputs. The 8 MB default stack meets the requirement with a margin of about 3.5 MB.
+Precondition: an accepted worst-case input needs about 4480 KB of stack. The exact threshold depends on the environment
+and the optimisation level: it was measured between 4477 KB and 4480 KB at `-O0` and `-O2`. Below about 4400 KB the
+compiler crashes (SIGSEGV) on those inputs. The 8 MB default stack meets the requirement with a margin of about 3.6 MB.
 
 The table uses folded constants for some rows, which need less stack. The non-constant ternary and cast chains are the
 worst case: 4.5 MB, which is 56 % of the 8 MB default. A mixture the budget accepts was checked too: 100 nested braced
 `if`s with a chain of 289 terms at the innermost statement compiles in 4 MB, and a ternary of 700 with a 37-term chain
 leaf needs about 4.3 MB. The compiler does not use more than the default stack on any accepted input we measured, but
-the margin is about 3.5 MB, not the 4 MB the weights were aimed at.
+the margin is about 3.6 MB, not the 4 MB the weights were aimed at.
 
 ## Unlimited, checked for crashes only
 
