@@ -29,6 +29,7 @@ Work that is ready to pick up. Move a line to Done with the commit that finished
 ## Done
 
 - [x] Diagnose pointer conversions, conflicting redeclarations and jumps into variable-length arrays
+- [x] The findings from the review of pull request 2, with fuzzers that find them
 - [x] Dependency files, and the native preprocessor as the default
 - [x] Preprocessor that matches Clang's on system headers, SQLite and CPython
 - [x] `ms_struct` layouts match GCC or Clang, or are refused

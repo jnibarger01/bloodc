@@ -414,3 +414,11 @@ Found on `5797179`, whose container gate and SQLite run passed and whose CPython
   short `#define` lines, as the released compiler does. Clang also runs out of memory. Macro replacement now has a
   budget and a diagnostic (`tests/c/bad_macro_expansion*.c`). The SQLite amalgamation uses about 1/39 of it.
 
+
+## Round 19: pull request 5 (2026-12-28)
+
+Pull request 5, the fixes from the review of pull request 2, was still open and was not part of the candidate. Run
+against the candidate as of round 18, its own tests failed: 77 of 400 jump programs around variable-length arrays
+(crashes among them), 349 of 600 include trees, jumps into variably modified scope that were accepted, the predefined
+inline macros of C90, and the order of `-W` options. Its commits are merged here. Its way of writing to devices is
+replaced by `write_output` of round 18; the IR still reaches Clang through a pipe.

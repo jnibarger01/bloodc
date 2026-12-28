@@ -30,12 +30,15 @@ step "regression tests: faulty run.sh, compilers and nm are rejected"; tests/run
 step "warnings on the same lines as Clang"; tests/diagnostics.py; tests/diagnostics.py .ext/sqlite-3-51-3/sqlite3/sqlite3.c
 step "differential fuzzing, seeds 1..400"; tests/fuzz.py --start 1 --count 400
 step "layout and ABI fuzzing, seeds 1..200"; tests/fuzz_layout.py --start 1 --count 200
+step "jumps around variable-length arrays, 400 programs"; tests/fuzz_jumps.py --start 1 --count 400
 step "Microsoft layout fuzzing, 8000 structs"; tests/fuzz_ms.py --start 1 --count 200
 step "dependency files"; tests/deps.py
 step "own preprocessor: system headers, SQLite, 1500 macro fuzz seeds"
 tests/preprocess.py --headers --most 5000
 for f in .ext/sqlite-3-46-0 .ext/sqlite-3-51-3; do tests/preprocess.py $f/sqlite3/sqlite3.c -DSQLITE_THREADSAFE=0; done
 tests/fuzz_macros.py --start 1 --count 1500
+tests/preprocess.py --predefined
+step "include fuzzing, 600 trees of headers"; tests/fuzz_includes.py --start 1 --count 600
 step "regression tests with Clang's preprocessor"
 W=$(mktemp); printf '#!/bin/sh\nexec "%s" -fpreprocessor=clang "$@"\n' "$PWD/build/bloodc" >"$W"; chmod +x "$W"
 L=$(mktemp); s=0; tests/run.sh "$W" >"$L" 2>&1 || s=$?; grep -v '^PASS' "$L" || true; rm -f "$L"; [ "$s" = 0 ]

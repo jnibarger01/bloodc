@@ -90,6 +90,8 @@ pub fn Cc.static_assert(mut c: Cc) fails { CErr } {
 /// The object with linkage named `name`, created on first sight. `label` overrides its symbol.
 priv fn Cc.linked(mut c: Cc, name: u32, ty: u32, st: Stor, label: str) -> u32 fails { CErr } {
     let is_func = c.k(ty) is .Func
+    // Before C99, `inline` meant what `gnu_inline` asks for now.
+    if c.gnu89 && st.is_inline { c.at_gnu_inline = true }
     if c.glob.lookup(name) is .Some(id) {
         let o = c.objs[id.to_u64()]
         let old = c.ty(o.ty)
@@ -99,6 +101,8 @@ priv fn Cc.linked(mut c: Cc, name: u32, ty: u32, st: Stor, label: str) -> u32 fa
         if !c.same(o.ty, ty) { fail c.err("conflicting types for '$nm'") }
         if st.is_static && c.m.syms[o.sym.to_u64()].linkage is .External { fail c.err("static declaration of '$nm' follows a non-static one") }
         if (old.k is .Arr && !old.done) || (old.k is .Func && old.noproto && !new.noproto) { c.objs[id.to_u64()].ty = ty }
+        // GNU: a declaration that is not `extern inline` makes the definition an external one.
+        if is_func && c.at_gnu_inline && st.is_inline && !st.is_extern && !st.is_static && c.m.syms[o.sym.to_u64()].linkage is .Inline { c.m.syms[o.sym.to_u64()].linkage = .External }
         if st.is_extern || !st.is_inline {
             if is_func && c.m.syms[o.sym.to_u64()].linkage is .Inline && !st.is_static && !c.at_gnu_inline { c.m.syms[o.sym.to_u64()].linkage = .External }
         }
@@ -114,6 +118,14 @@ priv fn Cc.linked(mut c: Cc, name: u32, ty: u32, st: Stor, label: str) -> u32 fa
     c.glob.insert(name, id)
     c.set_sig(id)
     id
+}
+
+/// Whether a type depends on the value of an expression.
+priv fn Cc.variable(c: Cc, t: u32) -> bool {
+    let x = c.ty(t)
+    if x.vsize != 0 { return true }
+    if x.k is .Ptr | .Arr | .Func { return c.variable(x.base) }
+    false
 }
 
 pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
@@ -159,6 +171,10 @@ pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
         c.at_ctor = .None
         c.at_dtor = .None
         if c.at_tu { c.at_tu = false; let u = c.unvol(d.ty).to_u64(); if c.types[u].k is .Union { c.types[u].tu = true } }
+        // A jump must not enter the scope of any variably modified name, not only of an array.
+        // Arrays are added below, with their storage.
+        let array = !st.is_typedef && !st.is_static && !st.is_extern && c.ty(d.ty).vsize != 0
+        if c.depth != 0 && !array && c.variable(d.ty) && (st.is_typedef || !(c.k(d.ty) is .Func)) { c.nvla += 1; c.live_vlas.push(Scoped { id: c.nvla, arr: 0 }) }
         if st.is_typedef {
             if align != 0 { d.ty = c.make_variant(d.ty, false, false, false, align) }
             c.bind(d.name, .Typedef, d.ty, 0)
@@ -212,10 +228,10 @@ pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
             if c.is(P_ASSIGN) { fail c.err("variable-length array has an initializer") }
             if align > 16 { fail c.err("over-aligned variable-length array is not supported") }
             // The object's slot holds the address of storage allocated here.
-            let o = c.new_obj(Obj { name: d.name, ty: d.ty, sym: NOSYM, loc: c.f.slot(8, 8), defined: true, vla: true })
-            c.bind(d.name, .Obj, o, 0)
+            let o = c.new_obj(Obj { name: d.name, ty: d.ty, sym: NOSYM, loc: c.f.slot(8, 8), defined: true, vla: true, sp: c.f.slot(8, 8) })
             c.nvla += 1
-            c.live_vlas.push(c.nvla)
+            c.live_vlas.push(Scoped { id: c.nvla, arr: o.to_u64() + 1 })
+            c.bind(d.name, .Obj, o, 0)
             let n = c.size_node(d.ty)
             let mk = c.nd(Nd { k: .VlaNew, a: n, b: o, ty: TY_VOID })
             let s = c.nd(Nd { k: .SExpr, a: mk })
@@ -265,10 +281,13 @@ priv fn Cc.zero_static(mut c: Cc, o: u32) fails { CErr } {
     c.static_data(c.objs[i].sym, t.size, if c.objs[i].align > t.align { c.objs[i].align } else { t.align }, [], false)?
 }
 
+/// The first array that leaving the scope from `from` on releases, as its object plus one. What was
+/// allocated after it goes with it.
+priv fn first_array(live: Vec<Scoped>, from: u64) -> u64 { for i in from..live.len() { if live[i].arr != 0 { return live[i].arr } }; 0 }
+
 pub fn Cc.block(mut c: Cc) -> u32 fails { CErr } {
     c.want(P_LBRACE)?
     c.enter()
-    let nvla = c.nvla
     let live = c.live_vlas.len()
     let first: u32 = 0
     let last: u32 = 0
@@ -281,10 +300,14 @@ pub fn Cc.block(mut c: Cc) -> u32 fails { CErr } {
         last = s
     }
     c.leave()
-    // `v` marks a scope that allocates, so its storage can be released at the end.
+    // Whoever reaches the end has passed every declaration, because no jump enters their scope.
+    let v = first_array(c.live_vlas, live)
     c.live_vlas.truncate(live)
-    c.nd(Nd { k: .SBlock, a: first, v: if c.nvla != nvla { 1 } else { 0 } })
+    c.nd(Nd { k: .SBlock, a: first, v })
 }
+
+/// `break` and `continue` in what follows leave the scopes opened from here on.
+priv fn Cc.in_loop(mut c: Cc) { c.brk_live = c.live_vlas.len(); c.cont_live = c.live_vlas.len() }
 
 priv fn Cc.paren_cond(mut c: Cc) -> u32 fails { CErr } {
     c.want(P_LPAREN)?
@@ -310,7 +333,7 @@ priv fn Cc.case_label(mut c: Cc) -> u32 fails { CErr } {
     if c.switches.len() == 0 { fail c.err("case label outside switch") }
     let sw = c.switches[c.switches.len() - 1].to_u64()
     let ct = c.nty(c.nodes[sw].a)
-    if c.live_vlas.len() != c.nodes[sw].w { fail c.err("a case label is in the scope of a variable-length array that the switch is not in") }
+    if c.live_vlas.len() != c.nodes[sw].w { fail c.err("a case label is in the scope of a variably modified name that the switch is not in") }
     let lo: u64 = 0
     let hi: u64 = 0
     if t.id == K_CASE {
@@ -329,13 +352,15 @@ priv fn Cc.case_label(mut c: Cc) -> u32 fails { CErr } {
 priv fn Cc.stmt(mut c: Cc) -> u32 fails { CErr } {
     if c.nest >= NEST_LIMIT { fail c.err("statement is nested too deeply") }
     c.down(1)
-    let nvla = c.nvla
     let live = c.live_vlas.len()
+    let (brk, cont) = (c.brk_live, c.cont_live)
     let n = c.stmt_body()?
     c.nest -= 1
+    c.brk_live = brk
+    c.cont_live = cont
     if c.vla_code.len() != 0 { fail c.err("variably-modified type is not supported here") }
-    if c.at(n).k is .SFor | .SDo { c.live_vlas.truncate(live) }
-    if c.nvla != nvla && c.at(n).k is .SFor | .SDo { c.nodes[n.to_u64()].v = 1 }
+    // Only the first part of a `for` can have declared something here.
+    if c.at(n).k is .SFor { let v = first_array(c.live_vlas, live); c.nodes[n.to_u64()].v = v; c.live_vlas.truncate(live) }
     n
 }
 priv fn Cc.stmt_body(mut c: Cc) -> u32 fails { CErr } {
@@ -357,8 +382,9 @@ priv fn Cc.stmt_body(mut c: Cc) -> u32 fails { CErr } {
         let b: u32 = if c.eat(K_ELSE) { c.stmt()? } else { 0 }
         return c.nd(Nd { k: .SIf, a: q, b: a, c: b })
     }
-    if c.eat(K_WHILE) { let q = c.paren_cond()?; let s = c.stmt()?; return c.nd(Nd { k: .SFor, b: q, d: s }) }
+    if c.eat(K_WHILE) { let q = c.paren_cond()?; c.in_loop(); let s = c.stmt()?; return c.nd(Nd { k: .SFor, b: q, d: s }) }
     if c.eat(K_DO) {
+        c.in_loop()
         let s = c.stmt()?
         c.want(K_WHILE)?
         let q = c.paren_cond()?
@@ -376,6 +402,7 @@ priv fn Cc.stmt_body(mut c: Cc) -> u32 fails { CErr } {
         let n: u32 = 0
         if !c.is(P_RPAREN) { n = c.expr()? }
         c.want(P_RPAREN)?
+        c.in_loop()
         let s = c.stmt()?
         c.leave()
         return c.nd(Nd { k: .SFor, a: i, b: q, c: n, d: s })
@@ -387,6 +414,7 @@ priv fn Cc.stmt_body(mut c: Cc) -> u32 fails { CErr } {
         let sw = c.nd(Nd { k: .SSwitch, a: q })
         c.switches.push(sw)
         c.nodes[sw.to_u64()].w = c.live_vlas.len()
+        c.brk_live = c.live_vlas.len()
         let s = c.stmt()?
         c.nodes[sw.to_u64()].b = s
         c.switches.truncate(c.switches.len() - 1)
@@ -406,14 +434,15 @@ priv fn Cc.stmt_body(mut c: Cc) -> u32 fails { CErr } {
         c.nodes[tail.to_u64()].a = s
         return head
     }
-    if c.eat(K_BREAK) { c.want(P_SEMI)?; return c.nd(Nd { k: .SBreak }) }
-    if c.eat(K_CONTINUE) { c.want(P_SEMI)?; return c.nd(Nd { k: .SContinue }) }
+    if c.eat(K_BREAK) { c.want(P_SEMI)?; return c.nd(Nd { k: .SBreak, v: first_array(c.live_vlas, c.brk_live) }) }
+    if c.eat(K_CONTINUE) { c.want(P_SEMI)?; return c.nd(Nd { k: .SContinue, v: first_array(c.live_vlas, c.cont_live) }) }
     if c.eat(K_GOTO) {
         if c.is(P_STAR) { fail c.err("computed goto is not supported") }
         let n = c.name()?
         c.want(P_SEMI)?
-        c.jumps.push(Jump { name: n, def: false, line: t.line, live: c.live_vlas.clone() })
-        return c.nd(Nd { k: .SGoto, d: n, line: t.line })
+        let g = c.nd(Nd { k: .SGoto, d: n, line: t.line })
+        c.jumps.push(Jump { name: n, def: false, line: t.line, live: c.live_vlas.clone(), node: g })
+        return g
     }
     if c.eat(K_RETURN) {
         let e: u32 = 0
@@ -472,14 +501,15 @@ priv fn Cc.function(mut c: Cc, o: u32, ty: u32) fails { CErr } {
     c.live_vlas = []
     c.jumps = []
     let b = c.block()?
-    // A jump may leave the scope of a variable-length array but not enter it.
+    // A jump may leave the scope of a variably modified name but not enter it.
     for g in c.jumps {
         if g.def { continue }
         for l in c.jumps {
             if !l.def || l.name != g.name { continue }
             let ok = l.live.len() <= g.live.len()
-            for i in 0..l.live.len() { if ok && l.live[i] != g.live[i] { ok = false } }
-            if !ok { let nm = c.names[g.name.to_u64()].clone(); fail CErr { line: g.line, msg: "goto '$nm' jumps into the scope of a variable-length array" } }
+            for i in 0..l.live.len() { if ok && l.live[i].id != g.live[i].id { ok = false } }
+            if !ok { let nm = c.names[g.name.to_u64()].clone(); fail CErr { line: g.line, msg: "goto '$nm' jumps into the scope of a variably modified name" } }
+            c.nodes[g.node.to_u64()].v = first_array(g.live, l.live.len())
         }
     }
     c.leave()

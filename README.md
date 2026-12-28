@@ -36,10 +36,12 @@ lists where Clang is used. There is no debug information yet: `-g` is accepted a
 | `tests/run.sh` | Programs, exports and struct passing match Clang; unsupported code is refused |
 | `tests/conformance.py` | c-testsuite results match the reviewed record, case by case |
 | `tests/fuzz.py`, `tests/fuzz_layout.py` | Random programs match Clang and GCC, also across an object boundary |
+| `tests/fuzz_jumps.py` | Jumps, loops and switches around variable-length arrays behave the same, and leak no stack |
 | `tests/fuzz_ms.py` | `ms_struct` layouts match GCC and Clang, or are refused where those two disagree |
 | `tests/preprocess.py`, `tests/fuzz_macros.py` | The preprocessor gives the tokens, and the LLVM IR, that `clang -E` leads to |
+| `tests/fuzz_includes.py` | Random trees of headers are included as Clang and GCC do |
 | `tests/deps.py` | Dependency files equal Clang's byte for byte, and `make` rebuilds what it should |
-| `tests/diagnostics.py` | Warnings are on the same lines as Clang's |
+| `tests/diagnostics.py` | Warnings are on the same lines as Clang's, and `-W` options combine as in Clang and GCC |
 | `tests/sqlite.sh`, `tests/sqlite_full.sh` | SQLite's workloads and its own suites |
 | `tests/cpython.sh` | CPython builds, and fails no test file that a Clang build passes |
 

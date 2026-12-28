@@ -437,7 +437,14 @@ pub fn Cc.val(mut c: Cc, n: u32) -> bcir.Opd fails { CErr } {
             if x.b == 0 || !(c.at(x.b).k is .SExpr) { c.stmt_ir(x.a)?; return .None }
             let s = c.at(x.a).a
             while s != x.b { c.stmt_ir(s)?; s = c.at(s).next }
-            c.val(c.at(x.b).a)?
+            let v = c.val(c.at(x.b).a)?
+            let gone = c.at(x.a).v
+            if gone == 0 || !c.f.open() { return v }
+            // The value of a struct is its address, which may be in the array that ends here.
+            let t = c.ty(x.ty)
+            if t.is_agg() { let q = c.f.slot(t.size, t.align); c.f.memcpy(q, v, t.size); v = q }
+            c.release(gone)
+            v
         }
         .Call => c.call_ir(x)?
         .VaStart | .VaEnd => { let a = c.val(x.a)?; c.f.put(bcir.Inst { op: if x.k is .VaStart { .VaStart } else { .VaEnd }, ty: .Void, a }) }
@@ -484,6 +491,8 @@ pub fn Cc.val(mut c: Cc, n: u32) -> bcir.Opd fails { CErr } {
         }
         .VlaNew => {
             let n = c.val(x.a)?
+            let sp = c.f.put(bcir.Inst { op: .StackSave, ty: .Ptr })
+            c.f.store(.Ptr, c.objs[x.b.to_u64()].sp, sp, 8, false)
             let p = c.f.put(bcir.Inst { op: .Alloca, ty: .Ptr, a: n })
             c.f.store(.Ptr, c.objs[x.b.to_u64()].loc, p, 8, false)
             .None
@@ -746,18 +755,11 @@ priv fn Cc.label_blk(mut c: Cc, name: u32, def: bool, line: u32) -> u32 fails { 
     blk
 }
 
-/// Scopes and loop bodies that allocate variable-length arrays release them on exit and before
-/// each iteration. A `goto` out of such a scope releases nothing until the function returns.
-priv fn Cc.save_stack(mut c: Cc, on: u64) -> bcir.Opd {
-    if on == 0 { return .None }
-    let s = c.f.slot(8, 8)
-    let p = c.f.put(bcir.Inst { op: .StackSave, ty: .Ptr })
-    c.f.store(.Ptr, s, p, 8, false)
-    s
-}
-priv fn Cc.free_stack(mut c: Cc, s: bcir.Opd) {
-    if s is .None || !c.f.open() { return }
-    let p = c.f.load(.Ptr, s, 8, false)
+/// Releases an array and everything allocated after it. `v` is its object plus one, or 0. Its stack
+/// pointer was saved right before it was allocated, so a jump past the start of its block is no problem.
+priv fn Cc.release(mut c: Cc, v: u64) {
+    if v == 0 || !c.f.open() { return }
+    let p = c.f.load(.Ptr, c.objs[v - 1].sp, 8, false)
     let _ = c.f.put(bcir.Inst { op: .StackRestore, ty: .Void, a: p })
 }
 
@@ -768,10 +770,9 @@ pub fn Cc.stmt_ir(mut c: Cc, n: u32) fails { CErr } {
         .SAsm => c.asm_ir(x)?
         .SExpr => { let _ = c.val(x.a)? }
         .SBlock => {
-            let sp = c.save_stack(x.v)
             let s = x.a
             while s != 0 { c.stmt_ir(s)?; s = c.at(s).next }
-            c.free_stack(sp)
+            c.release(x.v)
         }
         .SIf => {
             let yes = c.f.block()
@@ -787,7 +788,6 @@ pub fn Cc.stmt_ir(mut c: Cc, n: u32) fails { CErr } {
         .SFor | .SDo => {
             let (sb, sc) = (c.brk, c.cont)
             if x.k is .SFor { c.stmt_ir(x.a)? }
-            let sp = c.save_stack(x.v)
             let head = c.f.block()
             let body = c.f.block()
             c.cont = c.f.block()
@@ -799,20 +799,18 @@ pub fn Cc.stmt_ir(mut c: Cc, n: u32) fails { CErr } {
                 c.f.at(body)
                 c.stmt_ir(x.d)?
                 c.go(cont)
-                c.free_stack(sp)
                 if x.c != 0 { let _ = c.val(x.c)? }
                 c.f.end(.Br(head))
             } else {
                 c.go(body)
                 c.stmt_ir(x.d)?
                 c.go(cont)
-                c.free_stack(sp)
                 c.f.end(.Br(head))
                 c.f.at(head)
                 c.branch(x.a, body, brk)?
             }
             c.f.at(brk)
-            c.free_stack(sp)
+            c.release(x.v)
             c.brk = sb
             c.cont = sc
         }
@@ -853,11 +851,12 @@ pub fn Cc.stmt_ir(mut c: Cc, n: u32) fails { CErr } {
         .SBreak | .SContinue => {
             let to = if x.k is .SBreak { c.brk } else { c.cont }
             if to == 0 { fail CErr { line: x.line, msg: "break or continue outside a loop or switch" } }
+            c.release(x.v)
             c.f.end(.Br(to))
             let b = c.f.block()
             c.f.at(b)
         }
-        .SGoto => { let b = c.label_blk(x.d, false, x.line)?; c.f.end(.Br(b)); let n2 = c.f.block(); c.f.at(n2) }
+        .SGoto => { let b = c.label_blk(x.d, false, x.line)?; c.release(x.v); c.f.end(.Br(b)); let n2 = c.f.block(); c.f.at(n2) }
         .SLabel => { let b = c.label_blk(x.d, true, x.line)?; c.go(b); c.stmt_ir(x.a)? }
         .SRet => {
             let v: bcir.Opd = if x.a != 0 { c.val(x.a)? } else { .None }
