@@ -12,3 +12,8 @@ a passing candidate. Each one is recorded here for a later release.
 - **Offsetof flexible-array index.** A flexible array (length 0) accepts any constant index up to 2^32 - 1, so
   `offsetof(struct Fam, d[1000000])` is accepted without checking the object's real size. This is C undefined behaviour
   for the index, not a crash, and it is not diagnosed. Owner: compiler (low).
+- **Installer diagnostics (low, from Reviewer A, round 16).** A directory entry named `bin` or `share` that is a
+  symbolic link is kept, but reported as "a directory on its path is a link" rather than "bloodc did not install it".
+  A symlinked `MANIFEST` is followed by the checksum check and reported as "changed"; nothing is removed. A manifest
+  line with a checksum and no path is skipped silently by uninstall. A plain file at the link's name is ignored by
+  uninstall (status does report it). None of these removes a file it does not own.

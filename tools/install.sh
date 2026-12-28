@@ -63,6 +63,8 @@ valid_version() { case "$1" in ""|.*|*/*|*[!A-Za-z0-9._+-]*) return 1 ;; esac; r
 
 # The version the link points at, or nothing when the link is absent or was not made by this installer.
 link_version() {
+    # A directory that exists but cannot be searched hides the link from -L, so the link is unreadable, not absent.
+    if [ -e "$(dirname "$LINK")" ] && [ ! -x "$(dirname "$LINK")" ]; then echo "?"; return 0; fi
     [ -L "$LINK" ] || return 0
     t=$(readlink "$LINK") || { echo "?"; return 0; }
     v=$(printf '%s\n' "$t" | sed -n 's|^\.\./lib/bloodc/\([^/][^/]*\)/bin/bloodc$|\1|p')

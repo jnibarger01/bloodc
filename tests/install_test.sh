@@ -365,5 +365,19 @@ leftover=$(ls -A "$P/bin" | grep -v '^bloodc$' || true)
 if [ "$rc" -ne 0 ] && [ -z "$leftover" ] && [ "$(readlink "$P/bin/bloodc")" = "../lib/bloodc/0.3.0/bin/bloodc" ]; then ok "a failed activation leaves no temporary link"
 else bad "activation temp" "rc=$rc leftover=$leftover"; fi
 
+# 41. A link inside an unsearchable directory is unreadable: status and verify say so, and uninstall removes no version.
+fresh unsearchable_bin
+P="$d/prefix"; fake_bin "$d/nb" 0.3.0
+inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+chmod 000 "$P/bin"
+inst --prefix "$P" status >"$T/s" 2>&1; src=$?
+inst --prefix "$P" verify >"$T/v" 2>&1; vrc=$?
+inst --prefix "$P" uninstall >"$T/u" 2>&1
+chmod 755 "$P/bin"
+if [ "$src" -eq 0 ] && grep -q "unreadable link" "$T/s" && [ "$vrc" -ne 0 ] && grep -q "could not read" "$T/v" \
+   && [ -f "$P/lib/bloodc/0.3.0/bin/bloodc" ] && grep -q "kept $P/bin/bloodc" "$T/u"; then
+    ok "an unsearchable bin keeps every version and is reported as unreadable"
+else bad "unsearchable bin" "status: $(cat "$T/s") verify: $(cat "$T/v") uninstall: $(cat "$T/u")"; fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
