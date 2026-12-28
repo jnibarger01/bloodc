@@ -3,7 +3,7 @@
 namespace bloodc
 
 /// Kept in step with package.blood.
-priv const VERSION: str = "0.3.0-dev"
+priv const VERSION: str = "0.3.0"
 priv const USAGE: str = """
     usage: bloodc [options] file...
       -o FILE          output path
