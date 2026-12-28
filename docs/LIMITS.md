@@ -101,22 +101,38 @@ the margin is about 3.6 MiB, not the 4 MiB the weights were aimed at.
 
 These constructs build no deep tree, so their depth is not limited by the budget.
 
-`__builtin_offsetof` designators are read by a flat loop, so they build no tree and need no nesting charge. Each
-designator is type-checked: a subscript applies only to an array, and a constant index must be below the array's
-length, and every index must fit in 32 bits (a flexible array, length 0, has no length to check against). `a[0][0]` on `int a[1]` and `a[2]` on
-`int a[2]` are refused with a diagnostic, and so is a negative index (`a[-1]`, out of range). A bit-field member
-(`__builtin_offsetof(struct S, a)` with `int a : 3`) is refused: it has no byte offset. A sum or product that would overflow
-the 64-bit offset is refused with the same diagnostic, not a trap. Object sizes above 2^32 bytes are refused
-(`array is too large`, `struct is too large`): static data is allocated in full, so a larger object would exhaust the
-arena. Clang accepts larger objects, so this is a documented limit of bloodc. The valid nested designators are covered
-by `tests/c/offsetof_designators.c`, whose output matches clang. The refusals are `tests/c/bad_offsetof_*.c`,
-`tests/c/bad_array_huge.c` and `tests/c/bad_struct_huge.c`.
+`__builtin_offsetof` designators are read by a flat loop, so they build no tree and need no nesting charge.
 
 - Binary operator chains on integer constants (`1+1+...`): the test checks 20,000 terms. A probe accepted 1,000,000.
   The chain folds to one number as it is parsed.
 - `#if` operator chains: the test checks 20,000 terms.
 - Conditional inclusion (`#if` blocks nested inside one another): the test checks 1,000 levels. An earlier probe
   accepted 20,000 without a crash.
+
+## Designators, object sizes and static data
+
+`__builtin_offsetof` designators are type-checked: a subscript applies only to an array, and a member only to a struct
+or union. A constant index must be below the array's length, with two allowances:
+
+- The length itself (one past the end) is accepted as the last step: `a[2]` on `int a[2]`, `m[1][3]` on `int m[2][3]`.
+- An array that ends the whole object is used as a flexible one, as GCC and Clang do: any index is accepted for a last
+  member `char d[1]`.
+
+Anything else past the end is refused, though GCC and Clang accept it: it is undefined behaviour in C. An index over
+2^32 - 1 (which includes a negative one), a bit-field member, and an offset that would overflow 64 bits are refused.
+
+An initializer designator (`[i]`, `.m[i]`) must be inside the array it names; this also refuses input Clang refuses.
+
+| Limit | Value | Diagnostic |
+|---|---|---|
+| Size of one object, or of a `vector_size` type | 2^32 bytes | `array is too large`, `struct is too large`, `vector size is too large` |
+| Static data with a nonzero value, per translation unit | 256 MiB | `static data is too large` |
+| Values added by range designators (`[a ... b] =`), per translation unit | 2^26 in static storage, 2^20 in automatic storage (shared budget) | `initializer is too large` |
+
+Clang accepts larger inputs, so these are limits of bloodc. Without them the compiler ran out of memory: it holds
+every byte of a nonzero static object several times over, and turns each automatic value into instructions. All-zero
+static objects are not held, so they are limited only by the object size. A flexible array member can be initialized
+only in static storage.
 
 ## Exceeded limits
 

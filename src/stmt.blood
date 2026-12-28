@@ -45,6 +45,12 @@ priv fn Cc.auto_init(mut c: Cc, o: u32) -> u32 fails { CErr } {
         c.objs[o.to_u64()].ty = ty
         c.objs[o.to_u64()].loc = c.f.slot(c.size(ty), c.ty(ty).align)
     }
+    // Only static storage can grow to hold a flexible array member's elements.
+    let room = c.size(ty)
+    for it in its {
+        if it.mem != NOMEM && c.mems[it.mem.to_u64()].is_bf { continue }
+        if it.off + (if it.str_id != NOSTR { it.len } else { c.size(it.ty) }) > room { fail c.err("a flexible array member can only be initialized in static storage") }
+    }
     let v = c.use_obj(o)
     if its.len() == 1 && its[0].nd != 0 && c.unvol(its[0].ty) == c.unvol(ty) { return c.assign_init(v, its[0].nd)? }
     let first = c.items.len()

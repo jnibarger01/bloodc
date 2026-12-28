@@ -9,16 +9,15 @@ a passing candidate. Each one is recorded here for a later release.
   running `tests/install_test.sh` under `dash` where it is available.
 - **Installer needs GNU coreutils.** It uses `ln -T`, `mv -T`, `mv -n`, `stat -c` and `sha256sum`, so it does not run on
   BSD or macOS as written. Documented in docs/INSTALL.md. A portable variant would be a separate change.
-- **Offsetof flexible-array index.** A flexible array (length 0) accepts any constant index up to 2^32 - 1, so
-  `offsetof(struct Fam, d[1000000])` is accepted without checking the object's real size. This is C undefined behaviour
-  for the index, not a crash, and it is not diagnosed. Owner: compiler (low).
+- **Offsetof flexible-array index.** A flexible array, and an array that ends the object, accept any constant index up
+  to 2^32 - 1 without checking the object's real size, as GCC and Clang do. Not a crash. Owner: compiler (low).
+- **Range designators in automatic storage.** Each element becomes its own store, about 1 KiB of compiler memory per
+  element with `clang`; a `memset`-like lowering would raise the 2^20 limit. Owner: compiler (low).
+- **Dry-run summary wording (low).** A dry-run uninstall ends with "uninstall finished", the real run's words.
 - **Installer diagnostics (low, from Reviewer A, round 16).** A directory entry named `bin` or `share` that is a
   symbolic link is kept, but reported as "a directory on its path is a link" rather than "bloodc did not install it".
   A symlinked `MANIFEST` is followed by the checksum check and reported as "changed"; nothing is removed. A manifest
   line with a checksum and no path is skipped silently by uninstall. A plain file at the link's name is ignored by
   uninstall (status does report it). None of these removes a file it does not own.
-- **Uninstall and the record path (low, Reviewer B).** Uninstall does not refuse a `previous` record path that is a
-  link or not a regular file, so it removes the link and not its target. The target is kept. Install and rollback
-  refuse this case.
 - **Symlinked `bin/` for the installer (low, Reviewer B, not decided).** A symlinked `TARGET/bin` is not refused. This may
   be intended for some setups; the decision is open.

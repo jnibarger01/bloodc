@@ -811,6 +811,21 @@ pub fn Cc.bargs(mut c: Cc, n: u64) -> Vec<u32> fails { CErr } {
     out
 }
 
+/// Whether member `mem`, found in `ty` possibly through anonymous members, ends `ty`: no member follows it in
+/// any struct on the way. `.None` when `ty` does not hold it.
+priv fn Cc.ends(c: Cc, ty: u32, mem: u32) -> Option<bool> {
+    let t = c.ty(ty)
+    for k in t.m0..(t.m0 + t.mn) {
+        let m = c.mems[k.to_u64()]
+        let tail = t.k is .Union || k + 1 == t.m0 + t.mn
+        if k == mem { return .Some(tail) }
+        if m.name == 0 && c.ty(m.ty).is_agg() {
+            if c.ends(m.ty, mem) is .Some(inner) { return .Some(tail && inner) }
+        }
+    }
+    .None
+}
+
 priv fn Cc.builtin(mut c: Cc, nm: str) -> u32 fails { CErr } {
     c.want(P_LPAREN)?
     if nm == "__builtin_va_arg" {
@@ -827,6 +842,8 @@ priv fn Cc.builtin(mut c: Cc, nm: str) -> u32 fails { CErr } {
         let off: u64 = 0
         c.want(P_COMMA)?
         let dot = false
+        // Whether the designated object so far ends the whole one, where an array is used as a flexible one.
+        let last = true
         loop {
             if !dot || c.eat(P_DOT) {
                 let m = c.name()?
@@ -834,14 +851,18 @@ priv fn Cc.builtin(mut c: Cc, nm: str) -> u32 fails { CErr } {
                 if c.mems[f.mem.to_u64()].is_bf { fail c.err("cannot compute offset of a bit-field") }
                 if f.off > 0xFFFF_FFFF_FFFF_FFFF - off { fail c.err("offsetof subscript is out of range") }
                 off += f.off
+                if c.ends(ty, f.mem) != .Some(true) { last = false }
                 ty = c.mems[f.mem.to_u64()].ty
             } else if c.eat(P_LBRACK) {
-                // A subscript applies only to an array, and a known length bounds the index (a flexible array has length 0).
+                // A subscript applies only to an array. A known length bounds the index, except in an array that ends
+                // the whole object; elsewhere one past the end is allowed only as the last step.
                 if !(c.k(ty) is .Arr) { fail c.err("offsetof subscript applies only to an array") }
                 let n = c.ty(ty).n
                 let i = c.const_int()?
                 c.want(P_RBRACK)?
-                if (n > 0 && i >= n) || i > 0xFFFF_FFFF { fail c.err("offsetof subscript is out of range") }
+                let past = n > 0 && (i > n || (i == n && (c.is(P_DOT) || c.is(P_LBRACK))))
+                if (past && !last) || i > 0xFFFF_FFFF { fail c.err("offsetof subscript is out of range") }
+                last = false
                 ty = c.ty(ty).base
                 // The product must fit in u64 with the offset so far; an oversized one is refused, not trapped.
                 let sz = c.size(ty)

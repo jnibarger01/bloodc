@@ -170,6 +170,7 @@ pub fn Cc.moded(mut c: Cc, ty: u32) -> u32 fails { CErr } {
         // Enough to declare a vector and take its size; computing with one is refused.
         let n = c.at_vector
         c.at_vector = 0
+        if n > MAX_OBJECT { fail c.err("vector size is too large") }
         c.types.push(Ty { k: .Struct, size: n, align: n, opaque: true })
         return (c.types.len() - 1).to_u32()
     }

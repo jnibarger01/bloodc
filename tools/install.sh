@@ -59,7 +59,8 @@ PREVFILE="$LIBDIR/previous"
 
 sha() { h=$(sha256sum "$1") || return 1; printf '%s\n' "${h%% *}"; }
 version_of() { "$1" --version 2>/dev/null | sed -n 's/^bloodc \([^ ]*\).*/\1/p' | head -n 1; }
-valid_version() { case "$1" in ""|.*|*/*|*[!A-Za-z0-9._+-]*) return 1 ;; esac; return 0; }
+# "previous" is the record's file name and "-" means "no version" in it, so neither names a version.
+valid_version() { case "$1" in ""|.*|-*|previous|*/*|*[!A-Za-z0-9._+-]*) return 1 ;; esac; return 0; }
 
 # The version the link points at, or nothing when the link is absent or was not made by this installer.
 # True when a directory on the way to the link exists but cannot be searched, so the link cannot be seen.
@@ -115,7 +116,13 @@ plain_rel() {
     return 0
 }
 
-# True when every file a version's manifest lists is present and unchanged.
+# True when the library directory, or the one holding it, exists but cannot be searched or listed. Everything under
+# it is then hidden, so nothing there is assumed absent.
+lib_blind() {
+    if [ -d "$TARGET/lib" ] && [ ! -x "$TARGET/lib" ]; then return 0; fi
+    [ -d "$LIBDIR" ] && { [ ! -x "$LIBDIR" ] || [ ! -r "$LIBDIR" ]; }
+}
+
 # True when a directory of version $1 that the installer reads exists but cannot be searched.
 unsearchable_version() {
     for _d in "$1" "$1/bin" "$1/share" "$1/share/doc" "$1/share/doc/bloodc"; do
@@ -124,9 +131,10 @@ unsearchable_version() {
     return 1
 }
 
+# True when every file a version's manifest lists is present and unchanged.
 manifest_ok() {
     MANIFEST_ERR=changed
-    if unsearchable_version "$1"; then MANIFEST_ERR=unreadable; return 1; fi
+    if lib_blind || unsearchable_version "$1"; then MANIFEST_ERR=unreadable; return 1; fi
     if [ -e "$1/MANIFEST" ] && [ ! -r "$1/MANIFEST" ]; then MANIFEST_ERR=unreadable; return 1; fi
     [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/MANIFEST" ] || return 1
     s1=0; s2=0; s3=0
@@ -228,29 +236,46 @@ manifest_hash() {
     return 1
 }
 
-# True when the binary of version $1 is absent after this run: a dry run counts the file it would remove as gone.
-bin_gone() {
-    [ ! -e "$LIBDIR/$1/bin/bloodc" ] || { [ "$DRY" = 1 ] && [ -d "$LIBDIR/$1" ] && removable "$LIBDIR/$1" bin/bloodc; }
-}
-
-# True when uninstall would remove the file $2 of version $1: it is listed, plain, and its checksum still matches.
+# True when uninstall would remove the file $2 of version directory $1: it is one install writes, the manifest lists
+# it, it is plain, and its checksum still matches.
 removable() {
+    known_rel "$2" && [ -f "$1/MANIFEST" ] && [ -r "$1/MANIFEST" ] || return 1
     h=$(manifest_hash "$1" "$2") || return 1
-    [ -n "$h" ] && plain_rel "$1" "$2" && [ -f "$1/$2" ] && [ ! -L "$1/$2" ] && [ "$(sha "$1/$2")" = "$h" ]
+    [ -n "$h" ] && plain_rel "$1" "$2" && [ -f "$1/$2" ] && [ ! -L "$1/$2" ] && [ "$(sha "$1/$2" 2>/dev/null)" = "$h" ]
 }
 
-# True when a file of version $1 is still there after uninstall. A dry run counts the files it would remove as gone.
+# True when the file $2 of version directory $1 is not there after this run. A dry run predicts the removal.
+gone() {
+    present "$1/$2" || return 0
+    [ "$DRY" = 1 ] && removable "$1" "$2" && [ -w "$(dirname "$1/$2")" ]
+}
+
+# True when the binary of version $1 is not there after this run.
+bin_gone() {
+    if unsearchable_version "$LIBDIR/$1"; then return 1; fi
+    gone "$LIBDIR/$1" bin/bloodc
+}
+
+# True when a file of version directory $1 is still there after uninstall.
 version_left() {
     if [ -L "$1" ] || unsearchable_version "$1"; then return 0; fi
     [ -d "$1" ] || return 1
     for k in bin/bloodc share/doc/bloodc/README.md share/doc/bloodc/LICENSE; do
-        present "$1/$k" || continue
-        if [ "$DRY" = 1 ] && removable "$1" "$k"; then continue; fi
-        return 0
+        gone "$1" "$k" || return 0
     done
     # A file bloodc did not install is still a file of the version, so the link stays.
     [ -z "$(unexpected_in "$1")" ] || return 0
     return 1
+}
+
+# Removes $1, or in a dry run says that it would. A file that cannot be removed is kept, reported, and fails the run;
+# a dry run predicts that from the directory's permissions.
+take() {
+    if [ "$DRY" = 1 ]; then
+        if [ -w "$(dirname "$1")" ]; then echo "would remove $1"; return 0; fi
+    elif rm -f "$1" 2>/dev/null; then echo "removed $1"; return 0
+    fi
+    echo "kept $1: could not remove it"; kept=1; failed=1
 }
 
 # Paths under the version directory $1 that bloodc does not install. Prints nothing when there are none.
@@ -296,6 +321,7 @@ do_install() {
     VDIR="$LIBDIR/$V"
     CUR=$(link_version); [ "$CUR" != "?" ] || die "could not read $LINK; check it by hand, then try again"
     if [ -d "$LINK" ]; then die "$LINK is a directory, or a link to one; not changed"; fi
+    if lib_blind; then die "$LIBDIR cannot be searched or listed (nothing was changed)"; fi
     read_rec
     OLD_P=$REC_P; OLD_C=$REC_C
     check_record_path
@@ -395,6 +421,7 @@ do_rollback() {
         die "nothing to roll back to: the record ($REC_P -> $REC_C) does not describe the active version ($CUR); run install again"
     fi
     PDIR="$LIBDIR/$P"
+    if lib_blind || unsearchable_version "$PDIR"; then die "could not read version $P (nothing was changed)"; fi
     [ -f "$PDIR/bin/bloodc" ] && [ -x "$PDIR/bin/bloodc" ] || die "version $P is missing; not rolled back"
     if ! manifest_ok "$PDIR"; then
         if [ "$MANIFEST_ERR" = unreadable ]; then die "could not read version $P (nothing was changed)"; fi
@@ -423,17 +450,20 @@ do_uninstall() {
     CUR=$(link_version)
     UNREAD=0
     if [ "$CUR" = "?" ]; then echo "kept $LINK: could not read it, so bloodc does not know what it points to"; UNREAD=1; CUR=""; fi
-    if [ ! -d "$LIBDIR" ] && [ -z "$CUR" ] && [ ! -L "$LINK" ] && [ "$UNREAD" = 0 ]; then echo "nothing installed at $TARGET"; exit 0; fi
+    LIBBLIND=0
+    if lib_blind; then LIBBLIND=1; fi
+    if [ ! -d "$LIBDIR" ] && [ -z "$CUR" ] && [ ! -L "$LINK" ] && [ "$UNREAD" = 0 ] && [ "$LIBBLIND" = 0 ]; then
+        echo "nothing installed at $TARGET"; exit 0
+    fi
     kept=$UNREAD
     failed=0
-    # A library directory that cannot be searched hides every version and the link's version: nothing is removed.
-    LIBBLIND=0
-    if [ -e "$LIBDIR" ] && [ ! -x "$LIBDIR" ]; then
-        LIBBLIND=1; kept=1; failed=1; echo "kept $LIBDIR: it cannot be searched, so no version or link is removed"
+    # A library that cannot be searched or listed hides every version and the link's version: nothing is removed.
+    if [ "$LIBBLIND" = 1 ]; then
+        kept=1; failed=1; echo "kept $LIBDIR: it cannot be searched or listed, so no version or link is removed"
     fi
     # While the link cannot be read, no version may be removed: the link might point at one of them.
     if [ -d "$LIBDIR" ] && [ "$UNREAD" = 0 ] && [ "$LIBBLIND" = 0 ]; then
-        for vdir in "$LIBDIR"/* "$LIBDIR"/.[!.]*; do
+        for vdir in "$LIBDIR"/* "$LIBDIR"/.[!.]* "$LIBDIR"/..?*; do
             present "$vdir" || continue
             b=${vdir#"$LIBDIR"/}
             if [ "$b" = previous ]; then continue; fi
@@ -448,11 +478,9 @@ do_uninstall() {
                 f="${vdir:?}/$rel"
                 if ! plain_rel "$vdir" "$rel"; then echo "kept $f: a directory on its path is a link"; kept=1; continue; fi
                 if [ -f "$f" ] && [ ! -L "$f" ]; then
-                    if ! h=$(sha "$f"); then echo "kept $f: could not checksum it"; kept=1; failed=1; continue; fi
+                    if ! h=$(sha "$f" 2>/dev/null); then echo "kept $f: could not checksum it"; kept=1; failed=1; continue; fi
                     if [ "$h" != "$want" ]; then echo "kept $f: it changed after installation"; kept=1; continue; fi
-                    if [ "$DRY" = 1 ]; then echo "would remove $f"
-                    elif rm -f "$f"; then echo "removed $f"
-                    else echo "kept $f: could not remove it"; kept=1; failed=1; fi
+                    take "$f"
                 elif present "$f"; then
                     echo "kept $f: it changed after installation"; kept=1
                 fi
@@ -460,7 +488,7 @@ do_uninstall() {
             # The manifest goes only when every file it lists is gone, and no file bloodc did not install is left.
             all_gone=1
             while read -r _ rel || [ -n "$rel" ]; do
-                if [ -n "$rel" ] && present "${vdir:?}/$rel"; then all_gone=0; fi
+                if [ -n "$rel" ] && ! gone "${vdir:?}" "$rel"; then all_gone=0; fi
             done < "$vdir/MANIFEST"
             unexp=$(unexpected_in "$vdir")
             if [ -n "$unexp" ]; then
@@ -473,10 +501,12 @@ do_uninstall() {
                     all_gone=0; kept=1; echo "kept $vdir/$k: it is not in the manifest"
                 fi
             done
-            if [ "$DRY" != 1 ]; then
-                if [ "$all_gone" = 1 ]; then
-                    if rm -f "${vdir:?}/MANIFEST"; then :; else echo "kept $vdir/MANIFEST: could not remove it"; kept=1; failed=1; fi
+            if [ "$all_gone" = 1 ]; then
+                if [ "$DRY" = 1 ]; then [ -w "$vdir" ] || { echo "kept $vdir/MANIFEST: could not remove it"; kept=1; failed=1; }
+                elif ! rm -f "${vdir:?}/MANIFEST" 2>/dev/null; then echo "kept $vdir/MANIFEST: could not remove it"; kept=1; failed=1
                 fi
+            fi
+            if [ "$DRY" != 1 ]; then
                 for d in bin share/doc/bloodc share/doc share; do
                     if plain_rel "$vdir" "$d"; then rmdir "${vdir:?}/${d:?}" 2>/dev/null || true; fi
                 done
@@ -487,18 +517,15 @@ do_uninstall() {
     if [ -n "$CUR" ]; then
         if [ "$LIBBLIND" = 1 ]; then echo "kept $LINK: its version cannot be checked"; kept=1
         elif version_left "${LIBDIR:?}/$CUR"; then echo "kept $LINK: version $CUR still has files, so the link stays"; kept=1
-        elif [ "$DRY" = 1 ]; then echo "would remove $LINK"
-        elif rm -f "$LINK"; then echo "removed $LINK"
-        else echo "kept $LINK: could not remove it"; kept=1; failed=1
+        else take "$LINK"
         fi
     fi
-    if [ -f "$PREVFILE" ] && [ "$LIBBLIND" = 0 ]; then
-        read_rec
-        if bin_gone "$REC_P" && bin_gone "$REC_C"; then
-            if [ "$DRY" = 1 ]; then echo "would remove $PREVFILE"
-            elif rm -f "$PREVFILE"; then :
-            else echo "kept $PREVFILE: could not remove it"; kept=1; failed=1
-            fi
+    # The record stays whenever the versions it names do: all of them, while the link or the library cannot be read.
+    if [ "$LIBBLIND" = 0 ] && [ "$UNREAD" = 0 ] && present "$PREVFILE"; then
+        if [ -L "$PREVFILE" ] || [ ! -f "$PREVFILE" ]; then echo "kept $PREVFILE: it is not a regular file, so bloodc does not own it"; kept=1
+        else
+            read_rec
+            if { [ "$REC_P" = "-" ] || bin_gone "$REC_P"; } && { [ "$REC_C" = "-" ] || bin_gone "$REC_C"; }; then take "$PREVFILE"; fi
         fi
     fi
     if [ "$DRY" != 1 ]; then rmdir "${LIBDIR:?}" 2>/dev/null || true; fi
@@ -518,9 +545,9 @@ do_status() {
     elif [ -n "$CUR" ] && [ "$REC_P" = "$CUR" ] && [ "$REC_C" != "-" ]; then echo "earlier: $CUR (an interrupted swap to $REC_C is pending; rollback completes it)"
     else echo "earlier: none"; fi
     if [ -z "$CUR" ] && [ "$UNREADABLE" = 0 ] && present "$LINK"; then echo "note: $LINK exists and was not made by bloodc's installer"; fi
-    if [ -e "$LIBDIR" ] && [ ! -x "$LIBDIR" ]; then echo "versions: $LIBDIR cannot be searched"; fi
+    if lib_blind; then echo "versions: $LIBDIR cannot be searched or listed"; fi
     if [ -d "$LIBDIR" ]; then
-        for vdir in "$LIBDIR"/* "$LIBDIR"/.[!.]*; do
+        for vdir in "$LIBDIR"/* "$LIBDIR"/.[!.]* "$LIBDIR"/..?*; do
             present "$vdir" || continue
             v=$(basename "$vdir")
             if [ "$v" = previous ]; then continue; fi

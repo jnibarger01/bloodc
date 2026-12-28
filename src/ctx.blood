@@ -104,6 +104,8 @@ pub struct Cc {
     nodes: Vec<Nd>, items: Vec<Item>, pending: u32,
     // Chain units added to Cc.nest by the outermost operator chain being parsed, released when it ends (see Cc.chain_leave).
     chain_added: u32, chain_depth: u32,
+    // What this translation unit has used of MAX_STATIC_DATA and MAX_RANGE_ITEMS.
+    static_bytes: u64 = 0, range_items: u64 = 0,
     m: bcir.Module, f: bcir.Func, ret_ty: u32, sret: bcir.Opd, brk: u32, cont: u32, labels: Vec<Label>, switches: Vec<u32>,
     glob: Map<u32, u32>, param_loc: Vec<bcir.Opd>, old: bcir.Opd, va_list: u32, fname: u32, nanon: u32, at_packed: bool, at_align: u64, at_mode: u64, at_weak: bool, at_vis: bcir.Vis, packs: Vec<Pragma>, viss: Vec<Pragma>, pack_stack: Vec<(str, u64)>, vis_stack: Vec<u64>, weaks: Vec<str>, at_vector: u64, at_tu: bool, at_ms: bool, at_gnu_inline: bool, at_ctor: Option<u64>, at_dtor: Option<u64>, in_params: bool, in_struct: bool, at_keep: bool, at_section: str, param_arr: bool, arr_vol: bool, arr_cst: bool, in_static: bool, vla_code: Vec<u32>, nest: u32, vsets: Vec<Vec<u32>>, nvla: u32, asms: Vec<AsmSrc>, at_noreturn: bool, warnings: Vec<Warn>, live_vlas: Vec<u32>, jumps: Vec<Jump>, sys: Vec<bool>,
 }
@@ -266,6 +268,13 @@ pub const OPEN: u64 = 0xffff_ffff_ffff_ffff
 /// The largest object the compiler lays out (2^32 bytes). Static data is allocated in full, so a larger object would
 /// exhaust the arena; a larger object is refused with a diagnostic. Every size and sum stays far below u64 range.
 pub const MAX_OBJECT: u64 = 0x1_0000_0000
+/// The most static data with a nonzero value in one translation unit (256 MiB). The compiler holds each byte of it
+/// several times over; all-zero objects are not held and do not count.
+pub const MAX_STATIC_DATA: u64 = 0x1000_0000
+/// The most values range designators may add in one translation unit: one unit each in static storage, and
+/// AUTO_ITEM_COST units in automatic storage, where every value becomes instructions.
+pub const MAX_RANGE_ITEMS: u64 = 0x400_0000
+pub const AUTO_ITEM_COST: u64 = 64
 
 pub fn Ty.is_int(t: Ty) -> bool { t.k is .Int | .Bool }
 pub fn Ty.is_flt(t: Ty) -> bool { t.k is .F32 | .F64 | .F80 }

@@ -48,15 +48,18 @@ with `--destdir` works after it is moved.
   is kept and reported, and the link is kept if the version it points at still has files. Unrelated files in the
   prefix are never touched, and directories are removed only when they are empty. A file bloodc did not install
   inside a version (for example `notes.txt`), a dangling entry in `lib/bloodc`, and an interrupted-install directory
-  are each listed and kept, and the manifest of a version that keeps such a file is kept too. A dry run reports the
-  same things, and prints "would remove" for each file it would remove, including `lib/bloodc/previous`. If a file cannot be removed, uninstall reports
-  it, finishes what it can, and exits non-zero.
+  are each listed and kept, and the manifest of a version that keeps such a file is kept too. A record path that is a
+  link or not a regular file is kept and reported. If a file cannot be removed, uninstall reports it, finishes what it
+  can, and exits non-zero. A dry run changes nothing and reports the same things with the same exit status, with
+  "would remove" for each file; it predicts a removal that would fail from the directory's permissions, so a failure
+  with another cause (a read-only or immutable file system entry) shows only in the real run.
 - **status** prints the active version, the earlier version, and each installed version with whether its files match.
   A link it cannot read is reported as unreadable, and a checksum that cannot be computed is reported as such, not as a change.
 - **verify** checks the active version against its manifest and runs it. It exits non-zero if either fails, and says
   which of the three happened: an unreadable link, a checksum failure, or a changed version. A directory the installer
-  must read that cannot be searched or listed (a library directory, a version directory or its `bin`, `share` or `doc` directories, or
-  any directory on the way to the link) is reported as such, and nothing under it is removed or assumed absent.
+  must read that cannot be searched or listed (`lib`, `lib/bloodc`, a version directory or its `bin`, `share` or `doc`
+  directories, or any directory on the way to the link) is reported as such, and nothing under it is removed or assumed
+  absent. A version is a name of letters, digits and `._+-` that does not start with `.` or `-` and is not `previous`.
 
 ## Safety
 
@@ -76,8 +79,8 @@ with `--destdir` works after it is moved.
   limited to the three files install writes; any other entry is kept and reported by uninstall.
 - Uninstall and the checksum checks never follow a symbolic link: a version directory, or a directory on the path to
   a file, that is a link is kept and reported. A directory or non-link at the link's name is refused, so a new link is
-  never moved into it. A record path that is not a regular file is refused before any change by install and rollback; uninstall does not
-  check it yet (see docs/FUTURE-BACKLOG.md).
+  never moved into it. A record path that is not a regular file is refused before any change by install and rollback, and kept by
+  uninstall.
 - Activation and rollback are single renames of the link, so the link always names a complete version. The record
   is written with noclobber, and a planted file or symlink at its temporary name is not followed.
 
@@ -100,12 +103,13 @@ with `--destdir` works after it is moved.
 
 ## Tests
 
-`tests/install_test.sh build/bloodc` runs 47 cases in temporary directories: a fresh install, reinstalling, an
+`tests/install_test.sh build/bloodc` runs 76 cases in temporary directories: a fresh install, reinstalling, an
 upgrade, rollback in both directions, rollback that refuses a changed or missing version, an unowned `bin/bloodc`
 with and without `--force` (including a directory planted at the aside name, and a failed move-aside that writes no
 record), uninstall that keeps changed files and never follows a link, `DESTDIR`, dry run, a relative prefix, a signal during
 staging, `verify` after a change, a binary without a version, an interrupted install completed by rollback, a failed
-activation restored with and without `--force`, and a link kept while a file of its version remains, a record path that is not a regular file, and a directory at the
+activation restored with and without `--force`, a link kept while a file of its version remains, a dry-run uninstall
+compared with the real one over many damaged and permission-restricted states, a record path that is not a regular file, and a directory at the
 link's name, and the round 16 cases: a dry run that predicts the link removal, an unexpected file that keeps its
 manifest, dangling and staging entries reported, a failed removal exiting non-zero, a checksum failure not reported as
 a change, a link whose version is `.` refused, an unreadable link reported by `verify`, and a failed activation that

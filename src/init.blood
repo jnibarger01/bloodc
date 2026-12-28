@@ -109,14 +109,17 @@ priv fn Cc.init_array(mut c: Cc, t: Ty, off: u64, mut out: Vec<Item>) -> u64 fai
             if c.eat(P_ELLIPSIS) { hi = c.const_int()? }
             c.want(P_RBRACK)?
             if hi >= t.n || hi < i { fail c.err("designator is past the end of the array") }
+            // An unknown bound does not limit the index, so the size it implies does.
+            if sz != 0 && hi >= MAX_OBJECT / sz { fail c.err("array is too large") }
             let from = out.len()
             c.designated(t.base, off + i * sz, NOMEM, mut out)?
             let to = out.len()
-            if hi != i {
+            if hi != i && to != from {
+                c.charge_range(hi - i, to - from)?
                 for k in from..to { if c.has_effects(out[k].nd) { fail c.err("side effects in a range designator are not supported") } }
                 for j in (i + 1)..=hi { for k in from..to { let it = out[k]; it.off += (j - i) * sz; out.push(it) } }
-                i = hi
             }
+            i = hi
         } else {
             if i >= t.n { fail c.err("too many initializers") }
             let _ = c.init(t.base, off + i * sz, NOMEM, mut out)?
@@ -129,6 +132,13 @@ priv fn Cc.init_array(mut c: Cc, t: Ty, off: u64, mut out: Vec<Item>) -> u64 fai
     max
 }
 
+/// Charges `copies` more copies of a range designator's `each` values to the unit's budget, before they are made.
+priv fn Cc.charge_range(mut c: Cc, copies: u64, each: u64) fails { CErr } {
+    let cost = each * (if c.depth == 0 || c.in_static { 1 } else { AUTO_ITEM_COST })
+    if copies > (MAX_RANGE_ITEMS - c.range_items) / cost { fail c.err("initializer is too large") }
+    c.range_items += copies * cost
+}
+
 /// After one designator: follow any further ones, then `=` and the value.
 priv fn Cc.designated(mut c: Cc, ty: u32, off: u64, mem: u32, mut out: Vec<Item>) fails { CErr } {
     if c.eat(P_DOT) {
@@ -137,10 +147,14 @@ priv fn Cc.designated(mut c: Cc, ty: u32, off: u64, mem: u32, mut out: Vec<Item>
         return c.designated(c.mems[f.mem.to_u64()].ty, off + f.off, f.mem, mut out)?
     }
     if c.eat(P_LBRACK) {
+        if !(c.k(ty) is .Arr) { fail c.err("array designator applies only to an array") }
         let i = c.const_int()?
         c.want(P_RBRACK)?
         let el = c.ty(ty).base
-        return c.designated(el, off + i * c.size(el), NOMEM, mut out)?
+        let sz = c.size(el)
+        if i >= c.ty(ty).n { fail c.err("designator is past the end of the array") }
+        if sz != 0 && i >= MAX_OBJECT / sz { fail c.err("array is too large") }
+        return c.designated(el, off + i * sz, NOMEM, mut out)?
     }
     let _ = c.eat(P_ASSIGN)
     let _ = c.init(ty, off, mem, mut out)?
@@ -195,13 +209,34 @@ priv fn put_bytes(mut b: Vec<u8>, off: u64, v: u64, n: u64) {
     for i in 0..n { b[off + i] = ((v >> (i * 8)) & 255).to_u8() }
 }
 
+/// Whether an item is a constant that stores only zero bytes.
+priv fn Cc.is_zero_item(c: Cc, it: Item) -> bool {
+    if it.str_id != NOSTR {
+        for x in c.strs[it.str_id.to_u64()] { if x != 0 { return false } }
+        return true
+    }
+    let x = c.at(it.nd)
+    if x.k is .Num | .Flt { return x.v == 0 }
+    c.ty(it.ty).k is .Ptr && c.addr_const(it.nd) is .Some(a) && a.sym == NOSYM && a.off == 0
+}
+
 /// Builds static data from constant items.
 pub fn Cc.static_data(mut c: Cc, sym: u32, size0: u64, align: u64, items: Vec<Item>, constant: bool) fails { CErr } {
     let size = size0
+    let zero_data = true
     for it in items {
         let end = it.off + (if it.str_id != NOSTR { it.len } else { c.size(it.ty) })
         if end > size { size = end }
+        if !c.is_zero_item(it) { zero_data = false }
     }
+    // All-zero data is emitted as `zeroinitializer`, so it is never built in memory, whatever its size.
+    if zero_data {
+        c.m.syms[sym.to_u64()].defined = true
+        c.m.globals.push(bcir.Global { sym, size, align, bytes: [], relocs: [], constant })
+        return
+    }
+    if size > MAX_STATIC_DATA - c.static_bytes { fail c.err("static data is too large") }
+    c.static_bytes += size
     let b: Vec<u8> = Vec.filled(size, 0)
     let rel: Vec<bcir.Reloc> = []
     let done: u64 = 0

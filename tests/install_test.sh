@@ -449,5 +449,93 @@ if [ "$urc" -ne 0 ] && grep -q "could not finish" "$T/u" && [ -L "$P/bin/bloodc"
     ok "an unreadable manifest is reported with a summary and keeps its version"
 else bad "unreadable manifest" "rc=$urc: $(cat "$T/u")"; fi
 
+# A dry-run uninstall changes nothing, and predicts the real run: the same files, the same reasons, the same exit
+# status. Each state is built by `twin NAME 'commands'`, with $P an installed prefix holding 1.0.0 and 2.0.0.
+listing() { find "$1" -printf '%y %m %s %l %p\n' 2>/dev/null | sort; }
+twin() {
+    name=$1; fresh "twin $name"; P="$d/prefix"; fake_bin "$d/a" 1.0.0; fake_bin "$d/b" 2.0.0
+    inst --bin "$d/a" --prefix "$P" install >/dev/null 2>&1; inst --bin "$d/b" --prefix "$P" install >/dev/null 2>&1
+    L="$P/lib/bloodc"; eval "$2"
+    listing "$P" >"$T/before"
+    inst --dry-run --prefix "$P" uninstall >"$T/dry" 2>&1; drc=$?
+    listing "$P" >"$T/after"
+    inst --prefix "$P" uninstall >"$T/real" 2>&1; rrc=$?
+    chmod -R u+rwx "$P" 2>/dev/null
+    sed 's/^would remove /removed /; s/^would keep /kept /' "$T/dry" | sort >"$T/want"; sort "$T/real" >"$T/got"
+    if ! cmp -s "$T/before" "$T/after"; then bad "dry run, $name" "the dry run changed the prefix"
+    elif [ "$drc" != "$rrc" ] || ! cmp -s "$T/want" "$T/got"; then bad "dry run, $name" "rc $drc/$rrc: $(diff "$T/want" "$T/got" | head -6)"
+    else ok "dry run predicts uninstall: $name"; fi
+}
+twin "two versions" ':'
+twin "changed file" 'echo x >> "$L/2.0.0/bin/bloodc"'
+twin "unexpected file" 'echo x > "$L/1.0.0/extra"'
+twin "missing file" 'rm "$L/1.0.0/share/doc/bloodc/LICENSE"'
+twin "no manifest" 'rm "$L/1.0.0/MANIFEST"'
+twin "unreadable manifest" 'chmod 000 "$L/1.0.0/MANIFEST"'
+twin "unreadable file" 'chmod 000 "$L/1.0.0/bin/bloodc"'
+twin "unsearchable version directory" 'chmod 600 "$L/1.0.0/bin"'
+twin "unlistable library directory" 'chmod 300 "$L"'
+twin "unsearchable library directory" 'chmod 600 "$L"'
+twin "unsearchable lib" 'chmod 000 "$P/lib"'
+twin "unsearchable prefix bin" 'chmod 000 "$P/bin"'
+twin "unreadable record" 'chmod 000 "$L/previous"'
+twin "unwritable bin of a version" 'chmod 500 "$L/2.0.0/bin"'
+twin "unwritable version directory" 'chmod 500 "$L/1.0.0"'
+twin "unwritable library directory" 'chmod 500 "$L"'
+twin "unwritable prefix bin" 'chmod 500 "$P/bin"'
+twin "version removed by hand" 'rm -rf "$L/2.0.0"'
+twin "foreign link" 'ln -sfn /bin/true "$P/bin/bloodc"'
+twin "hidden entries" 'mkdir "$L/.staging-9.9.9.1"; echo x > "$L/..hidden"; ln -s /nowhere "$L/dangling"'
+twin "record is a link" 'rm "$L/previous"; echo "1.0.0 2.0.0" > "$d/mine"; ln -s "$d/mine" "$L/previous"'
+twin "record is a directory" 'rm "$L/previous"; mkdir "$L/previous"'
+
+# Nothing under a library directory that cannot be listed is assumed absent.
+fresh unlistable_lib
+P="$d/prefix"; fake_bin "$d/nb" 0.3.0; inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1; rm "$P/bin/bloodc"
+chmod 300 "$P/lib/bloodc"
+inst --prefix "$P" uninstall >"$T/u" 2>&1; urc=$?; inst --prefix "$P" status >"$T/s" 2>&1
+chmod 755 "$P/lib/bloodc"
+if [ "$urc" -ne 0 ] && grep -q "cannot be searched or listed" "$T/u" && grep -q "cannot be searched or listed" "$T/s" && [ -f "$P/lib/bloodc/0.3.0/bin/bloodc" ]; then
+    ok "an unlistable library directory is reported and nothing is assumed absent"
+else bad "unlistable library" "rc=$urc: $(cat "$T/u" "$T/s")"; fi
+
+# Install into a library that cannot be listed says so, in a dry run too, and changes nothing.
+fresh install_blind
+P="$d/prefix"; fake_bin "$d/nb" 0.3.0; fake_bin "$d/nb2" 0.4.0; inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+chmod 300 "$P/lib/bloodc"
+inst --bin "$d/nb2" --prefix "$P" --dry-run install >"$T/dry" 2>&1; drc=$?
+inst --bin "$d/nb2" --prefix "$P" install >"$T/o" 2>&1; rrc=$?
+chmod 755 "$P/lib/bloodc"
+if [ "$drc" -ne 0 ] && [ "$rrc" -ne 0 ] && grep -q "cannot be searched or listed" "$T/dry" && grep -q "cannot be searched or listed" "$T/o" && [ "$(linked "$P")" = 0.3.0 ]; then
+    ok "install refuses a library that cannot be listed"
+else bad "install blind" "rc=$drc/$rrc: $(cat "$T/dry" "$T/o")"; fi
+
+# The same when the directory holding the library cannot be searched: the link stays.
+fresh unsearchable_lib
+P="$d/prefix"; fake_bin "$d/nb" 0.3.0; inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+chmod 000 "$P/lib"
+inst --prefix "$P" uninstall >"$T/u" 2>&1; urc=$?; inst --prefix "$P" verify >"$T/v" 2>&1
+chmod 755 "$P/lib"
+if [ "$urc" -ne 0 ] && [ -L "$P/bin/bloodc" ] && grep -q "could not read" "$T/v" && ! grep -q "changed since" "$T/v"; then
+    ok "an unsearchable lib directory keeps the link and is not reported as a change"
+else bad "unsearchable lib" "rc=$urc: $(cat "$T/u" "$T/v")"; fi
+
+# A record path that is a link or a directory is kept and reported, and a hidden entry is listed.
+fresh odd_record
+P="$d/prefix"; fake_bin "$d/nb" 0.3.0; inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+echo "- 0.3.0" > "$d/mine"; ln -s "$d/mine" "$P/lib/bloodc/previous"; echo x > "$P/lib/bloodc/..hidden"
+inst --prefix "$P" uninstall >"$T/u" 2>&1
+if [ -L "$P/lib/bloodc/previous" ] && grep -q "previous: it is not a regular file" "$T/u" && grep -q '\.\.hidden' "$T/u"; then
+    ok "a planted record link is kept, and hidden entries are listed"
+else bad "odd record" "$(cat "$T/u")"; fi
+
+# Names the rollback record uses for itself are not versions.
+for v in previous - -x; do
+    fresh "name $v"; P="$d/prefix"; fake_bin "$d/nb" "$v"
+    if ! inst --bin "$d/nb" --prefix "$P" install >"$T/o" 2>&1 && grep -q "cannot read a version" "$T/o" && [ ! -e "$P/lib" ]; then
+        ok "a version named '$v' is refused"
+    else bad "version name '$v'" "$(cat "$T/o")"; fi
+done
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

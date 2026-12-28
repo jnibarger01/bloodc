@@ -377,3 +377,20 @@ version is `.` or `..` is not treated as bloodc's; an unreadable link is reporte
 activation removes its temporary link, with rollback checking the link it switched to. The offsetof designator defect
 is fixed and covered by the three `tests/c/` programs named in the fixed entry above. Low-severity wording items and
 other non-blocking notes are listed in docs/FUTURE-BACKLOG.md.
+
+**Round 17 (on top of `2b3079b`).** Reviews of the round 16 commits each ended in BLOCK and were fixed in turn. The two
+reviews of `2b3079b` stopped before a verdict, so it was audited directly, with these results:
+
+- The round 16 range check refused valid programs that `e67b4a8`, GCC and Clang accept: one-past-end offsetof
+  (`m[2]`) and the trailing-array idiom (`d[16]` on a last `char d[1]`). Now accepted
+  (`tests/c/offsetof_designators.c`); the refusals are `tests/c/bad_offsetof_*.c`.
+- Compiler traps on extreme constants in initializers (index overflow, static data and range expansion running out of
+  memory), some older than this branch. A sweep of 20 extreme values through 54 constant positions went from 186
+  inputs exiting other than 0 or 1 to none. Limits are in docs/LIMITS.md; tests are `tests/c/bad_designator_*.c`,
+  `bad_static_data_*.c`, `bad_range_expansion*.c`, `bad_vector_huge.c`, and `static_init_bounds.c`.
+- Out-of-range nested designators (`[1][5]` on `int a[2][2]`) and flexible array members initialized at block scope
+  were accepted and wrote outside the object. Both are refused (`bad_designator_*range.c`, `bad_flex_*.c`).
+- Uninstall: an unlistable `lib/bloodc` or unsearchable `lib` was treated as empty; a dry run disagreed with the real
+  run on unwritable directories and on `previous`; a planted record link was removed. Dry and real runs now share one
+  removal predicate, and `tests/install_test.sh` (76 cases) compares them over 22 states. Version names `previous`
+  and `-...` are refused.
