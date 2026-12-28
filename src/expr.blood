@@ -272,18 +272,27 @@ pub fn Cc.convertible(c: Cc, n: u32, ty: u32) fails { CErr } {
     if !f.is_scalar() || !t.is_scalar() || (f.k is .Ptr && t.is_flt()) || (t.k is .Ptr && f.is_flt()) { fail c.err("incompatible types in conversion") }
 }
 
+// Adds the nodes built since `mark` to `grown`, unless the result `l` is a constant: a folded constant builds no
+// level of the tree, so constant chains are not limited.
+fn Cc.charge(c: Cc, grown: u64, mark: u64, l: u32) -> u64 {
+    if c.at(l).k is .Num { grown } else { grown + (c.nodes.len() - mark) }
+}
+
 pub fn Cc.expr(mut c: Cc) -> u32 fails { CErr } {
     let n = c.assign_expr()?
-    // Each comma that builds a node adds one level to the tree, so the chain is counted like nesting.
-    let ops: u32 = 0
+    // The chain is bounded by the nodes it creates, since each node can add one level to the tree. Constant
+    // operands fold and create none, so they are not limited.
+    let grown: u64 = 0
+    let mark = c.nodes.len()
     while c.eat(P_COMMA) {
+        grown = c.charge(grown, mark, n)
+        if grown >= NEST_LIMIT.to_u64() { fail c.err("expression is nested too deeply") }
+        mark = c.nodes.len()
         let r = c.assign_expr()?
         r = c.rv(r)
         // GCC and Clang fold `((void)sizeof(..), 0)`, so it can appear in a constant.
         let l = if c.at(n).k is .Cast && c.nty(n).k is .Void { c.at(n).a } else { n }
         if c.at(l).k is .Num && c.at(r).k is .Num { n = r; continue }
-        ops += 1
-        if ops >= NEST_LIMIT { fail c.err("expression is nested too deeply") }
         n = c.nd(Nd { k: .Comma, a: n, b: r, ty: c.at(r).ty })
     }
     n
@@ -417,9 +426,14 @@ priv fn bin_op(id: u32) -> BinOp {
 
 priv fn Cc.binary(mut c: Cc, min: u32) -> u32 fails { CErr } {
     let l = c.cast_expr()?
-    // Each operator that builds a node adds one level to the tree; constant operators fold and add none.
-    let ops: u32 = 0
+    // The chain is bounded by the nodes it creates: an operator can build more than one node (an implicit cast
+    // wraps an operand), and each node can add a level to the tree. Constant operators fold and create none.
+    let grown: u64 = 0
+    let mark = c.nodes.len()
     loop {
+        grown = c.charge(grown, mark, l)
+        if grown >= NEST_LIMIT.to_u64() { fail c.err("expression is nested too deeply") }
+        mark = c.nodes.len()
         let t = c.tk()
         if !(t.k is .Punct) { break }
         let o = bin_op(t.id)
@@ -435,15 +449,9 @@ priv fn Cc.binary(mut c: Cc, min: u32) -> u32 fails { CErr } {
                 if ta != is_and { l = c.num(if is_and { 0 } else { 1 }, TY_INT); continue }
                 if c.at(b).k is .Num { l = c.num(if c.at(b).v != 0 { 1 } else { 0 }, TY_INT); continue }
             }
-            ops += 1
-            if ops >= NEST_LIMIT { fail c.err("expression is nested too deeply") }
             l = c.nd(Nd { k: o.k, a, b, ty: TY_INT })
         } else {
             l = if o.swap { c.bin(o.k, r, l)? } else { c.bin(o.k, l, r)? }
-            if !(c.at(l).k is .Num) {
-                ops += 1
-                if ops >= NEST_LIMIT { fail c.err("expression is nested too deeply") }
-            }
         }
     }
     l
@@ -591,11 +599,13 @@ priv fn Cc.member(mut c: Cc, s: u32, name: u32) -> u32 fails { CErr } {
 
 priv fn Cc.postfix(mut c: Cc) -> u32 fails { CErr } {
     let n = c.primary()?
-    // Each operator in the chain adds a level to the tree the later passes walk, so a chain is bounded like nesting.
-    let ops: u32 = 0
+    // Bounded by the nodes the chain creates, as for binary operators: a subscript builds an add and a dereference.
+    let grown: u64 = 0
+    let mark = c.nodes.len()
     loop {
-        ops += 1
-        if ops >= NEST_LIMIT { fail c.err("postfix chain is nested too deeply") }
+        grown = c.charge(grown, mark, n)
+        if grown >= NEST_LIMIT.to_u64() { fail c.err("postfix chain is nested too deeply") }
+        mark = c.nodes.len()
         if c.eat(P_LBRACK) {
             let i = c.expr()?
             c.want(P_RBRACK)?

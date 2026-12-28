@@ -93,11 +93,20 @@ write_rec() {
     mv -f "$tmp" "$PREVFILE" || { rm -f "$tmp"; die "could not write $PREVFILE"; }
 }
 
-# Points the link at version $1 with one rename.
+# Points the link at version $1 with one rename. Returns non-zero, and leaves the link as it was, on failure.
 activate() {
     tmp="$LINK.tmp.$$"
     rm -f "$tmp"
-    ln -s "../lib/bloodc/$1/bin/bloodc" "$tmp" && mv -f "$tmp" "$LINK" || { rm -f "$tmp"; die "could not point $LINK at version $1"; }
+    if ln -s "../lib/bloodc/$1/bin/bloodc" "$tmp" && mv -f "$tmp" "$LINK"; then return 0; fi
+    rm -f "$tmp"
+    return 1
+}
+
+# Puts back a file that install moved aside, if the link is not in place. Used on every exit.
+put_back_aside() {
+    if [ -n "$ASIDE" ] && [ ! -e "$LINK" ] && [ ! -L "$LINK" ] && { [ -e "$ASIDE" ] || [ -L "$ASIDE" ]; }; then
+        mv -n "$ASIDE" "$LINK" 2>/dev/null || echo "install: the unowned file is still at $ASIDE" >&2
+    fi
 }
 
 # True when some file that a version's manifest lists still exists.
@@ -120,6 +129,7 @@ do_install() {
     CUR=$(link_version)
     read_rec
     OLD_P=$REC_P; OLD_C=$REC_C
+    HAD_REC=0; if [ -f "$PREVFILE" ]; then HAD_REC=1; fi
     if [ -n "$CUR" ]; then FROM=$CUR; else FROM=-; fi
     ASIDE=""
     if [ -e "$LINK" ] || [ -L "$LINK" ]; then
@@ -142,7 +152,7 @@ do_install() {
 
     mkdir -p "$LIBDIR" "$TARGET/bin" || die "cannot create $LIBDIR and $TARGET/bin"
     STG="$LIBDIR/.staging-$V.$$"
-    trap 'rm -rf "$STG" "$LINK.tmp.$$" "$PREVFILE.tmp.$$"' EXIT
+    trap 'put_back_aside; rm -rf "$STG"; rm -f "$LINK.tmp.$$" "$PREVFILE.tmp.$$"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
@@ -164,19 +174,20 @@ do_install() {
     if [ -n "$CUR" ] && [ "$CUR" != "$V" ]; then write_rec "$FROM" "$V"; fi
 
     if [ -n "$ASIDE" ]; then
+        if [ -e "$ASIDE" ] || [ -L "$ASIDE" ]; then die "$ASIDE already exists; move it away and run install again"; fi
         mv -n "$LINK" "$ASIDE" || die "could not move $LINK aside"
-        [ -e "$ASIDE" ] || [ -L "$ASIDE" ] || die "could not move $LINK aside (the name $ASIDE is taken)"
+        if [ -e "$LINK" ] || [ -L "$LINK" ] || { [ ! -e "$ASIDE" ] && [ ! -L "$ASIDE" ]; }; then die "could not move $LINK aside"; fi
         echo "install: moved the unowned $LINK aside to $ASIDE" >&2
     fi
-    activate "$V"
-    if ! reports_version "$LINK" "$V"; then
+    if ! activate "$V" || ! reports_version "$LINK" "$V"; then
         # Put back what was there before: the earlier link and record, or nothing and the moved-aside file.
         if [ -n "$CUR" ]; then
-            activate "$CUR"; write_rec "$OLD_P" "$OLD_C"
+            activate "$CUR" || echo "install: could not restore the link to $CUR" >&2
         else
-            rm -f "$LINK" "$PREVFILE"
-            if [ -n "$ASIDE" ]; then mv -n "$ASIDE" "$LINK" || echo "install: the unowned file is still at $ASIDE" >&2; fi
+            rm -f "$LINK"
         fi
+        if [ "$HAD_REC" = 1 ]; then write_rec "$OLD_P" "$OLD_C"; else rm -f "$PREVFILE"; fi
+        put_back_aside
         die "the new link does not run version $V; the earlier state was restored"
     fi
     echo "installed bloodc $V at $TARGET"
@@ -207,7 +218,7 @@ do_rollback() {
     trap 'exit 143' TERM
     trap 'exit 129' HUP
     write_rec "$CUR" "$P"
-    activate "$P"
+    activate "$P" || die "could not point $LINK at version $P"
     echo "rolled back: active version is $P (was $CUR)"
     exit 0
 }

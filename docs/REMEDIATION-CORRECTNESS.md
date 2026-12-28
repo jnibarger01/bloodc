@@ -306,7 +306,7 @@ changes no file under `src/`, and its compiler binary is byte-identical to the o
 spends a unit of the shared `NEST_LIMIT` budget: conditional else branches, array suffixes, struct and union bodies,
 initializer braces, the postfix chain, and the `#if` evaluator. Probes that crashed at 20,000 levels (ternary chains,
 array dimensions, nested structs and unions, `#if` parentheses and unary operators) now give a diagnostic at both
-`-O0` and `-O2`. A postfix chain that crashed at 1,282 levels inside a function is refused at 779. The measured limits
+`-O0` and `-O2`. A postfix chain that crashed at 1,282 levels inside a function is refused at 390 nodes. The measured limits
 and the C11 minimums they satisfy are in `docs/LIMITS.md`; `tests/nesting_limits.py` checks them. Parentheses keep
 their earlier depth: 259 accepted, which satisfies the project's requirement of 256.
 
@@ -316,7 +316,10 @@ earlier in-place design was reviewed in rounds 3 to 5, and each round found a ne
 rollback; the new layout has no in-place file replacement. `tests/install_test.sh` runs 21 cases. Round 6 review of
 `ae2aedf` found five installer defects (the record written before the link moved, a failed activation that left a
 broken link, a move-aside name collision, a predictable temporary name, and a link removed while its version still had a
-file). They are fixed in the next commit and covered by the new cases.
+file). Round 7 review of `921fcba` found more: operator chains that build several nodes per operator (a crash below the
+limit), a subscript chain, a broken move-aside check, and a signal after the move-aside. These are fixed. The chain
+limits now count the nodes built. Tests cover the rollback and activation cases and the signal after the move-aside.
+The move-aside name collision and the temporary-name cases are not covered by a test.
 
 **Gates for the current candidate.** See the candidate record at the end of this section. Earlier gate and mutation
 results name the commits they ran on and are not evidence for later commits.

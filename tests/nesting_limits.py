@@ -100,6 +100,21 @@ def binary_var(n):
     return fn("int a = 1; int x = a" + "+a" * n + "; (void)x;")
 
 
+def binary_mixed(n):
+    # Mixed types: each operator wraps its left operand in an implicit conversion, so one operator builds two nodes.
+    return fn("int a = 1; long b = 1; int x = (a<b)" + "==b" * n + "; (void)x;")
+
+
+def subscript_chain(n):
+    # Subscripts on a pointer: each one builds an addition and a dereference.
+    return fn("int " + "*" * 800 + "p = 0; int x = p" + "[0]" * n + "; (void)x;")
+
+
+def float_chain(n):
+    # Floating-point constants are not folded, so each operator builds a node.
+    return fn("double x = 1.0" + "+1.0" * n + "; (void)x;")
+
+
 def comma_var(n):
     return fn("int a = 1; int x = (a" + ",a" * n + "); (void)x;")
 
@@ -133,8 +148,8 @@ CASES = [
     ("unary operators", unary, 388, 389),
     ("casts", cast, 777, 778),
     ("sizeof", sizeof, 194, 195),
-    ("call arguments", call_chain, 259, 260),
-    ("postfix chain", postfix, 778, 779),
+    ("call arguments", call_chain, 194, 195),
+    ("postfix chain", postfix, 389, 390),
     ("array declarator dimensions", arr_dims, 776, 777),  # C11 minimum: 12 declarator levels
     ("parenthesized declarator", decl_paren, 778, 779),
     ("struct nesting", struct_nest, 778, 779),          # C11 minimum: 15 levels
@@ -143,9 +158,12 @@ CASES = [
     ("if statements", if_nest, 777, 778),
     ("#if parentheses", pp_if_paren, 389, 390),          # C11 minimum: 63 levels of conditional inclusion
     ("#if unary operators", pp_unary, 778, 779),
-    ("binary operator chain (non-constant)", binary_var, 779, 780),
-    ("comma chain (non-constant)", comma_var, 779, 780),
+    ("binary operator chain (non-constant)", binary_var, 389, 390),
+    ("comma chain (non-constant)", comma_var, 390, 391),
     ("macro argument nesting", macro_args, 781, 782),
+    ("binary operators, mixed types", binary_mixed, 259, 260),
+    ("subscript chain", subscript_chain, 155, 156),
+    ("floating-point operator chain", float_chain, 389, 390),
 ]
 UNLIMITED = [
     # (name, generator, depth that must compile): no refusal below this depth; checked for crashes only

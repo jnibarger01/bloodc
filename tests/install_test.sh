@@ -192,5 +192,14 @@ inst --prefix "$P" uninstall >/dev/null 2>&1
 if [ -L "$P/bin/bloodc" ]; then ok "uninstall keeps the link while a file of the active version remains"
 else bad "link kept" "link removed"; fi
 
+# 22. A signal after the unowned file is moved aside and before the link is made puts that file back.
+fresh signal_aside
+P="$d/prefix"; mkdir -p "$P/bin" "$d/shim2"; printf 'someone else\n' > "$P/bin/bloodc"
+printf '#!/bin/sh\nkill -TERM $PPID\nexit 1\n' > "$d/shim2/ln"; chmod +x "$d/shim2/ln"
+PATH="$d/shim2:$PATH" inst --bin "$B" --prefix "$P" --force install >"$T/o" 2>&1
+if [ -f "$P/bin/bloodc" ] && [ "$(cat "$P/bin/bloodc")" = "someone else" ]; then
+    ok "a signal after --force moves the unowned file aside puts it back"
+else bad "signal after move-aside" "$(cat "$T/o") $(ls -la "$P/bin" 2>&1)"; fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
