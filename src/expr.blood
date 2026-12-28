@@ -841,7 +841,10 @@ priv fn Cc.builtin(mut c: Cc, nm: str) -> u32 fails { CErr } {
                 c.want(P_RBRACK)?
                 if (n > 0 && i >= n) || i > 0xFFFF_FFFF { fail c.err("offsetof subscript is out of range") }
                 ty = c.ty(ty).base
-                off += i * c.size(ty)
+                // The product must fit in u64 with the offset so far; an oversized one is refused, not trapped.
+                let sz = c.size(ty)
+                if sz != 0 && i > (0xFFFF_FFFF_FFFF_FFFF - off) / sz { fail c.err("offsetof subscript is out of range") }
+                off += i * sz
             } else { break }
             dot = true
         }

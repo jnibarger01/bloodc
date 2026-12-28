@@ -276,7 +276,12 @@ do_install() {
     fi
     SAME=0
     if present "$VDIR"; then
-        if manifest_ok "$VDIR" && [ "$(sha "$VDIR/bin/bloodc")" = "$(sha "$BIN")" ]; then SAME=1
+        if manifest_ok "$VDIR"; then
+            b=$(sha "$VDIR/bin/bloodc") || die "could not checksum $VDIR/bin/bloodc (nothing was changed)"
+            n=$(sha "$BIN") || die "could not checksum $BIN (nothing was changed)"
+            if [ "$b" = "$n" ]; then SAME=1
+            else die "version $V is already installed with different contents at $VDIR; build a new version, or remove that directory"; fi
+        elif [ "$MANIFEST_ERR" = checksum ]; then die "could not checksum the files of version $V at $VDIR (nothing was changed)"
         else die "version $V is already installed with different contents at $VDIR; build a new version, or remove that directory"; fi
     fi
     if [ "$DRY" = 1 ]; then

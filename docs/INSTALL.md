@@ -49,7 +49,8 @@ with `--destdir` works after it is moved.
   prefix are never touched, and directories are removed only when they are empty. A file bloodc did not install
   inside a version (for example `notes.txt`), a dangling entry in `lib/bloodc`, and an interrupted-install directory
   are each listed and kept, and the manifest of a version that keeps such a file is kept too. A dry run reports the
-  same things, and prints "would remove" for each file it would remove. If a file cannot be removed, uninstall reports
+  same things, and prints "would remove" for each file it would remove. One known exception: a dry run does not
+  predict the removal of `lib/bloodc/previous`, which the real run removes (see docs/FUTURE-BACKLOG.md). If a file cannot be removed, uninstall reports
   it, finishes what it can, and exits non-zero.
 - **status** prints the active version, the earlier version, and each installed version with whether its files match.
   A link it cannot read is reported as unreadable, and a checksum that cannot be computed is reported as such, not as a change.
@@ -58,8 +59,9 @@ with `--destdir` works after it is moved.
 
 ## Safety
 
-- The installer checks the compiler and the destination before it changes anything. A refused install creates no
-  directories.
+- The installer checks the compiler and the destination before it changes anything. An install refused before staging
+  creates no directories. A failure while copying the README or LICENSE can leave the library directories behind;
+  they are empty, and uninstall removes them only when it can.
 - If activation fails, or the new version does not run through the link, the installer puts back the earlier link
   and record, and moves a file it set aside back to `bin/bloodc`. A signal (INT, TERM, HUP) after the file is moved
   aside also puts it back. The earlier state is then in place.
@@ -73,7 +75,8 @@ with `--destdir` works after it is moved.
   limited to the three files install writes; any other entry is kept and reported by uninstall.
 - Uninstall and the checksum checks never follow a symbolic link: a version directory, or a directory on the path to
   a file, that is a link is kept and reported. A directory or non-link at the link's name is refused, so a new link is
-  never moved into it. A record path that is not a regular file is refused before any change.
+  never moved into it. A record path that is not a regular file is refused before any change by install and rollback; uninstall does not
+  check it yet (see docs/FUTURE-BACKLOG.md).
 - Activation and rollback are single renames of the link, so the link always names a complete version. The record
   is written with noclobber, and a planted file or symlink at its temporary name is not followed.
 
