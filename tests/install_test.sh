@@ -281,5 +281,14 @@ if [ "$rc" -ne 0 ] && [ "$(readlink "$P/bin/bloodc")" = "../lib/bloodc/0.3.0/bin
     ok "an unreadable link stops the install and nothing changes"
 else bad "unreadable link" "rc=$rc"; fi
 
+# 32. Uninstall keeps the link when it cannot read it, and keeps its files.
+fresh uninst_unread
+P="$d/prefix"; mkdir -p "$d/shim"; fake_bin "$d/nb" 0.3.0
+inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+printf '#!/bin/sh\nexit 1\n' > "$d/shim/readlink"; chmod +x "$d/shim/readlink"
+PATH="$d/shim:$PATH" inst --prefix "$P" uninstall >"$T/o" 2>&1
+if [ -L "$P/bin/bloodc" ] && [ -f "$P/lib/bloodc/0.3.0/bin/bloodc" ]; then ok "uninstall keeps a link it cannot read"
+else bad "uninstall unreadable link" "link or files removed"; fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

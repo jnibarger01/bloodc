@@ -78,6 +78,8 @@ with `--destdir` works after it is moved.
 - Versions are not removed by an install. Remove an old version by deleting its directory under `lib/bloodc`, after
   `status` shows that it is not active.
 - If a changed file of the active version is kept, uninstall keeps the link too, and `verify` reports the change.
+- If uninstall cannot read the link, it keeps the link and removes no version at all, because the link might point at
+  one of them. A version directory with a file the manifest does not list keeps its manifest and reports that file.
 - An interrupted install or rollback leaves the record and the link out of step. `status` reports the pending swap,
   and the next rollback completes it. A rerun of install completes an interrupted install.
 - The installer does not install the C runtime or the system toolchain. The compiler calls `clang` for
@@ -88,7 +90,7 @@ with `--destdir` works after it is moved.
 
 ## Tests
 
-`tests/install_test.sh build/bloodc` runs 31 cases in temporary directories: a fresh install, reinstalling, an
+`tests/install_test.sh build/bloodc` runs 32 cases in temporary directories: a fresh install, reinstalling, an
 upgrade, rollback in both directions, rollback that refuses a changed or missing version, an unowned `bin/bloodc`
 with and without `--force` (including a directory planted at the aside name, and a failed move-aside that writes no
 record), uninstall that keeps changed files and never follows a link, `DESTDIR`, dry run, a relative prefix, a signal during

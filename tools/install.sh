@@ -144,6 +144,12 @@ write_rec() {
 }
 
 # Only the manifest entries that install writes are ever touched.
+# True when the manifest $2 lists the path $1.
+listed_rel() {
+    while read -r _ r || [ -n "$r" ]; do [ "$r" = "$1" ] && return 0; done < "$2"
+    return 1
+}
+
 known_rel() {
     case "$1" in bin/bloodc|share/doc/bloodc/README.md|share/doc/bloodc/LICENSE) return 0 ;; *) return 1 ;; esac
 }
@@ -221,6 +227,7 @@ do_install() {
     valid_version "$V" || die "cannot read a version from $BIN (its --version output must start with 'bloodc VERSION')"
     VDIR="$LIBDIR/$V"
     CUR=$(link_version); [ "$CUR" != "?" ] || die "could not read $LINK; check it by hand, then try again"
+    if [ -d "$LINK" ]; then die "$LINK is a directory, or a link to one; not changed"; fi
     read_rec
     OLD_P=$REC_P; OLD_C=$REC_C
     check_record_path
@@ -233,7 +240,7 @@ do_install() {
         fi
     fi
     SAME=0
-    if [ -e "$VDIR" ]; then
+    if present "$VDIR"; then
         if manifest_ok "$VDIR" && [ "$(sha "$VDIR/bin/bloodc")" = "$(sha "$BIN")" ]; then SAME=1
         else die "version $V is already installed with different contents at $VDIR; build a new version, or remove that directory"; fi
     fi
@@ -332,9 +339,12 @@ do_rollback() {
 
 do_uninstall() {
     CUR=$(link_version)
-    if [ ! -d "$LIBDIR" ] && [ -z "$CUR" ] && [ ! -L "$LINK" ]; then echo "nothing installed at $TARGET"; exit 0; fi
-    kept=0
-    if [ -d "$LIBDIR" ]; then
+    UNREAD=0
+    if [ "$CUR" = "?" ]; then echo "kept $LINK: could not read it, so bloodc does not know what it points to"; UNREAD=1; CUR=""; fi
+    if [ ! -d "$LIBDIR" ] && [ -z "$CUR" ] && [ ! -L "$LINK" ] && [ "$UNREAD" = 0 ]; then echo "nothing installed at $TARGET"; exit 0; fi
+    kept=$UNREAD
+    # While the link cannot be read, no version may be removed: the link might point at one of them.
+    if [ -d "$LIBDIR" ] && [ "$UNREAD" = 0 ]; then
         for vdir in "$LIBDIR"/*; do
             [ -d "$vdir" ] || continue
             if [ -L "$vdir" ]; then echo "kept $vdir: it is a link, so bloodc does not own what it points to"; kept=1; continue; fi
@@ -356,6 +366,11 @@ do_uninstall() {
                 while read -r _ rel || [ -n "$rel" ]; do
                     [ -n "$rel" ] && present "$vdir/$rel" && all_gone=0
                 done < "$vdir/MANIFEST"
+                for k in bin/bloodc share/doc/bloodc/README.md share/doc/bloodc/LICENSE; do
+                    if present "$vdir/$k" && ! listed_rel "$k" "$vdir/MANIFEST"; then
+                        all_gone=0; kept=1; echo "kept $vdir/$k: it is not in the manifest"
+                    fi
+                done
                 if [ "$all_gone" = 1 ]; then rm -f "$vdir/MANIFEST"; fi
                 for d in bin share/doc/bloodc share/doc share; do
                     if plain_rel "$vdir" "$d"; then rmdir "$vdir/$d" 2>/dev/null || true; fi

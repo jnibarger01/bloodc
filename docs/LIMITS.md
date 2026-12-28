@@ -86,12 +86,13 @@ the row. The measured minimum for a given construct can be lower (parentheses ne
 | Assignment chain (`a = a = ...`), 776 levels | about 4.5 MB (about 4480 KB measured) |
 | Non-constant ternary chain (`a?a:a?a:...`) and non-constant cast chain (`(long)(int)...a`), the worst case | 4.5 MB (about 4480 KB measured) |
 
-Precondition: an accepted worst-case input needs about 4480 KB of stack. The exact threshold depends on the environment
-and the optimisation level: it was measured between 4477 KB and 4480 KB at `-O0` and `-O2`. Below about 4400 KB the
-compiler crashes (SIGSEGV) on those inputs. The 8 MB default stack meets the requirement with a margin of about 3.6 MB.
+Precondition: an accepted worst-case input needs about 4480 KB of stack. The exact minimum is not fixed: in repeated runs
+at `-O0` and `-O2` the same input passed in some runs and crashed (SIGSEGV) in others between about 4470 KB and 4479 KB,
+and it passed in every run at 4480 KB. At 4400 KB it crashed in every run. The 8 MiB default stack (8192 KB) meets the
+requirement with a margin of about 3.6 MiB.
 
 The table uses folded constants for some rows, which need less stack. The non-constant ternary and cast chains are the
-worst case: 4.5 MB, which is 56 % of the 8 MB default. A mixture the budget accepts was checked too: 100 nested braced
+worst case: about 4.4 MiB (4480 KB), which is about 55 % of the 8 MiB default. A mixture the budget accepts was checked too: 100 nested braced
 `if`s with a chain of 289 terms at the innermost statement compiles in 4 MB, and a ternary of 700 with a 37-term chain
 leaf needs about 4.3 MB. The compiler does not use more than the default stack on any accepted input we measured, but
 the margin is about 3.6 MB, not the 4 MB the weights were aimed at.
@@ -99,6 +100,10 @@ the margin is about 3.6 MB, not the 4 MB the weights were aimed at.
 ## Unlimited, checked for crashes only
 
 These constructs build no deep tree, so their depth is not limited by the budget.
+
+Known gap, not a nesting limit: `__builtin_offsetof` designators are read by a flat loop with no nesting charge and no
+type check. `a[0][0]` on `int a[1]` is accepted and compiles with exit 0, and the depth is not limited. This is an
+accepted-invalid-input defect and is recorded as an open finding for the release decision; it does not crash.
 
 - Binary operator chains on integer constants (`1+1+...`): the test checks 20,000 terms. A probe accepted 1,000,000.
   The chain folds to one number as it is parsed.
