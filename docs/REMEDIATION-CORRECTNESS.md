@@ -339,9 +339,32 @@ directory was followed. Each is fixed and covered by `tests/install_test.sh` (32
 **Round 12 (commit `8ff36e6`, reviewed).** Reviewer A passed the nesting code and harness (180 checks) with seven
 documentation and diagnostic corrections, all made: the weights, the subscript and unary costs, the nested-group
 totals, the preprocessor's separate counter, the stack table (now upper bounds, with the assignment chain and the
-4476 KB precondition), and two clearer diagnostics. Reviewer B blocked the installer on one high and four medium
+4476 KB precondition; superseded by docs/LIMITS.md, which states 4480 KiB), and two clearer diagnostics. Reviewer B blocked the installer on one high and four medium
 findings: a failed checksum during staging was masked, a manifest whose last line had no newline dropped its last file,
 `mv` and `cp` followed planted links, a link to a directory blocked the activation, and an unreadable link was reported
 as restored. All are fixed; `tests/install_test.sh` now runs 32 cases, including the checksum failure and the
 unterminated manifest. These fixes are not yet re-reviewed.
+
+**Round 13 (commit `e4475ef`, reviewed).** Reviewer A (nesting) blocked narrowly: three diagnostic texts added in round 12
+did not match their inputs; they were reverted to the earlier wording, and the stack precondition was restated as a
+measured band (4470 to 4479 KiB, passing at 4480 KiB). Reviewer B blocked on three installer findings: uninstall
+dropped its last manifest line when it had no final newline; an install or rollback proceeded when readlink failed;
+and a `--force` move-aside onto a link to a directory left a directory behind. All fixed; `tests/install_test.sh` runs
+31 cases.
+
+**Round 14 (commit `3f2b897`, reviewed).** Reviewer A (nesting) found the stack band, the unit mix, and the diagnostics
+the reverted texts left misleading; the stack band is documented in docs/LIMITS.md. It also found that
+`__builtin_offsetof` designators are not type-checked (`a[0][0]` on `int a[1]` is accepted): an open finding, see
+below. Reviewer B found that uninstall removed the user's link when readlink failed (high), an unlisted file lost its
+manifest, a link to a directory created files before refusing, and a dangling version link was not counted. All fixed;
+32 installer cases.
+
+**Open finding (not fixed; accepted-invalid input).** `__builtin_offsetof` designators are read by a flat loop with no
+nesting charge and no type check (src/expr.blood, about lines 825 to 845). Repro: `__builtin_offsetof(struct S, a[0][0])`
+with `int a[1]` compiles with exit 0 at `-O0` and `-O2`. It does not crash. Owner: the compiler; decision needed on
+whether it blocks the release.
+
+**Round 15 (commit `6d0c586`).** Reviewer A passed the nesting code and documentation (180 harness checks); its four
+documentation items were applied: this record, the offsetof entry above, the KiB/MiB unit unification in
+docs/LIMITS.md, and the superseded round 12 figure.
 
