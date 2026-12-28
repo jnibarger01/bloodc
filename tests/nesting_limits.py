@@ -115,6 +115,11 @@ def float_chain(n):
     return fn("double x = 1.0" + "+1.0" * n + "; (void)x;")
 
 
+def compound_chain(n):
+    # Compound assignments nest to the right: a += a += ... The lowering walks the chain, so each level costs two units.
+    return fn("int a = 1; a " + "+= a " * n + ";")
+
+
 def comma_var(n):
     return fn("int a = 1; int x = (a" + ",a" * n + "); (void)x;")
 
@@ -164,6 +169,7 @@ CASES = [
     ("binary operators, mixed types", binary_mixed, 259, 260),
     ("subscript chain", subscript_chain, 155, 156),
     ("floating-point operator chain", float_chain, 389, 390),
+    ("compound assignment chain", compound_chain, 388, 389),
 ]
 UNLIMITED = [
     # (name, generator, depth that must compile): no refusal below this depth; checked for crashes only

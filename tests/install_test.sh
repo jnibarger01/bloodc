@@ -84,7 +84,7 @@ if ! inst --bin "$B" --prefix "$P" install >"$T/o" 2>&1 && [ "$(cat "$P/bin/bloo
     ok "an unowned bin/bloodc is refused and kept"
 else bad "unowned bin/bloodc" "$(cat "$T/o")"; fi
 if inst --bin "$B" --prefix "$P" --force install >"$T/o2" 2>&1 && [ -L "$P/bin/bloodc" ] \
-   && grep -q "someone else" "$P"/bin/bloodc.replaced-* 2>/dev/null; then
+   && grep -q "someone else" "$P"/bin/bloodc.replaced-*/bloodc 2>/dev/null; then
     ok "--force moves an unowned bin/bloodc aside and keeps its contents"
 else bad "--force over an unowned file" "$(cat "$T/o2")"; fi
 
@@ -192,10 +192,11 @@ inst --prefix "$P" uninstall >/dev/null 2>&1
 if [ -L "$P/bin/bloodc" ]; then ok "uninstall keeps the link while a file of the active version remains"
 else bad "link kept" "link removed"; fi
 
-# 22. A signal after the unowned file is moved aside and before the link is made puts that file back.
+# 21. A signal after the unowned file is moved aside and before the link is made puts that file back.
 fresh signal_aside
 P="$d/prefix"; mkdir -p "$P/bin" "$d/shim2"; printf 'someone else\n' > "$P/bin/bloodc"
-printf '#!/bin/sh\nkill -TERM $PPID\nexit 1\n' > "$d/shim2/ln"; chmod +x "$d/shim2/ln"
+# The shim lets the hard link for the move-aside through, and sends TERM when the symlink for the link is made.
+printf '#!/bin/sh\ncase "$*" in *-s*) kill -TERM $PPID; exit 1 ;; *) exec /bin/ln "$@" ;; esac\n' > "$d/shim2/ln"; chmod +x "$d/shim2/ln"
 PATH="$d/shim2:$PATH" inst --bin "$B" --prefix "$P" --force install >"$T/o" 2>&1
 if [ -f "$P/bin/bloodc" ] && [ "$(cat "$P/bin/bloodc")" = "someone else" ]; then
     ok "a signal after --force moves the unowned file aside puts it back"

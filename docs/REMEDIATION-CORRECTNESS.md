@@ -313,13 +313,18 @@ their earlier depth: 259 accepted, which satisfies the project's requirement of 
 **Installation (replaced in `fc795ad`).** The installer now installs each version into `lib/bloodc/V/` and makes it
 active with one rename of the relative symlink `bin/bloodc`. Rollback re-points the link, so it copies nothing. The
 earlier in-place design was reviewed in rounds 3 to 5, and each round found a new window for interruption in its
-rollback; the new layout has no in-place file replacement. `tests/install_test.sh` runs 21 cases. Round 6 review of
+rollback; the new layout has no in-place file replacement. `tests/install_test.sh` runs 22 cases. Round 6 review of
 `ae2aedf` found five installer defects (the record written before the link moved, a failed activation that left a
 broken link, a move-aside name collision, a predictable temporary name, and a link removed while its version still had a
 file). Round 7 review of `921fcba` found more: operator chains that build several nodes per operator (a crash below the
 limit), a subscript chain, a broken move-aside check, and a signal after the move-aside. These are fixed. The chain
-limits now count the nodes built. Tests cover the rollback and activation cases and the signal after the move-aside.
-The move-aside name collision and the temporary-name cases are not covered by a test.
+limits now count the nodes built. Round 8 review of `d08bae2` found compound-assignment chains crashing below the
+limit (fixed: each compound level costs two units), and installer defects: a move-aside that could move the link into a
+directory (fixed: a fresh directory is created with mkdir, and the link is hard-linked into it), cleanup that removed
+temporary names and the staging directory without checking that this run created them (fixed), a manifest entry with
+`..` (fixed: only the three known files are touched), and a first install that kept an earlier record (fixed).
+Tests cover the rollback and activation cases and the signal after the move-aside. The temporary-name cases and the
+race at the move-aside are not covered by a test.
 
 **Gates for the current candidate.** See the candidate record at the end of this section. Earlier gate and mutation
 results name the commits they ran on and are not evidence for later commits.

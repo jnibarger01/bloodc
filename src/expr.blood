@@ -346,7 +346,15 @@ fn Cc.assign_expr_body(mut c: Cc) -> u32 fails { CErr } {
     let t = c.tk()
     if t.k is .Punct {
         let k = assign_op(t.id)
-        if !(k is .Nil) { c.pos += 1; let r = c.assign_expr()?; return c.compound(l, k, r, false)? }
+        if !(k is .Nil) {
+            c.pos += 1
+            // A compound level lowers to several nested steps, each deeper than a plain assignment's, and the
+            // lowering walks the chain without a bound of its own. Each compound level therefore costs two units.
+            c.nest += 1
+            let r = c.assign_expr()?
+            c.nest -= 1
+            return c.compound(l, k, r, false)?
+        }
     }
     l
 }

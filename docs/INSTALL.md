@@ -57,10 +57,13 @@ with `--destdir` works after it is moved.
 - If activation fails, or the new version does not run through the link, the installer puts back the earlier link
   and record, and moves a file it set aside back to `bin/bloodc`. A signal (INT, TERM, HUP) after the file is moved
   aside also puts it back. The earlier state is then in place.
-- An existing `bin/bloodc` that bloodc did not make is refused. `--force` moves it to `bin/bloodc.replaced-<time>-<pid>`,
+- An existing `bin/bloodc` that bloodc did not make is refused. `--force` moves it to `bin/bloodc.replaced-<time>-<pid>/bloodc` (a new directory holds it, so nothing is replaced),
   so its contents are kept.
-- A signal (INT, TERM, HUP) during an install removes the staging directory and the temporary link, and leaves the
-  link as it was. A version directory is never half written.
+- A signal (INT, TERM, HUP) during an install removes this run's staging directory and temporary names, and puts back
+  a file moved aside. Before activation the link is unchanged. After it, the link names the new version, and a
+  rerun or `status` shows the state. A version directory is never half written.
+- Temporary names and the staging directory are removed only when this run created them. Manifest entries are
+  limited to the three files install writes; any other entry is kept and reported by uninstall.
 - Activation and rollback are single renames of the link, so the link always names a complete version. The record
   is written with noclobber, and a planted file or symlink at its temporary name is not followed.
 
@@ -81,7 +84,7 @@ with `--destdir` works after it is moved.
 
 ## Tests
 
-`tests/install_test.sh build/bloodc` runs 21 cases in temporary directories: a fresh install, reinstalling, an
+`tests/install_test.sh build/bloodc` runs 22 cases in temporary directories: a fresh install, reinstalling, an
 upgrade, rollback in both directions, rollback that refuses a changed or missing version, an unowned `bin/bloodc`
 with and without `--force`, uninstall that keeps changed files, `DESTDIR`, dry run, a relative prefix, a signal during
 staging, `verify` after a change, a binary without a version, an interrupted install completed by rollback, a failed

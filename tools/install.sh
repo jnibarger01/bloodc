@@ -31,6 +31,8 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN="$ROOT/build/bloodc"; PREFIX="${PREFIX:-$HOME/.local}"; DESTDIR="${DESTDIR:-}"
 FORCE=0; DRY=0; ACTION=""
+# Set once this run creates the object, so cleanup removes only what it made.
+ASIDE=""; ASIDE_DIR=""; STG=""; STG_MADE=0; LTMP_MADE=0; PTMP_MADE=0
 
 die() { echo "install: $*" >&2; exit 1; }
 usage() { sed -n '2,/^set -eu/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
@@ -71,6 +73,7 @@ manifest_ok() {
     [ -f "$1/MANIFEST" ] || return 1
     while read -r want rel; do
         [ -n "$rel" ] || continue
+        known_rel "$rel" || return 1
         [ -f "$1/$rel" ] && [ "$(sha "$1/$rel")" = "$want" ] || return 1
     done < "$1/MANIFEST"
     return 0
@@ -85,27 +88,43 @@ read_rec() {
     [ -n "$REC_C" ] || REC_C=-
 }
 
-# Writes the record atomically. A planted symlink or file at the temporary name is never followed or overwritten.
+# Writes the record atomically. noclobber makes the write fail, and touch nothing, if the temporary name is taken.
 write_rec() {
     tmp="$PREVFILE.tmp.$$"
-    rm -f "$tmp"
-    (set -C; printf '%s %s\n' "$1" "$2" > "$tmp") 2>/dev/null || die "could not write $tmp"
-    mv -f "$tmp" "$PREVFILE" || { rm -f "$tmp"; die "could not write $PREVFILE"; }
+    if ! (set -C; printf '%s %s\n' "$1" "$2" > "$tmp") 2>/dev/null; then die "could not write $PREVFILE: $tmp is taken"; fi
+    PTMP_MADE=1
+    if mv -f "$tmp" "$PREVFILE"; then PTMP_MADE=0; else die "could not write $PREVFILE"; fi
+}
+
+# Only the manifest entries that install writes are ever touched.
+known_rel() {
+    case "$1" in bin/bloodc|share/doc/bloodc/README.md|share/doc/bloodc/LICENSE) return 0 ;; *) return 1 ;; esac
+}
+
+# Runs on every exit: removes only what this run created, and puts back a moved-aside file.
+cleanup() {
+    put_back_aside
+    if [ "$STG_MADE" = 1 ]; then rm -rf "$STG"; fi
+    if [ "$LTMP_MADE" = 1 ]; then rm -f "$LINK.tmp.$$"; fi
+    if [ "$PTMP_MADE" = 1 ]; then rm -f "$PREVFILE.tmp.$$"; fi
+    return 0
 }
 
 # Points the link at version $1 with one rename. Returns non-zero, and leaves the link as it was, on failure.
 activate() {
     tmp="$LINK.tmp.$$"
-    rm -f "$tmp"
-    if ln -s "../lib/bloodc/$1/bin/bloodc" "$tmp" && mv -f "$tmp" "$LINK"; then return 0; fi
-    rm -f "$tmp"
+    # ln does not replace a name that exists, so a file of the user's at that name is never touched.
+    if ! ln -s "../lib/bloodc/$1/bin/bloodc" "$tmp" 2>/dev/null; then return 1; fi
+    LTMP_MADE=1
+    if mv -f "$tmp" "$LINK"; then LTMP_MADE=0; return 0; fi
     return 1
 }
 
 # Puts back a file that install moved aside, if the link is not in place. Used on every exit.
 put_back_aside() {
     if [ -n "$ASIDE" ] && [ ! -e "$LINK" ] && [ ! -L "$LINK" ] && { [ -e "$ASIDE" ] || [ -L "$ASIDE" ]; }; then
-        mv -n "$ASIDE" "$LINK" 2>/dev/null || echo "install: the unowned file is still at $ASIDE" >&2
+        if mv -n "$ASIDE" "$LINK" 2>/dev/null; then rmdir "$ASIDE_DIR" 2>/dev/null || true
+        else echo "install: the unowned file is still at $ASIDE" >&2; fi
     fi
 }
 
@@ -113,7 +132,7 @@ put_back_aside() {
 version_left() {
     [ -f "$1/MANIFEST" ] || return 1
     while read -r _ rel; do
-        [ -n "$rel" ] && [ -e "$1/$rel" ] && return 0
+        [ -n "$rel" ] && known_rel "$rel" && [ -e "$1/$rel" ] && return 0
     done < "$1/MANIFEST"
     return 1
 }
@@ -131,11 +150,10 @@ do_install() {
     OLD_P=$REC_P; OLD_C=$REC_C
     HAD_REC=0; if [ -f "$PREVFILE" ]; then HAD_REC=1; fi
     if [ -n "$CUR" ]; then FROM=$CUR; else FROM=-; fi
-    ASIDE=""
     if [ -e "$LINK" ] || [ -L "$LINK" ]; then
         if [ -z "$CUR" ]; then
             [ "$FORCE" = 1 ] || die "$LINK exists and bloodc did not install it; use --force to move it aside"
-            ASIDE="$LINK.replaced-$(date +%Y%m%d%H%M%S)-$$"
+            ASIDE_DIR="$LINK.replaced-$(date +%Y%m%d%H%M%S)-$$"; ASIDE="$ASIDE_DIR/bloodc"
         fi
     fi
     SAME=0
@@ -152,13 +170,16 @@ do_install() {
 
     mkdir -p "$LIBDIR" "$TARGET/bin" || die "cannot create $LIBDIR and $TARGET/bin"
     STG="$LIBDIR/.staging-$V.$$"
-    trap 'put_back_aside; rm -rf "$STG"; rm -f "$LINK.tmp.$$" "$PREVFILE.tmp.$$"' EXIT
+    trap cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
 
     if [ "$SAME" != 1 ]; then
-        mkdir -p "$STG/bin" "$STG/share/doc/bloodc" || die "cannot stage in $LIBDIR"
+        # mkdir without -p fails if the name exists, so a directory of the user's is never used or removed.
+        mkdir "$STG" || die "cannot stage in $LIBDIR: $STG is taken"
+        STG_MADE=1
+        mkdir "$STG/bin" && mkdir -p "$STG/share/doc/bloodc" || die "cannot stage in $LIBDIR"
         cp -p "$BIN" "$STG/bin/bloodc" || die "could not copy $BIN"
         cp -p "$ROOT/README.md" "$STG/share/doc/bloodc/README.md" || die "could not copy README.md"
         cp -p "$ROOT/LICENSE" "$STG/share/doc/bloodc/LICENSE" || die "could not copy LICENSE"
@@ -171,18 +192,21 @@ do_install() {
 
     # The record names the version being replaced before the link moves. If the install is interrupted before the
     # link moves, the record is out of step with the link, and rollback finishes the swap or a rerun of install does.
-    if [ -n "$CUR" ] && [ "$CUR" != "$V" ]; then write_rec "$FROM" "$V"; fi
+    if [ -n "$CUR" ] && [ "$CUR" != "$V" ]; then write_rec "$FROM" "$V"
+    elif [ -z "$CUR" ] && [ "$HAD_REC" = 1 ]; then write_rec - "$V"; fi
 
     if [ -n "$ASIDE" ]; then
-        if [ -e "$ASIDE" ] || [ -L "$ASIDE" ]; then die "$ASIDE already exists; move it away and run install again"; fi
-        mv -n "$LINK" "$ASIDE" || die "could not move $LINK aside"
-        if [ -e "$LINK" ] || [ -L "$LINK" ] || { [ ! -e "$ASIDE" ] && [ ! -L "$ASIDE" ]; }; then die "could not move $LINK aside"; fi
+        # A fresh directory is made with mkdir, which fails if the name exists. The link is then hard-linked into it,
+        # which fails if the name inside exists, and only then is the original removed. Nothing existing is replaced.
+        mkdir "$ASIDE_DIR" || die "could not move $LINK aside: $ASIDE_DIR is taken"
+        if ! ln "$LINK" "$ASIDE" 2>/dev/null; then rmdir "$ASIDE_DIR"; die "could not move $LINK aside"; fi
+        if ! rm -f "$LINK"; then rm -f "$ASIDE"; rmdir "$ASIDE_DIR"; die "could not move $LINK aside"; fi
         echo "install: moved the unowned $LINK aside to $ASIDE" >&2
     fi
     if ! activate "$V" || ! reports_version "$LINK" "$V"; then
         # Put back what was there before: the earlier link and record, or nothing and the moved-aside file.
         if [ -n "$CUR" ]; then
-            activate "$CUR" || echo "install: could not restore the link to $CUR" >&2
+            if [ "$(link_version)" != "$CUR" ]; then activate "$CUR" || echo "install: could not restore the link to $CUR" >&2; fi
         else
             rm -f "$LINK"
         fi
@@ -213,7 +237,7 @@ do_rollback() {
     [ -f "$PDIR/bin/bloodc" ] && [ -x "$PDIR/bin/bloodc" ] && manifest_ok "$PDIR" \
         || die "version $P is missing or changed; not rolled back"
     if [ "$DRY" = 1 ]; then echo "would make $LINK point to version $P (currently $CUR)"; exit 0; fi
-    trap 'rm -f "$LINK.tmp.$$" "$PREVFILE.tmp.$$"' EXIT
+    trap cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
@@ -233,6 +257,7 @@ do_uninstall() {
             if [ ! -f "$vdir/MANIFEST" ]; then echo "kept $vdir: it has no manifest, so bloodc does not own it"; kept=1; continue; fi
             while read -r want rel; do
                 [ -n "$rel" ] || continue
+                if ! known_rel "$rel"; then echo "kept: unexpected manifest entry '$rel' in $vdir"; kept=1; continue; fi
                 f="$vdir/$rel"
                 if [ -f "$f" ] && [ "$(sha "$f")" = "$want" ]; then
                     if [ "$DRY" = 1 ]; then echo "would remove $f"; else rm -f "$f"; echo "removed $f"; fi

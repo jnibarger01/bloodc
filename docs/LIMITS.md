@@ -37,6 +37,7 @@ expansions nested inside macro arguments.
 | Binary operators with implicit conversions (`(a<b)==b...`), per chain | 259 | 260 | — |
 | Floating-point operator chain (`1.0+1.0+...`), per chain | 389 | 390 | — |
 | Comma operators on non-constant operands, per chain | 390 | 391 | — |
+| Compound assignments (`a += a += ...`), per chain; each level costs two units | 388 | 389 | — |
 | Macro arguments nested in macro arguments | 781 | 782 | — |
 | Array declarator dimensions | 776 | 777 | 12 (declarators) |
 | Parenthesised declarator | 778 | 779 | 12 (declarators) |
