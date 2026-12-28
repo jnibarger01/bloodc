@@ -287,6 +287,12 @@ def array_step(c, i):
     return f"typedef {c}{i} {c}{i + 1}[1];\n"
 
 
+def shared_function_types(n):
+    """Each function type names the one below twice: comparing two such chains must not take exponential time."""
+    return typedef_chains(lambda c, i: f"typedef void (*{c}{i + 1})({c}{i}, {c}{i});\n", n,
+                          lambda a, b: f"extern {a} v; extern {b} v; int f({a} p, {b} q) {{ return p == q; }}\n")
+
+
 # (name, source, exit codes allowed): adversarial sizes that once exhausted memory or the stack, or never ended
 HOSTILE = [
     ("deep index under subscripts", index_under_subscripts(370), (0, 1)),
@@ -302,6 +308,7 @@ HOSTILE = [
     ("function types at the cap", typedef_chains(function_step, 1023,
      lambda a, b: f"extern {a} v; extern {b} v; void f({a} p, {b} q) {{ p = q; (void)(p == q); }}\n"), (0,)),
     ("function types 30000 deep", typedef_chains(function_step, 30000, lambda a, b: f"extern {a} v; extern {b} v;\n"), (1,)),
+    ("function types naming each other twice, 40 levels", shared_function_types(40), (0,)),
     ("qualified array types 60000 deep", typedef_chains(array_step, 60000, lambda a, b: f"const {a} v; volatile {b} w;\n"), (1,)),
 ]
 

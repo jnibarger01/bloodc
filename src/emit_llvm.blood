@@ -51,7 +51,7 @@ priv fn param(mut o: Out, p: bcir.Param) {
     o.s(ty(p.ty))
     o.s(" ")
     o.s(ext(p.ext))
-    if p.sret { o.s("noalias ") }
+    if p.sret != 0 { o.s("noalias sret(["); o.n(p.sret); o.s(" x i8]) ") }
     if p.byval != 0 { o.s("byval(["); o.n(p.byval); o.s(" x i8]) align "); o.n(p.align); o.s(" ") }
 }
 priv fn ret_ty(mut o: Out, r: bcir.Ret) {

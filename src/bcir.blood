@@ -55,7 +55,7 @@ pub enum Term { Missing, Br(u32), CondBr { c: Opd, t: u32, f: u32 }, Switch { v:
 @derive(Copy, Eq)
 pub enum Ext { None, Sign, Zero }
 @derive(Copy)
-pub struct Param { ty: Ty, ext: Ext = .None, byval: u64 = 0, align: u64 = 8, sret: bool = false }
+pub struct Param { ty: Ty, ext: Ext = .None, byval: u64 = 0, align: u64 = 8, sret: u64 = 0 }
 @derive(Copy)
 pub enum Ret { Void, One { ty: Ty, ext: Ext }, Two { a: Ty, b: Ty } }
 

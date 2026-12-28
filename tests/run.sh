@@ -49,6 +49,16 @@ for o in -O0 -O2; do
   check "abi: bloodc callee $o" "$d/rr" "$d/br"; check "abi: bloodc caller $o" "$d/rr" "$d/rb"
 done
 
+# A structure returned in memory: the caller may use the address the function returns in %rax.
+for o in -O0 -O2; do
+  d="$T/sret$o"; mkdir -p "$d"
+  must "reference object abi_sret_main $o" clang -w -c $o "$D/abi_sret_main.c" -o "$d/main.o" || continue
+  must "reference program abi_sret $o" clang -w $o "$D/abi_sret_lib.c" "$d/main.o" -o "$d/ref" || continue
+  "$B" -c $o "$D/abi_sret_lib.c" -o "$d/lib.o" || { fail=$((fail+1)); echo "FAIL abi sret $o (compile)"; continue; }
+  must "mixed link sret $o" clang "$d/lib.o" "$d/main.o" -o "$d/got" || continue
+  check "abi: result address in rax $o" "$d/ref" "$d/got"
+done
+
 # The same, for the cases where GCC is the reference.
 gd="$T/abigcc"; mkdir -p "$gd"
 must "gcc reference object abi_gcc_lib" gcc -w -c "$D/abi_gcc_lib.c" -o "$gd/glib.ref.o"

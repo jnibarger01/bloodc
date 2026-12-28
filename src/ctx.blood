@@ -244,18 +244,25 @@ pub fn Cc.make_variant(mut c: Cc, id: u32, vol: bool, cst: bool, atm: bool, al: 
 }
 /// Whether two types are the same, qualifiers included.
 pub fn Cc.same(c: Cc, a: u32, b: u32) -> bool {
+    let seen: Set<u64> = Set.new()
+    c.same_in(a, b, mut seen)
+}
+/// `seen` holds the pairs of function types already compared. Any difference ends the whole comparison, so a pair met
+/// again needs no second look: without it, typedefs that name each other twice cost exponential time.
+priv fn Cc.same_in(c: Cc, a: u32, b: u32, mut seen: Set<u64>) -> bool {
     if a == b { return true }
     let x = c.ty(a)
     let y = c.ty(b)
     if !(x.k == y.k) || x.vol != y.vol || x.cst != y.cst || x.atm != y.atm { return false }
     match x.k {
-        .Ptr => c.same(x.base, y.base)
-        .Arr => (x.n == y.n || x.n == OPEN || y.n == OPEN) && c.same(x.base, y.base)
+        .Ptr => c.same_in(x.base, y.base, mut seen)
+        .Arr => (x.n == y.n || x.n == OPEN || y.n == OPEN) && c.same_in(x.base, y.base, mut seen)
         .Func => {
-            if !c.same(x.base, y.base) || x.variadic != y.variadic { return false }
+            if !seen.insert(a.to_u64() * 0x1_0000_0000 + b.to_u64()) { return true }
+            if !c.same_in(x.base, y.base, mut seen) || x.variadic != y.variadic { return false }
             if x.noproto || y.noproto { return true }
             if x.mn != y.mn { return false }
-            for i in 0..x.mn { if !c.same(c.unvol(c.prms[(x.m0 + i).to_u64()].ty), c.unvol(c.prms[(y.m0 + i).to_u64()].ty)) { return false } }
+            for i in 0..x.mn { if !c.same_in(c.unvol(c.prms[(x.m0 + i).to_u64()].ty), c.unvol(c.prms[(y.m0 + i).to_u64()].ty), mut seen) { return false } }
             true
         }
         _ => c.unvol(a) == c.unvol(b)

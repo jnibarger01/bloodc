@@ -453,3 +453,12 @@ The review found the six fixes of round 20 mostly holding, and blocked on one de
   (`x7` to `x11` in `tests/c/abi.h`).
 - **Stack overflow** on types stacked thousands deep through typedefs: a declared type now has at most 2048
   derivations (docs/LIMITS.md). The released compiler crashed on these too, at other depths.
+
+## Round 22: review of `71ad881` (2026-12-28)
+
+Both fixes of round 21 held. The review found two older defects, also in the released compiler.
+
+- **Result address not returned:** a function returning a structure in memory did not leave that address in `%rax`,
+  as the x86-64 ABI requires. It is now declared `sret` to LLVM (`tests/c/abi_sret_lib.c`).
+- **Exponential compile time:** comparing two function types whose parameters repeat the type below took four times as
+  long for each two levels. A pair of function types is now compared once.

@@ -166,7 +166,7 @@ pub fn Cc.set_sig(mut c: Cc, o: u32) {
     for i in t.m0..(t.m0 + t.mn) { if !c.ty(c.prms[i.to_u64()].ty).done { return } }
     let r = Regs {}
     let ps: Vec<bcir.Param> = []
-    if c.is_sret(t.base) { ps.push(bcir.Param { ty: .Ptr, sret: true }); r.gp -= 1 }
+    if c.is_sret(t.base) { ps.push(bcir.Param { ty: .Ptr, sret: c.size(t.base) }); r.gp -= 1 }
     for i in t.m0..(t.m0 + t.mn) { c.arg_abi(c.prms[i.to_u64()].ty, mut r, mut ps) }
     c.m.syms[ob.sym.to_u64()].sig = .Some(bcir.Sig { params: ps, ret: c.ret_abi(t.base), variadic: t.variadic })
 }
@@ -178,7 +178,7 @@ pub fn Cc.begin(mut c: Cc, sym: u32, fty: u32) {
     let ps: Vec<bcir.Param> = []
     let from: Vec<u64> = []
     let sret = c.is_sret(t.base)
-    if sret { ps.push(bcir.Param { ty: .Ptr, sret: true }); r.gp -= 1 }
+    if sret { ps.push(bcir.Param { ty: .Ptr, sret: c.size(t.base) }); r.gp -= 1 }
     for i in t.m0..(t.m0 + t.mn) { from.push(ps.len()); c.arg_abi(c.prms[i.to_u64()].ty, mut r, mut ps) }
     from.push(ps.len())
     c.f = bcir.Func.new(sym, ps.clone(), c.ret_abi(t.base), t.variadic)
@@ -745,7 +745,7 @@ priv fn Cc.call_ir(mut c: Cc, x: Nd) -> bcir.Opd fails { CErr } {
     let rt = c.ty(ft.base)
     let sret = c.is_sret(ft.base)
     let out: bcir.Opd = if rt.is_agg() { c.f.slot(align_up(rt.size, 8), if rt.align > 8 { rt.align } else { 8 }) } else { .None }
-    if sret { args.push(bcir.Arg { p: bcir.Param { ty: .Ptr, sret: true }, v: out }); r.gp -= 1 }
+    if sret { args.push(bcir.Arg { p: bcir.Param { ty: .Ptr, sret: c.size(ft.base) }, v: out }); r.gp -= 1 }
     let a = x.b
     let i: u32 = 0
     let nfixed = args.len()
