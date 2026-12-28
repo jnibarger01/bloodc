@@ -290,5 +290,80 @@ PATH="$d/shim:$PATH" inst --prefix "$P" uninstall >"$T/o" 2>&1
 if [ -L "$P/bin/bloodc" ] && [ -f "$P/lib/bloodc/0.3.0/bin/bloodc" ]; then ok "uninstall keeps a link it cannot read"
 else bad "uninstall unreadable link" "link or files removed"; fi
 
+# 33. The dry run predicts that uninstall removes the link.
+fresh dry_pred
+P="$d/prefix"; fake_bin "$d/nb" 0.3.0
+inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+inst --dry-run --prefix "$P" uninstall >"$T/o" 2>&1
+if grep -q "would remove $P/bin/bloodc" "$T/o" && ! grep -q "still has files" "$T/o"; then ok "the dry run predicts the link is removed"
+else bad "dry run prediction" "$(cat "$T/o")"; fi
+
+# 34. An unexpected file in a version keeps its manifest and is reported.
+fresh unexpected_file
+P="$d/prefix"; fake_bin "$d/nb" 0.3.0
+inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+printf 'mine\n' > "$P/lib/bloodc/0.3.0/share/doc/bloodc/notes.txt"
+inst --prefix "$P" uninstall >"$T/o" 2>&1; rc=$?
+if [ "$rc" -eq 0 ] && [ -f "$P/lib/bloodc/0.3.0/MANIFEST" ] && [ -f "$P/lib/bloodc/0.3.0/share/doc/bloodc/notes.txt" ] && grep -q "notes.txt" "$T/o"; then
+    ok "an unexpected file keeps the manifest and is reported"
+else bad "unexpected file" "rc=$rc"; fi
+
+# 35. A dangling entry and a leftover staging directory are reported, not skipped.
+fresh odd_entries
+P="$d/prefix"; fake_bin "$d/nb" 0.3.0
+inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+ln -s nowhere "$P/lib/bloodc/9.9.9"; mkdir "$P/lib/bloodc/.staging-1.0.0.1"
+inst --prefix "$P" uninstall >"$T/o" 2>&1; rc=$?
+if [ "$rc" -eq 0 ] && grep -q "9.9.9" "$T/o" && grep -q "staging-1.0.0.1" "$T/o"; then ok "dangling and staging entries are reported"
+else bad "odd entries" "rc=$rc $(cat "$T/o")"; fi
+
+# 36. A file that cannot be removed is reported as a failure, with a non-zero exit.
+fresh remove_fail
+P="$d/prefix"; fake_bin "$d/nb" 0.3.0
+inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+chmod 555 "$P/lib/bloodc/0.3.0/bin"
+inst --prefix "$P" uninstall >"$T/o" 2>&1; rc=$?
+chmod 755 "$P/lib/bloodc/0.3.0/bin"
+if [ "$rc" -ne 0 ] && grep -q "could not remove" "$T/o" && grep -q "could not finish" "$T/o"; then ok "a removal failure exits non-zero with a summary"
+else bad "removal failure" "rc=$rc $(cat "$T/o")"; fi
+
+# 37. A checksum failure is reported as a checksum failure, not as a change.
+fresh checksum_err
+P="$d/prefix"; mkdir -p "$d/shim"; fake_bin "$d/nb" 0.3.0
+inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+printf '#!/bin/sh\nexit 1\n' > "$d/shim/sha256sum"; chmod +x "$d/shim/sha256sum"
+PATH="$d/shim:$PATH" inst --prefix "$P" verify >"$T/o" 2>&1; rc=$?
+if [ "$rc" -ne 0 ] && grep -q "could not checksum" "$T/o" && ! grep -q "changed since" "$T/o"; then ok "a checksum failure in verify is not reported as a change"
+else bad "checksum error" "rc=$rc $(cat "$T/o")"; fi
+
+# 38. A link whose version is "." is not bloodc's: install refuses without --force and leaves it alone.
+fresh dot_version
+P="$d/prefix"; mkdir -p "$P/bin" "$P/lib/bloodc"; fake_bin "$d/nb" 0.3.0
+ln -s "../lib/bloodc/../bin/bloodc" "$P/bin/bloodc"
+before=$(readlink "$P/bin/bloodc")
+inst --bin "$d/nb" --prefix "$P" install >"$T/o" 2>&1; rc=$?
+if [ "$rc" -ne 0 ] && [ "$(readlink "$P/bin/bloodc")" = "$before" ] && [ ! -e "$P/lib/bloodc/0.3.0" ]; then ok "a foreign link with version \".\" is refused and kept"
+else bad "dot version link" "rc=$rc"; fi
+
+# 39. An unreadable link is reported as unreadable by verify, not as a changed version.
+fresh unreadable_verify
+P="$d/prefix"; mkdir -p "$d/shim"; fake_bin "$d/nb" 0.3.0
+inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+printf '#!/bin/sh\nexit 1\n' > "$d/shim/readlink"; chmod +x "$d/shim/readlink"
+PATH="$d/shim:$PATH" inst --prefix "$P" verify >"$T/o" 2>&1; rc=$?
+if [ "$rc" -ne 0 ] && grep -q "could not read" "$T/o" && ! grep -q "changed" "$T/o"; then ok "an unreadable link is reported as unreadable"
+else bad "unreadable verify" "rc=$rc $(cat "$T/o")"; fi
+
+# 40. A failed activation removes its temporary link and leaves the earlier link in place.
+fresh activate_tmp
+P="$d/prefix"; mkdir -p "$d/shim"; fake_bin "$d/nb" 0.3.0; fake_bin "$d/nb2" 0.4.0
+inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+realmv=$(command -v mv)
+printf '#!/bin/sh\ncase "$*" in *"bin/bloodc.tmp."*) exit 1 ;; esac\nexec %s "$@"\n' "$realmv" > "$d/shim/mv"; chmod +x "$d/shim/mv"
+PATH="$d/shim:$PATH" inst --bin "$d/nb2" --prefix "$P" install >"$T/o" 2>&1; rc=$?
+leftover=$(ls -A "$P/bin" | grep -v '^bloodc$' || true)
+if [ "$rc" -ne 0 ] && [ -z "$leftover" ] && [ "$(readlink "$P/bin/bloodc")" = "../lib/bloodc/0.3.0/bin/bloodc" ]; then ok "a failed activation leaves no temporary link"
+else bad "activation temp" "rc=$rc leftover=$leftover"; fi
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -834,8 +834,12 @@ priv fn Cc.builtin(mut c: Cc, nm: str) -> u32 fails { CErr } {
                 off += f.off
                 ty = c.mems[f.mem.to_u64()].ty
             } else if c.eat(P_LBRACK) {
+                // A subscript applies only to an array, and a known length bounds the index (a flexible array has length 0).
+                if !(c.k(ty) is .Arr) { fail c.err("offsetof subscript applies only to an array") }
+                let n = c.ty(ty).n
                 let i = c.const_int()?
                 c.want(P_RBRACK)?
+                if (n > 0 && i >= n) || i > 0xFFFF_FFFF { fail c.err("offsetof subscript is out of range") }
                 ty = c.ty(ty).base
                 off += i * c.size(ty)
             } else { break }

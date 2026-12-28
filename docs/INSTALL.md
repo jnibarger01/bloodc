@@ -46,9 +46,15 @@ with `--destdir` works after it is moved.
   writing the record, the next rollback finishes that change, moving to the version the record names. It refuses if the earlier version is missing or has changed since it was installed.
 - **uninstall** removes each file that a manifest lists and whose checksum still matches. A file that has changed
   is kept and reported, and the link is kept if the version it points at still has files. Unrelated files in the
-  prefix are never touched, and directories are removed only when they are empty.
+  prefix are never touched, and directories are removed only when they are empty. A file bloodc did not install
+  inside a version (for example `notes.txt`), a dangling entry in `lib/bloodc`, and an interrupted-install directory
+  are each listed and kept, and the manifest of a version that keeps such a file is kept too. A dry run reports the
+  same things, and prints "would remove" for each file it would remove. If a file cannot be removed, uninstall reports
+  it, finishes what it can, and exits non-zero.
 - **status** prints the active version, the earlier version, and each installed version with whether its files match.
-- **verify** checks the active version against its manifest and runs it. It exits non-zero if either fails.
+  A link it cannot read is reported as unreadable, and a checksum that cannot be computed is reported as such, not as a change.
+- **verify** checks the active version against its manifest and runs it. It exits non-zero if either fails, and says
+  which of the three happened: an unreadable link, a checksum failure, or a changed version.
 
 ## Safety
 
@@ -90,10 +96,13 @@ with `--destdir` works after it is moved.
 
 ## Tests
 
-`tests/install_test.sh build/bloodc` runs 32 cases in temporary directories: a fresh install, reinstalling, an
+`tests/install_test.sh build/bloodc` runs 40 cases in temporary directories: a fresh install, reinstalling, an
 upgrade, rollback in both directions, rollback that refuses a changed or missing version, an unowned `bin/bloodc`
 with and without `--force` (including a directory planted at the aside name, and a failed move-aside that writes no
 record), uninstall that keeps changed files and never follows a link, `DESTDIR`, dry run, a relative prefix, a signal during
 staging, `verify` after a change, a binary without a version, an interrupted install completed by rollback, a failed
 activation restored with and without `--force`, and a link kept while a file of its version remains, a record path that is not a regular file, and a directory at the
-link's name. It is part of `ci.sh`.
+link's name, and the round 16 cases: a dry run that predicts the link removal, an unexpected file that keeps its
+manifest, dangling and staging entries reported, a failed removal exiting non-zero, a checksum failure not reported as
+a change, a link whose version is `.` refused, an unreadable link reported by `verify`, and a failed activation that
+leaves no temporary link. It is part of `ci.sh`.

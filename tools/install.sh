@@ -65,7 +65,10 @@ valid_version() { case "$1" in ""|.*|*/*|*[!A-Za-z0-9._+-]*) return 1 ;; esac; r
 link_version() {
     [ -L "$LINK" ] || return 0
     t=$(readlink "$LINK") || { echo "?"; return 0; }
-    printf '%s\n' "$t" | sed -n 's|^\.\./lib/bloodc/\([^/][^/]*\)/bin/bloodc$|\1|p'
+    v=$(printf '%s\n' "$t" | sed -n 's|^\.\./lib/bloodc/\([^/][^/]*\)/bin/bloodc$|\1|p')
+    # A target whose version is not a valid name ("." or "..") is not a link this installer made.
+    if valid_version "$v"; then printf '%s\n' "$v"; fi
+    return 0
 }
 
 # Copies $1 to the new file $2 without following a link or replacing a name that exists, keeping the mode.
@@ -96,6 +99,7 @@ plain_rel() {
 
 # True when every file a version's manifest lists is present and unchanged.
 manifest_ok() {
+    MANIFEST_ERR=changed
     [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/MANIFEST" ] || return 1
     s1=0; s2=0; s3=0
     while read -r want rel || [ -n "$want" ]; do
@@ -103,7 +107,9 @@ manifest_ok() {
         case "$want" in *[!0-9a-f]*) return 1 ;; esac
         [ "${#want}" -eq 64 ] && [ -n "$rel" ] || return 1
         known_rel "$rel" && plain_rel "$1" "$rel" || return 1
-        [ -f "$1/$rel" ] && [ ! -L "$1/$rel" ] && [ "$(sha "$1/$rel")" = "$want" ] || return 1
+        [ -f "$1/$rel" ] && [ ! -L "$1/$rel" ] || return 1
+        h=$(sha "$1/$rel") || { MANIFEST_ERR=checksum; return 1; }
+        [ "$h" = "$want" ] || return 1
         case "$rel" in
             bin/bloodc) s1=1 ;;
             share/doc/bloodc/README.md) s2=1 ;;
@@ -174,6 +180,7 @@ activate() {
     if ! ln -s -T "../lib/bloodc/$1/bin/bloodc" "$tmp" 2>/dev/null; then return 1; fi
     LTMP_MADE=1
     if mv -fT "$tmp" "$LINK"; then LTMP_MADE=0; return 0; fi
+    if rm -f "$tmp"; then LTMP_MADE=0; fi
     return 1
 }
 
@@ -185,14 +192,40 @@ put_back_aside() {
     fi
 }
 
-# True when some file that a version's manifest lists still exists.
-version_left() {
-    if [ -L "$1" ] || present "$1/bin/bloodc"; then return 0; fi
-    [ -d "$1" ] && [ -f "$1/MANIFEST" ] || return 1
-    while read -r _ rel; do
-        if [ -n "$rel" ] && known_rel "$rel" && present "$1/$rel"; then return 0; fi
+# The checksum the manifest of version $1 lists for the path $2; fails when it lists none.
+manifest_hash() {
+    while read -r w r || [ -n "$w$r" ]; do
+        if [ "$r" = "$2" ]; then printf '%s\n' "$w"; return 0; fi
     done < "$1/MANIFEST"
     return 1
+}
+
+# True when uninstall would remove the file $2 of version $1: it is listed, plain, and its checksum still matches.
+removable() {
+    h=$(manifest_hash "$1" "$2") || return 1
+    [ -n "$h" ] && plain_rel "$1" "$2" && [ -f "$1/$2" ] && [ ! -L "$1/$2" ] && [ "$(sha "$1/$2")" = "$h" ]
+}
+
+# True when a file of version $1 is still there after uninstall. A dry run counts the files it would remove as gone.
+version_left() {
+    if [ -L "$1" ]; then return 0; fi
+    [ -d "$1" ] || return 1
+    for k in bin/bloodc share/doc/bloodc/README.md share/doc/bloodc/LICENSE; do
+        present "$1/$k" || continue
+        if [ "$DRY" = 1 ] && removable "$1" "$k"; then continue; fi
+        return 0
+    done
+    return 1
+}
+
+# Paths under the version directory $1 that bloodc does not install. Prints nothing when there are none.
+unexpected_in() {
+    find "$1" -mindepth 1 2>/dev/null | while IFS= read -r p; do
+        case "${p#"$1"/}" in
+            MANIFEST|bin|share|share/doc|share/doc/bloodc|bin/bloodc|share/doc/bloodc/README.md|share/doc/bloodc/LICENSE) ;;
+            *) printf '%s\n' "$p" ;;
+        esac
+    done
 }
 
 # True when FILE runs and reports version VERSION.
@@ -321,8 +354,11 @@ do_rollback() {
         die "nothing to roll back to: the record ($REC_P -> $REC_C) does not describe the active version ($CUR); run install again"
     fi
     PDIR="$LIBDIR/$P"
-    [ -f "$PDIR/bin/bloodc" ] && [ -x "$PDIR/bin/bloodc" ] && manifest_ok "$PDIR" \
-        || die "version $P is missing or changed; not rolled back"
+    [ -f "$PDIR/bin/bloodc" ] && [ -x "$PDIR/bin/bloodc" ] || die "version $P is missing; not rolled back"
+    if ! manifest_ok "$PDIR"; then
+        if [ "$MANIFEST_ERR" = checksum ]; then die "could not checksum version $P (nothing was changed)"; fi
+        die "version $P changed since it was installed; not rolled back"
+    fi
     if [ "$DRY" = 1 ]; then echo "would make $LINK point to version $P (currently $CUR)"; exit 0; fi
     trap cleanup EXIT
     trap 'exit 130' INT
@@ -332,6 +368,10 @@ do_rollback() {
     if ! activate "$P"; then
         write_rec "$REC_P" "$REC_C"
         die "could not point $LINK at version $P; the record was restored"
+    fi
+    if ! reports_version "$LINK" "$P"; then
+        if activate "$CUR"; then write_rec "$REC_P" "$REC_C"; die "$LINK does not run version $P; it was put back to $CUR"; fi
+        die "$LINK does not run version $P, and could not be put back to $CUR"
     fi
     echo "rolled back: active version is $P (was $CUR)"
     exit 0
@@ -343,73 +383,101 @@ do_uninstall() {
     if [ "$CUR" = "?" ]; then echo "kept $LINK: could not read it, so bloodc does not know what it points to"; UNREAD=1; CUR=""; fi
     if [ ! -d "$LIBDIR" ] && [ -z "$CUR" ] && [ ! -L "$LINK" ] && [ "$UNREAD" = 0 ]; then echo "nothing installed at $TARGET"; exit 0; fi
     kept=$UNREAD
+    failed=0
     # While the link cannot be read, no version may be removed: the link might point at one of them.
     if [ -d "$LIBDIR" ] && [ "$UNREAD" = 0 ]; then
-        for vdir in "$LIBDIR"/*; do
-            [ -d "$vdir" ] || continue
-            if [ -L "$vdir" ]; then echo "kept $vdir: it is a link, so bloodc does not own what it points to"; kept=1; continue; fi
+        for vdir in "$LIBDIR"/* "$LIBDIR"/.[!.]*; do
+            present "$vdir" || continue
+            b=${vdir#"$LIBDIR"/}
+            if [ "$b" = previous ]; then continue; fi
+            if [ ! -d "$vdir" ] || [ -L "$vdir" ]; then echo "kept $vdir: it is not a version directory, so bloodc does not own it"; kept=1; continue; fi
+            case "$b" in .staging-*) echo "kept $vdir: an interrupted install left it; remove it by hand"; kept=1; continue ;; esac
             if [ ! -f "$vdir/MANIFEST" ]; then echo "kept $vdir: it has no manifest, so bloodc does not own it"; kept=1; continue; fi
             while read -r want rel || [ -n "$want" ]; do
                 [ -n "$rel" ] || continue
                 if ! known_rel "$rel"; then echo "kept: unexpected manifest entry '$rel' in $vdir"; kept=1; continue; fi
-                f="$vdir/$rel"
+                f="${vdir:?}/$rel"
                 if ! plain_rel "$vdir" "$rel"; then echo "kept $f: a directory on its path is a link"; kept=1; continue; fi
-                if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(sha "$f")" = "$want" ]; then
-                    if [ "$DRY" = 1 ]; then echo "would remove $f"; else rm -f "$f"; echo "removed $f"; fi
+                if [ -f "$f" ] && [ ! -L "$f" ]; then
+                    if ! h=$(sha "$f"); then echo "kept $f: could not checksum it"; kept=1; failed=1; continue; fi
+                    if [ "$h" != "$want" ]; then echo "kept $f: it changed after installation"; kept=1; continue; fi
+                    if [ "$DRY" = 1 ]; then echo "would remove $f"
+                    elif rm -f "$f"; then echo "removed $f"
+                    else echo "kept $f: could not remove it"; kept=1; failed=1; fi
                 elif present "$f"; then
                     echo "kept $f: it changed after installation"; kept=1
                 fi
             done < "$vdir/MANIFEST"
+            # The manifest goes only when every file it lists is gone, and no file bloodc did not install is left.
+            all_gone=1
+            while read -r _ rel || [ -n "$rel" ]; do
+                if [ -n "$rel" ] && present "${vdir:?}/$rel"; then all_gone=0; fi
+            done < "$vdir/MANIFEST"
+            unexp=$(unexpected_in "$vdir")
+            if [ -n "$unexp" ]; then
+                if [ "$DRY" = 1 ]; then verb="would keep"; else verb="kept"; fi
+                printf '%s\n' "$unexp" | while IFS= read -r p; do echo "$verb $p: bloodc did not install it"; done
+                kept=1; all_gone=0
+            fi
+            for k in bin/bloodc share/doc/bloodc/README.md share/doc/bloodc/LICENSE; do
+                if present "${vdir:?}/$k" && ! listed_rel "$k" "$vdir/MANIFEST"; then
+                    all_gone=0; kept=1; echo "kept $vdir/$k: it is not in the manifest"
+                fi
+            done
             if [ "$DRY" != 1 ]; then
-                # Remove only what is now empty, and the manifest only when every file it lists is gone.
-                all_gone=1
-                while read -r _ rel || [ -n "$rel" ]; do
-                    [ -n "$rel" ] && present "$vdir/$rel" && all_gone=0
-                done < "$vdir/MANIFEST"
-                for k in bin/bloodc share/doc/bloodc/README.md share/doc/bloodc/LICENSE; do
-                    if present "$vdir/$k" && ! listed_rel "$k" "$vdir/MANIFEST"; then
-                        all_gone=0; kept=1; echo "kept $vdir/$k: it is not in the manifest"
-                    fi
-                done
-                if [ "$all_gone" = 1 ]; then rm -f "$vdir/MANIFEST"; fi
+                if [ "$all_gone" = 1 ]; then
+                    if rm -f "${vdir:?}/MANIFEST"; then :; else echo "kept $vdir/MANIFEST: could not remove it"; kept=1; failed=1; fi
+                fi
                 for d in bin share/doc/bloodc share/doc share; do
-                    if plain_rel "$vdir" "$d"; then rmdir "$vdir/$d" 2>/dev/null || true; fi
+                    if plain_rel "$vdir" "$d"; then rmdir "${vdir:?}/${d:?}" 2>/dev/null || true; fi
                 done
-                rmdir "$vdir" 2>/dev/null || true
+                rmdir "${vdir:?}" 2>/dev/null || true
             fi
         done
     fi
     if [ -n "$CUR" ]; then
-        if version_left "$LIBDIR/$CUR"; then
-            echo "kept $LINK: version $CUR still has files, so the link stays"; kept=1
+        if version_left "${LIBDIR:?}/$CUR"; then echo "kept $LINK: version $CUR still has files, so the link stays"; kept=1
         elif [ "$DRY" = 1 ]; then echo "would remove $LINK"
-        else rm -f "$LINK"; echo "removed $LINK"; fi
+        elif rm -f "$LINK"; then echo "removed $LINK"
+        else echo "kept $LINK: could not remove it"; kept=1; failed=1
+        fi
     fi
     if [ -f "$PREVFILE" ]; then
         read_rec
         if [ ! -e "$LIBDIR/$REC_P/bin/bloodc" ] && [ ! -e "$LIBDIR/$REC_C/bin/bloodc" ]; then
-            if [ "$DRY" = 1 ]; then echo "would remove $PREVFILE"; else rm -f "$PREVFILE"; fi
+            if [ "$DRY" = 1 ]; then echo "would remove $PREVFILE"
+            elif rm -f "$PREVFILE"; then :
+            else echo "kept $PREVFILE: could not remove it"; kept=1; failed=1
+            fi
         fi
     fi
-    if [ "$DRY" != 1 ]; then rmdir "$LIBDIR" 2>/dev/null || true; fi
+    if [ "$DRY" != 1 ]; then rmdir "${LIBDIR:?}" 2>/dev/null || true; fi
+    if [ "$failed" = 1 ]; then echo "uninstall could not finish: some files could not be removed (see above)"; exit 1; fi
     if [ "$kept" = 1 ]; then echo "uninstall finished; some files were kept (see above)"; else echo "uninstall finished"; fi
     exit 0
 }
 
 do_status() {
     CUR=$(link_version)
-    echo "active:  ${CUR:-none}"
+    UNREADABLE=0
+    if [ "$CUR" = "?" ]; then echo "active:  unreadable link at $LINK (not changed)"; UNREADABLE=1; CUR=""
+    else echo "active:  ${CUR:-none}"; fi
     read_rec
-    if [ "$REC_C" = "${CUR:--}" ] && [ "$REC_P" != "-" ]; then echo "earlier: $REC_P"
+    if [ "$UNREADABLE" = 1 ]; then echo "earlier: unknown"
+    elif [ "$REC_C" = "${CUR:--}" ] && [ "$REC_P" != "-" ]; then echo "earlier: $REC_P"
     elif [ -n "$CUR" ] && [ "$REC_P" = "$CUR" ] && [ "$REC_C" != "-" ]; then echo "earlier: $CUR (an interrupted swap to $REC_C is pending; rollback completes it)"
     else echo "earlier: none"; fi
-    if [ -z "$CUR" ] && [ -e "$LINK" ]; then echo "note: $LINK exists and was not made by bloodc's installer"; fi
+    if [ -z "$CUR" ] && [ "$UNREADABLE" = 0 ] && present "$LINK"; then echo "note: $LINK exists and was not made by bloodc's installer"; fi
     if [ -d "$LIBDIR" ]; then
-        for vdir in "$LIBDIR"/*; do
-            [ -d "$vdir" ] || continue
+        for vdir in "$LIBDIR"/* "$LIBDIR"/.[!.]*; do
+            present "$vdir" || continue
             v=$(basename "$vdir")
+            if [ "$v" = previous ]; then continue; fi
+            if [ ! -d "$vdir" ] || [ -L "$vdir" ]; then echo "entry: $v (not a version directory)"; continue; fi
+            case "$v" in .staging-*) echo "entry: $v (an interrupted install; remove it by hand)"; continue ;; esac
             if [ ! -f "$vdir/MANIFEST" ]; then state="no manifest"
             elif manifest_ok "$vdir"; then state="unchanged"
+            elif [ "$MANIFEST_ERR" = checksum ]; then state="could not checksum"
             else state="changed"; fi
             echo "version: $v ($state)"
         done
@@ -419,8 +487,12 @@ do_status() {
 
 do_verify() {
     CUR=$(link_version)
+    [ "$CUR" != "?" ] || die "could not read $LINK; check it by hand (nothing was verified)"
     [ -n "$CUR" ] || die "no version is active at $LINK"
-    manifest_ok "$LIBDIR/$CUR" || die "version $CUR changed since it was installed"
+    if ! manifest_ok "$LIBDIR/$CUR"; then
+        if [ "$MANIFEST_ERR" = checksum ]; then die "could not checksum the files of version $CUR (nothing was changed)"; fi
+        die "version $CUR changed since it was installed"
+    fi
     reports_version "$LINK" "$CUR" || die "$LINK does not run version $CUR"
     echo "verified: bloodc $CUR at $LINK matches its manifest and runs"
     exit 0

@@ -359,12 +359,21 @@ below. Reviewer B found that uninstall removed the user's link when readlink fai
 manifest, a link to a directory created files before refusing, and a dangling version link was not counted. All fixed;
 32 installer cases.
 
-**Open finding (not fixed; accepted-invalid input).** `__builtin_offsetof` designators are read by a flat loop with no
-nesting charge and no type check (src/expr.blood, about lines 825 to 845). Repro: `__builtin_offsetof(struct S, a[0][0])`
-with `int a[1]` compiles with exit 0 at `-O0` and `-O2`. It does not crash. Owner: the compiler; decision needed on
-whether it blocks the release.
+**Fixed in round 16 (offsetof).** `__builtin_offsetof` designators were not type-checked: `a[0][0]` on `int a[1]`
+compiled with exit 0. Now a subscript needs an array, and a constant index must be in range when the length is known
+(src/expr.blood, `Cc.builtin`). Valid nested array, struct and union designators are unchanged and match clang
+(`tests/c/offsetof_designators.c`). Invalid ones are refused (`tests/c/bad_offsetof_scalar.c`,
+`tests/c/bad_offsetof_range.c`). The earlier "open finding" is closed by this change.
 
 **Round 15 (commit `6d0c586`).** Reviewer A passed the nesting code and documentation (180 harness checks); its four
 documentation items were applied: this record, the offsetof entry above, the KiB/MiB unit unification in
 docs/LIMITS.md, and the superseded round 12 figure.
 
+**Round 16 (Phase 1 of the final remediation, batch on top of `e67b4a8`).** The eight installer findings from the
+round 15 reviews are each fixed with a regression case in `tests/install_test.sh` (now 40 cases): the dry run predicts
+the link removal; an unexpected file keeps its version manifest and is reported; dangling and staging entries are
+reported; a removal failure is reported with a non-zero exit; a checksum failure is reported as such; a link whose
+version is `.` or `..` is not treated as bloodc's; an unreadable link is reported as unreadable; and a failed
+activation removes its temporary link, with rollback checking the link it switched to. The offsetof designator defect
+is fixed and covered by the three `tests/c/` programs named in the fixed entry above. Low-severity wording items and
+other non-blocking notes are listed in docs/FUTURE-BACKLOG.md.

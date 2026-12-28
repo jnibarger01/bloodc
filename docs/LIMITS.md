@@ -101,9 +101,11 @@ the margin is about 3.6 MiB, not the 4 MiB the weights were aimed at.
 
 These constructs build no deep tree, so their depth is not limited by the budget.
 
-Known gap, not a nesting limit: `__builtin_offsetof` designators are read by a flat loop with no nesting charge and no
-type check. `a[0][0]` on `int a[1]` is accepted and compiles with exit 0, and the depth is not limited. This is an
-accepted-invalid-input defect and is recorded as an open finding for the release decision; it does not crash.
+`__builtin_offsetof` designators are read by a flat loop, so they build no tree and need no nesting charge. Each
+designator is type-checked: a subscript applies only to an array, and a constant index must be below the array's
+length (a flexible array, length 0, takes any index that fits in 32 bits). `a[0][0]` on `int a[1]` and `a[2]` on
+`int a[2]` are refused with a diagnostic. The valid nested designators are covered by `tests/c/offsetof_designators.c`,
+whose output matches clang. The refusals are `tests/c/bad_offsetof_scalar.c` and `tests/c/bad_offsetof_range.c`.
 
 - Binary operator chains on integer constants (`1+1+...`): the test checks 20,000 terms. A probe accepted 1,000,000.
   The chain folds to one number as it is parsed.
