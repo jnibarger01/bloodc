@@ -37,7 +37,7 @@ priv struct Tok { k: K, sp: bool = false, bol: bool = false, ne: bool = false, m
 priv const DYNAMIC: u32 = 1
 // The text macro replacement may produce in one translation unit: each token counts one, plus its characters.
 // A few short lines of macros can name exponentially more, and without a budget the compiler ran out of memory.
-priv const MAX_EXPANDED: u64 = 1 << 26
+priv const MAX_EXPANDED: u64 = 1 << 25
 priv struct Macro { body: Vec<Tok>, params: Vec<u32>, func: bool, variadic: bool, active: u32, va_opt: bool }
 /// Tokens waiting to be read. `mac` is the macro they came from; a `wall` ends the stream.
 priv struct Ctx { own: Vec<Tok>, mac: u32, pos: u64, wall: bool, sp: bool, bol: bool, line: u32 }

@@ -96,7 +96,10 @@ done
 for f in "$D"/bad_*.c; do
   n=$(basename "$f" .c); want=$(sed -n '1s,^// expect: ,,p' "$f")
   if [ -z "$want" ]; then infra=$((infra+1)); echo "INFRA $n: no '// expect:' line"; continue; fi
-  if timeout 120 "$B" -c "$f" -o "$T/x.o" 2>"$T/err"; then fail=$((fail+1)); echo "FAIL $n (accepted)"; elif grep -qF "$want" "$T/err"; then pass=$((pass+1)); echo "PASS $n"; else fail=$((fail+1)); echo "FAIL $n"; cat "$T/err"; fi
+  # The macro budget belongs to the built-in preprocessor. Clang's expands these inputs until it runs out of memory,
+  # so they keep the built-in one in the pass that otherwise uses Clang's.
+  own=; case $n in bad_macro_expansion*) own=-fpreprocessor=own;; esac
+  if timeout 120 "$B" -c "$f" $own -o "$T/x.o" 2>"$T/err"; then fail=$((fail+1)); echo "FAIL $n (accepted)"; elif grep -qF "$want" "$T/err"; then pass=$((pass+1)); echo "PASS $n"; else fail=$((fail+1)); echo "FAIL $n"; cat "$T/err"; fi
 done
 
 echo "$pass passed, $fail failed"

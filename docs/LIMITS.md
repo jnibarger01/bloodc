@@ -131,7 +131,10 @@ An initializer designator (`[i]`, `.m[i]`) must be inside the array it names; th
 | Size of one object, or of a `vector_size` type | 2^32 bytes | `array is too large`, `struct is too large`, `vector size is too large` |
 | Static data with a nonzero value, per translation unit | 256 MiB | `static data is too large` |
 | Values added by range designators (`[a ... b] =`), per translation unit | 2^26 in static storage, 2^20 in automatic storage (shared budget) | `initializer is too large` |
-| Text produced by macro replacement, per translation unit (each token counts one, plus its characters) | 2^26 | `macro expansion produces too much text` |
+| Text produced by macro replacement, per translation unit (each token counts one, plus its characters) | 2^25 | `macro expansion produces too much text` |
+
+The macro budget belongs to the built-in preprocessor; `-fpreprocessor=clang` has Clang's limits. A file at that
+budget can still make the compiler use about 2.5 GiB, the same as the expanded text written out.
 
 Clang accepts larger inputs, so these are limits of bloodc. Without them the compiler ran out of memory: it holds
 every byte of a nonzero static object several times over, and turns each automatic value into instructions. All-zero
