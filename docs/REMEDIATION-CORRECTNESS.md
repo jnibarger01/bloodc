@@ -276,7 +276,7 @@ Disclosures about the harness:
   reason and still count as caught.
 
 **Installation (item 6).** `tools/install.sh` installs, upgrades, rolls back and uninstalls, with a manifest of
-owned files. `tests/install_test.sh` runs 26 cases. The rollback model was rewritten after the round-2 review: the
+owned files. (This in-place design was replaced in `fc795ad`; the paragraph describes it as it was at `963e838`.) `tests/install_test.sh` ran 26 cases at that commit. The rollback model was rewritten after the round-2 review: the
 rollback record is written in full before any file changes; a failed or interrupted install (INT, TERM, HUP)
 restores from it; a successful install replaces the earlier record only at the end; rollback checks every backup
 first and also works for a fresh `--force` install. Usage and limits are in `docs/INSTALL.md`. Known limits: one
@@ -313,7 +313,10 @@ their earlier depth: 259 accepted, which satisfies the project's requirement of 
 **Installation (replaced in `fc795ad`).** The installer now installs each version into `lib/bloodc/V/` and makes it
 active with one rename of the relative symlink `bin/bloodc`. Rollback re-points the link, so it copies nothing. The
 earlier in-place design was reviewed in rounds 3 to 5, and each round found a new window for interruption in its
-rollback; the new layout has no in-place file replacement. `tests/install_test.sh` runs 17 cases.
+rollback; the new layout has no in-place file replacement. `tests/install_test.sh` runs 21 cases. Round 6 review of
+`ae2aedf` found five installer defects (the record written before the link moved, a failed activation that left a
+broken link, a move-aside name collision, a predictable temporary name, and a link removed while its version still had a
+file). They are fixed in the next commit and covered by the new cases.
 
 **Gates for the current candidate.** See the candidate record at the end of this section. Earlier gate and mutation
 results name the commits they ran on and are not evidence for later commits.

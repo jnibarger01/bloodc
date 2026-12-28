@@ -496,10 +496,14 @@ fn Pp.expand(mut c: Pp, a: Vec<Tok>) -> Vec<Tok> needs { std.sys.Fs } fails { Er
     let plain = true
     for t in a { if t.k is .Id && !t.ne && c.macros[t.t.to_u64()] != 0 { plain = false } }
     if plain { return a.clone() }
+    // A macro whose arguments contain macro calls expands inside this call, so the depth is counted here.
+    if c.depth >= bloodc.NEST_LIMIT { fail c.err("macro expansion is nested too deeply") }
+    c.depth += 1
     c.ctx.push(Ctx { own: a.clone(), mac: 0, pos: 0, wall: true, sp: false, bol: false, line: 0 })
     let out: Vec<Tok> = []
     loop { let t = c.next()?; if t.k is .Eof { break }; if t.bol { t.sp = true; t.bol = false }; out.push(t) }
     let _ = try c.ctx.pop()
+    c.depth -= 1
     out
 }
 

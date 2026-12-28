@@ -95,6 +95,20 @@ def binary_left(n):
     return fn("int x = " + "+".join(["1"] * (n + 1)) + "; (void)x;")
 
 
+def binary_var(n):
+    # Non-constant operands: the tree keeps one level per operator, so this is the chain that must be bounded.
+    return fn("int a = 1; int x = a" + "+a" * n + "; (void)x;")
+
+
+def comma_var(n):
+    return fn("int a = 1; int x = (a" + ",a" * n + "); (void)x;")
+
+
+def macro_args(n):
+    # Macro calls nested in macro arguments expand inside each other.
+    return "#define f(x) x\nint v = " + "f(" * n + "1" + ")" * n + ";\n"
+
+
 def pp_if_paren(n):
     return "#if " + "(" * n + "1" + ")" * n + "\nint x;\n#endif\n"
 
@@ -113,22 +127,25 @@ def pp_nested_if(n):
 
 # (name, generator, depth that must compile, depth that must be refused; None = no refusal expected at this depth)
 CASES = [
-    ("parentheses", parens, 150, 260),          # C11 minimum: 63
-    ("ternary chain, else branch", ternary_else, 700, 800),
-    ("ternary chain, middle branch", ternary_mid, 700, 800),
-    ("unary operators", unary, 350, 450),
-    ("casts", cast, 700, 800),
-    ("sizeof", sizeof, 120, 200),
-    ("call arguments", call_chain, 150, 300),
-    ("postfix chain", postfix, 700, 800),
-    ("array declarator dimensions", arr_dims, 700, 800),  # C11 minimum: 12 declarator levels
-    ("parenthesized declarator", decl_paren, 700, 800),
-    ("struct nesting", struct_nest, 700, 800),          # C11 minimum: 15 levels
-    ("initializer braces", init_brace, 700, 800),
-    ("blocks", block, 700, 800),                        # C11 minimum: 63 levels
-    ("if statements", if_nest, 700, 800),
-    ("#if parentheses", pp_if_paren, 300, 450),          # C11 minimum: 63 levels of conditional inclusion
-    ("#if unary operators", pp_unary, 700, 800),
+    ("parentheses", parens, 259, 260),          # C11 minimum: 63 (measured: 259 accepted, 260 refused)
+    ("ternary chain, else branch", ternary_else, 777, 778),
+    ("ternary chain, middle branch", ternary_mid, 777, 778),
+    ("unary operators", unary, 388, 389),
+    ("casts", cast, 777, 778),
+    ("sizeof", sizeof, 194, 195),
+    ("call arguments", call_chain, 259, 260),
+    ("postfix chain", postfix, 778, 779),
+    ("array declarator dimensions", arr_dims, 776, 777),  # C11 minimum: 12 declarator levels
+    ("parenthesized declarator", decl_paren, 778, 779),
+    ("struct nesting", struct_nest, 778, 779),          # C11 minimum: 15 levels
+    ("initializer braces", init_brace, 776, 777),
+    ("blocks", block, 781, 782),                        # C11 minimum: 63 levels
+    ("if statements", if_nest, 777, 778),
+    ("#if parentheses", pp_if_paren, 389, 390),          # C11 minimum: 63 levels of conditional inclusion
+    ("#if unary operators", pp_unary, 778, 779),
+    ("binary operator chain (non-constant)", binary_var, 779, 780),
+    ("comma chain (non-constant)", comma_var, 779, 780),
+    ("macro argument nesting", macro_args, 781, 782),
 ]
 UNLIMITED = [
     # (name, generator, depth that must compile): no refusal below this depth; checked for crashes only

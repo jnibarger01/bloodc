@@ -17,6 +17,9 @@ fake_bin() { printf '#!/bin/sh\necho "bloodc %s (fake)"\n' "$2" > "$1"; chmod +x
 # The version an install's link runs, or nothing.
 linked() { "$1/bin/bloodc" --version 2>/dev/null | sed -n 's/^bloodc \([^ ]*\).*/\1/p' | head -n 1; }
 inst() { sh "$INST" "$@"; }
+# The rollback record is "PREVIOUS CURRENT"; these read its two fields.
+rec_p() { read -r a _ < "$1/lib/bloodc/previous" 2>/dev/null; printf '%s\n' "$a"; }
+rec_c() { read -r _ b < "$1/lib/bloodc/previous" 2>/dev/null; printf '%s\n' "$b"; }
 
 # 1. A fresh install makes a versioned directory, a relative link to it, and a manifest that verifies.
 fresh fresh
@@ -47,12 +50,12 @@ fresh upgrade
 P="$d/prefix"; fake_bin "$d/old" 0.2.9; fake_bin "$d/new" 0.3.0
 inst --bin "$d/old" --prefix "$P" install >/dev/null 2>&1
 if inst --bin "$d/new" --prefix "$P" install >"$T/o" 2>&1 && [ "$(linked "$P")" = "0.3.0" ] \
-   && [ "$(cat "$P/lib/bloodc/previous")" = "0.2.9" ] && [ -f "$P/lib/bloodc/0.2.9/bin/bloodc" ]; then
+   && [ "$(rec_p "$P")" = "0.2.9" ] && [ "$(rec_c "$P")" = "0.3.0" ] && [ -f "$P/lib/bloodc/0.2.9/bin/bloodc" ]; then
     ok "an upgrade activates the new version and keeps the old one for rollback"
 else bad "upgrade" "$(cat "$T/o")"; fi
 
 # 5. Rollback re-points the link to the earlier version and records the one it left, so a second rollback returns.
-if inst --prefix "$P" rollback >"$T/r1" 2>&1 && [ "$(linked "$P")" = "0.2.9" ] && [ "$(cat "$P/lib/bloodc/previous")" = "0.3.0" ] \
+if inst --prefix "$P" rollback >"$T/r1" 2>&1 && [ "$(linked "$P")" = "0.2.9" ] && [ "$(rec_p "$P")" = "0.3.0" ] \
    && inst --prefix "$P" rollback >"$T/r2" 2>&1 && [ "$(linked "$P")" = "0.3.0" ]; then
     ok "rollback switches back and forth between the two versions"
 else bad "rollback" "$(cat "$T/r1" "$T/r2")"; fi
@@ -100,7 +103,7 @@ fresh uninstall_changed
 P="$d/prefix"; fake_bin "$d/only" 0.3.0
 inst --bin "$d/only" --prefix "$P" install >/dev/null 2>&1
 printf 'user edit\n' > "$P/lib/bloodc/0.3.0/share/doc/bloodc/README.md"
-if inst --prefix "$P" uninstall >"$T/o" 2>&1 && [ -f "$P/lib/bloodc/0.3.0/share/doc/bloodc/README.md" ] \
+if inst --prefix "$P" uninstall >"$T/o" 2>&1 && [ -L "$P/bin/bloodc" ] && [ -f "$P/lib/bloodc/0.3.0/share/doc/bloodc/README.md" ] \
    && [ "$(cat "$P/lib/bloodc/0.3.0/share/doc/bloodc/README.md")" = "user edit" ] && grep -q "changed after installation" "$T/o"; then
     ok "uninstall keeps a changed file and reports it"
 else bad "uninstall of a changed file" "$(cat "$T/o")"; fi
@@ -149,6 +152,45 @@ P="$d/prefix"; printf '#!/bin/sh\necho hello\n' > "$d/nov"; chmod +x "$d/nov"
 if ! inst --bin "$d/nov" --prefix "$P" install >"$T/o" 2>&1 && [ ! -e "$P/lib/bloodc" ] && [ ! -e "$P/bin/bloodc" ]; then
     ok "a binary without a version is refused and nothing is written"
 else bad "binary without a version" "$(cat "$T/o")"; fi
+
+# 17. An install interrupted after its record was written and before the link moved: the record is out of step with the
+# link, and rollback completes the swap instead of refusing.
+fresh pending_install
+P="$d/prefix"; fake_bin "$d/old" 0.2.9; fake_bin "$d/new" 0.3.0
+inst --bin "$d/old" --prefix "$P" install >/dev/null 2>&1
+inst --bin "$d/new" --prefix "$P" install >/dev/null 2>&1
+# The state after an install stopped before its link moved: the link is back on 0.2.9 and the record says 0.2.9 -> 0.3.0.
+ln -sfn ../lib/bloodc/0.2.9/bin/bloodc "$P/bin/bloodc"
+printf '0.2.9 0.3.0\n' > "$P/lib/bloodc/previous"
+if inst --prefix "$P" rollback >"$T/o" 2>&1 && [ "$(linked "$P")" = "0.3.0" ]; then
+    ok "rollback completes an install whose link never moved"
+else bad "pending install" "$(cat "$T/o")"; fi
+
+# 18. A failed activation restores the earlier link and record, and never leaves a broken link.
+fresh failed_activation
+P="$d/prefix"; fake_bin "$d/old" 0.2.9
+inst --bin "$d/old" --prefix "$P" install >/dev/null 2>&1
+# The new build reports 9.9 when it runs from lib/bloodc, so the link check fails after activation.
+printf '#!/bin/sh\ncase "$(readlink -f "$0")" in */lib/bloodc/*) echo "bloodc 9.9 (broken)";; *) echo "bloodc 0.3.0 (fake)";; esac\n' > "$d/broken"; chmod +x "$d/broken"
+if ! inst --bin "$d/broken" --prefix "$P" install >"$T/o" 2>&1 && [ "$(linked "$P")" = "0.2.9" ] && grep -q "earlier state was restored" "$T/o"; then
+    ok "a failed activation restores the earlier link"
+else bad "failed activation" "$(cat "$T/o") linked=$(linked "$P")"; fi
+
+# 19. The same failure with --force puts back the unowned file it moved aside.
+fresh failed_force
+P="$d/prefix"; mkdir -p "$P/bin"; printf 'someone else\n' > "$P/bin/bloodc"
+if ! inst --bin "$d/broken" --prefix "$P" --force install >"$T/o" 2>&1 && [ -f "$P/bin/bloodc" ] && [ "$(cat "$P/bin/bloodc")" = "someone else" ]; then
+    ok "a failed --force install restores the unowned file"
+else bad "failed --force install" "$(cat "$T/o")"; fi
+
+# 20. Uninstall keeps the link while the active version still has a changed-but-kept file, even if its binary is gone.
+fresh link_kept_docs
+P="$d/prefix"; fake_bin "$d/only" 0.3.0
+inst --bin "$d/only" --prefix "$P" install >/dev/null 2>&1
+printf 'user edit\n' > "$P/lib/bloodc/0.3.0/share/doc/bloodc/LICENSE"
+inst --prefix "$P" uninstall >/dev/null 2>&1
+if [ -L "$P/bin/bloodc" ]; then ok "uninstall keeps the link while a file of the active version remains"
+else bad "link kept" "link removed"; fi
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

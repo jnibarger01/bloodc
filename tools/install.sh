@@ -76,16 +76,37 @@ manifest_ok() {
     return 0
 }
 
-# Writes the rollback record atomically.
-write_prev() {
+# The rollback record is one line, "PREVIOUS CURRENT", where CURRENT is the version the record was written for
+# and PREVIOUS is the one to return to. "-" means none. read_rec sets REC_P and REC_C.
+read_rec() {
+    REC_P=-; REC_C=-
+    if [ -f "$PREVFILE" ]; then read -r REC_P REC_C < "$PREVFILE" || true; fi
+    [ -n "$REC_P" ] || REC_P=-
+    [ -n "$REC_C" ] || REC_C=-
+}
+
+# Writes the record atomically. A planted symlink or file at the temporary name is never followed or overwritten.
+write_rec() {
     tmp="$PREVFILE.tmp.$$"
-    printf '%s\n' "$1" > "$tmp" && mv -f "$tmp" "$PREVFILE" || { rm -f "$tmp"; die "could not write $PREVFILE"; }
+    rm -f "$tmp"
+    (set -C; printf '%s %s\n' "$1" "$2" > "$tmp") 2>/dev/null || die "could not write $tmp"
+    mv -f "$tmp" "$PREVFILE" || { rm -f "$tmp"; die "could not write $PREVFILE"; }
 }
 
 # Points the link at version $1 with one rename.
 activate() {
     tmp="$LINK.tmp.$$"
+    rm -f "$tmp"
     ln -s "../lib/bloodc/$1/bin/bloodc" "$tmp" && mv -f "$tmp" "$LINK" || { rm -f "$tmp"; die "could not point $LINK at version $1"; }
+}
+
+# True when some file that a version's manifest lists still exists.
+version_left() {
+    [ -f "$1/MANIFEST" ] || return 1
+    while read -r _ rel; do
+        [ -n "$rel" ] && [ -e "$1/$rel" ] && return 0
+    done < "$1/MANIFEST"
+    return 1
 }
 
 # True when FILE runs and reports version VERSION.
@@ -97,11 +118,14 @@ do_install() {
     valid_version "$V" || die "cannot read a version from $BIN (its --version output must start with 'bloodc VERSION')"
     VDIR="$LIBDIR/$V"
     CUR=$(link_version)
+    read_rec
+    OLD_P=$REC_P; OLD_C=$REC_C
+    if [ -n "$CUR" ]; then FROM=$CUR; else FROM=-; fi
     ASIDE=""
     if [ -e "$LINK" ] || [ -L "$LINK" ]; then
         if [ -z "$CUR" ]; then
             [ "$FORCE" = 1 ] || die "$LINK exists and bloodc did not install it; use --force to move it aside"
-            ASIDE="$LINK.replaced-$(date +%Y%m%d%H%M%S)"
+            ASIDE="$LINK.replaced-$(date +%Y%m%d%H%M%S)-$$"
         fi
     fi
     SAME=0
@@ -118,8 +142,7 @@ do_install() {
 
     mkdir -p "$LIBDIR" "$TARGET/bin" || die "cannot create $LIBDIR and $TARGET/bin"
     STG="$LIBDIR/.staging-$V.$$"
-    TMPLINK="$LINK.tmp.$$"
-    trap 'rm -rf "$STG" "$TMPLINK"' EXIT
+    trap 'rm -rf "$STG" "$LINK.tmp.$$" "$PREVFILE.tmp.$$"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
@@ -136,16 +159,25 @@ do_install() {
         mv "$STG" "$VDIR" || die "could not move the staged version into $VDIR"
     fi
 
-    # The rollback record is written before the link changes, so an interrupted install leaves a record that a
-    # rerun or a rollback corrects.
-    if [ -n "$CUR" ] && [ "$CUR" != "$V" ]; then write_prev "$CUR"
-    elif [ -z "$CUR" ]; then rm -f "$PREVFILE"; fi
+    # The record names the version being replaced before the link moves. If the install is interrupted before the
+    # link moves, the record is out of step with the link, and rollback finishes the swap or a rerun of install does.
+    if [ -n "$CUR" ] && [ "$CUR" != "$V" ]; then write_rec "$FROM" "$V"; fi
 
-    if [ -n "$ASIDE" ]; then mv "$LINK" "$ASIDE" || die "could not move $LINK aside"; echo "install: moved the unowned $LINK aside to $ASIDE" >&2; fi
+    if [ -n "$ASIDE" ]; then
+        mv -n "$LINK" "$ASIDE" || die "could not move $LINK aside"
+        [ -e "$ASIDE" ] || [ -L "$ASIDE" ] || die "could not move $LINK aside (the name $ASIDE is taken)"
+        echo "install: moved the unowned $LINK aside to $ASIDE" >&2
+    fi
     activate "$V"
     if ! reports_version "$LINK" "$V"; then
-        if [ -n "$CUR" ]; then activate "$CUR"; fi
-        die "the new link does not run version $V; the link was returned to ${CUR:-nothing}"
+        # Put back what was there before: the earlier link and record, or nothing and the moved-aside file.
+        if [ -n "$CUR" ]; then
+            activate "$CUR"; write_rec "$OLD_P" "$OLD_C"
+        else
+            rm -f "$LINK" "$PREVFILE"
+            if [ -n "$ASIDE" ]; then mv -n "$ASIDE" "$LINK" || echo "install: the unowned file is still at $ASIDE" >&2; fi
+        fi
+        die "the new link does not run version $V; the earlier state was restored"
     fi
     echo "installed bloodc $V at $TARGET"
     echo "  active:  $LINK -> ../lib/bloodc/$V/bin/bloodc"
@@ -155,21 +187,26 @@ do_install() {
 }
 
 do_rollback() {
-    [ -f "$PREVFILE" ] || die "nothing to roll back to: no earlier version is recorded at $PREVFILE"
-    P=$(sed -n '1p' "$PREVFILE")
-    valid_version "$P" || die "the rollback record is not valid: $PREVFILE"
     CUR=$(link_version)
     [ -n "$CUR" ] || die "$LINK is not a link made by bloodc's installer; not changed"
-    [ "$P" != "$CUR" ] || die "the rollback record names the active version ($CUR); nothing to roll back to"
+    read_rec
+    if [ "$REC_C" = "$CUR" ] && [ "$REC_P" != "-" ] && [ "$REC_P" != "$CUR" ]; then
+        P=$REC_P
+    elif [ "$REC_P" = "$CUR" ] && [ "$REC_C" != "-" ] && [ "$REC_C" != "$CUR" ]; then
+        # An earlier rollback or install stopped after the record was written and before the link moved: finish it.
+        P=$REC_C
+    else
+        die "nothing to roll back to: the record ($REC_P -> $REC_C) does not describe the active version ($CUR); run install again"
+    fi
     PDIR="$LIBDIR/$P"
     [ -f "$PDIR/bin/bloodc" ] && [ -x "$PDIR/bin/bloodc" ] && manifest_ok "$PDIR" \
         || die "version $P is missing or changed; not rolled back"
     if [ "$DRY" = 1 ]; then echo "would make $LINK point to version $P (currently $CUR)"; exit 0; fi
-    trap 'rm -f "$LINK.tmp.$$"' EXIT
+    trap 'rm -f "$LINK.tmp.$$" "$PREVFILE.tmp.$$"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
-    write_prev "$CUR"
+    write_rec "$CUR" "$P"
     activate "$P"
     echo "rolled back: active version is $P (was $CUR)"
     exit 0
@@ -204,14 +241,14 @@ do_uninstall() {
         done
     fi
     if [ -n "$CUR" ]; then
-        if [ -e "$LIBDIR/$CUR/bin/bloodc" ]; then
+        if version_left "$LIBDIR/$CUR"; then
             echo "kept $LINK: version $CUR still has files, so the link stays"; kept=1
         elif [ "$DRY" = 1 ]; then echo "would remove $LINK"
         else rm -f "$LINK"; echo "removed $LINK"; fi
     fi
     if [ -f "$PREVFILE" ]; then
-        P=$(sed -n '1p' "$PREVFILE")
-        if [ ! -e "$LIBDIR/$P/bin/bloodc" ]; then
+        read_rec
+        if [ ! -e "$LIBDIR/$REC_P/bin/bloodc" ] && [ ! -e "$LIBDIR/$REC_C/bin/bloodc" ]; then
             if [ "$DRY" = 1 ]; then echo "would remove $PREVFILE"; else rm -f "$PREVFILE"; fi
         fi
     fi
@@ -223,7 +260,10 @@ do_uninstall() {
 do_status() {
     CUR=$(link_version)
     echo "active:  ${CUR:-none}"
-    if [ -f "$PREVFILE" ]; then echo "earlier: $(sed -n '1p' "$PREVFILE")"; else echo "earlier: none"; fi
+    read_rec
+    if [ "$REC_C" = "${CUR:--}" ] && [ "$REC_P" != "-" ]; then echo "earlier: $REC_P"
+    elif [ -n "$CUR" ] && [ "$REC_P" = "$CUR" ] && [ "$REC_C" != "-" ]; then echo "earlier: $CUR (an interrupted swap to $REC_C is pending; rollback completes it)"
+    else echo "earlier: none"; fi
     if [ -z "$CUR" ] && [ -e "$LINK" ]; then echo "note: $LINK exists and was not made by bloodc's installer"; fi
     if [ -d "$LIBDIR" ]; then
         for vdir in "$LIBDIR"/*; do

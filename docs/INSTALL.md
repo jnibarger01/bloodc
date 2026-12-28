@@ -28,7 +28,7 @@ Add `~/.local/bin` to `PATH` to run `bloodc` by name. The installer says so if i
 | `lib/bloodc/V/bin/bloodc` | the compiler, version `V` (the version it reports) |
 | `lib/bloodc/V/share/doc/bloodc/` | `README.md` and `LICENSE` |
 | `lib/bloodc/V/MANIFEST` | one line per file in `V`: `sha256 relpath` |
-| `lib/bloodc/previous` | the version that was active before the last install or rollback |
+| `lib/bloodc/previous` | the rollback record: `PREVIOUS CURRENT`, two versions (`-` means none) |
 
 Each version is in its own directory, so several can be installed at once. The link is relative, so a tree staged
 with `--destdir` works after it is moved.
@@ -36,11 +36,13 @@ with `--destdir` works after it is moved.
 ## What each action does
 
 - **install** installs the compiler as the version it reports. The version is written in a staging directory and
-  renamed into place only when complete. The earlier version is recorded in `previous`, then the link is pointed at
-  the new version with one rename. Reinstalling the same build changes nothing. Installing a different build under
+  renamed into place only when complete. The record is written as `EARLIER NEW` before the link moves, then the link
+  is pointed at the new version with one rename. If the install stops before the link moves, the record and the link
+  disagree, and the next rollback or install finishes the change. Reinstalling the same build changes nothing. Installing a different build under
   a version that is already installed is refused, so a build is never replaced silently.
-- **rollback** makes the recorded earlier version active again, with one rename. It records the version it left, so
-  a second rollback returns. It refuses if the earlier version is missing or has changed since it was installed.
+- **rollback** makes the recorded earlier version active again. It writes the record as `LEFT MOVED-TO` first (the
+  version it leaves, then the one it moves to), then moves the link with one rename, so a second rollback returns. If an earlier rollback or install stopped after
+  writing the record, the next rollback finishes that change, moving to the version the record names. It refuses if the earlier version is missing or has changed since it was installed.
 - **uninstall** removes each file that a manifest lists and whose checksum still matches. A file that has changed
   is kept and reported, and the link is kept if the version it points at still has files. Unrelated files in the
   prefix are never touched, and directories are removed only when they are empty.
@@ -49,14 +51,16 @@ with `--destdir` works after it is moved.
 
 ## Safety
 
-- The installer checks the compiler, the destination and the record before it changes anything. A refused install
-  creates no directories.
-- An existing `bin/bloodc` that bloodc did not make is refused. `--force` moves it to `bin/bloodc.replaced-<time>`,
+- The installer checks the compiler and the destination before it changes anything. A refused install creates no
+  directories.
+- If the new version does not run through the link after it is activated, the installer puts back the earlier link
+  and record, and moves a file it set aside back to `bin/bloodc`. The earlier state is then in place.
+- An existing `bin/bloodc` that bloodc did not make is refused. `--force` moves it to `bin/bloodc.replaced-<time>-<pid>`,
   so its contents are kept.
 - A signal (INT, TERM, HUP) during an install removes the staging directory and the temporary link, and leaves the
   link as it was. A version directory is never half written.
-- Activation and rollback are single renames. An interrupted rollback, or one interrupted between writing the record
-  and moving the link, leaves the link on a complete version. `status` shows the record, and a rerun corrects it.
+- Activation and rollback are single renames of the link, so the link always names a complete version. The record
+  is written with noclobber, and a planted file or symlink at its temporary name is not followed.
 
 ## Limits
 
@@ -64,8 +68,8 @@ with `--destdir` works after it is moved.
   on disk until they are removed by hand.
 - Versions are not removed by an install. Remove an old version by deleting its directory under `lib/bloodc`, after
   `status` shows that it is not active.
-- An interrupt between a rollback's two renames leaves the record naming the version that is now active. `status`
-  shows this, and the next install or rollback corrects it.
+- An interrupted install or rollback leaves the record and the link out of step. `status` reports the pending swap,
+  and the next rollback completes it. A rerun of install completes an interrupted install.
 - The installer does not install the C runtime or the system toolchain. The compiler calls `clang` for
   preprocessing, assembly and linking, so `clang` must be on `PATH` when bloodc runs. The reference toolchain is
   listed in `docs/COMPATIBILITY.md`.
@@ -74,7 +78,8 @@ with `--destdir` works after it is moved.
 
 ## Tests
 
-`tests/install_test.sh build/bloodc` runs 17 cases in temporary directories: a fresh install, reinstalling, an
+`tests/install_test.sh build/bloodc` runs 21 cases in temporary directories: a fresh install, reinstalling, an
 upgrade, rollback in both directions, rollback that refuses a changed or missing version, an unowned `bin/bloodc`
 with and without `--force`, uninstall that keeps changed files, `DESTDIR`, dry run, a relative prefix, a signal during
-staging, `verify` after a change, and a binary without a version. It is part of `ci.sh`.
+staging, `verify` after a change, a binary without a version, an interrupted install completed by rollback, a failed
+activation restored with and without `--force`, and a link kept while a file of its version remains. It is part of `ci.sh`.

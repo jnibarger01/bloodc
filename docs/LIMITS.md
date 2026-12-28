@@ -12,7 +12,12 @@ budget, `NEST_LIMIT` = 780 units (`src/ctx.blood`). Each level of a nested const
 expression spends three, because the parser enters the assignment, cast and unary levels for each one. The budget
 is shared, so mixed nesting uses up the same total.
 
-The preprocessor's `#if` expression evaluator has its own depth counter, with the same limit.
+The preprocessor has its own depth counter, with the same limit. It counts `#if` expression levels and macro
+expansions nested inside macro arguments.
+
+A chain of binary or comma operators builds one tree level per operator on non-constant operands. Each operator that
+builds a node spends one unit, so `a+a+...` is refused at the same limit as nesting. Constant operands fold to a
+number and build no node, so they are not limited (see below).
 
 ## Accepted depths
 
@@ -26,6 +31,9 @@ The preprocessor's `#if` expression evaluator has its own depth counter, with th
 | `sizeof` operand | 194 | 195 | — |
 | Call arguments | 259 | 260 | — |
 | Postfix chain (`->`, `[]`, `()`, `.`), per chain | 778 | 779 | — |
+| Binary operators on non-constant operands (`a+a+…`), per chain | 779 | 780 | — |
+| Comma operators on non-constant operands, per chain | 779 | 780 | — |
+| Macro arguments nested in macro arguments | 781 | 782 | — |
 | Array declarator dimensions | 776 | 777 | 12 (declarators) |
 | Parenthesised declarator | 778 | 779 | 12 (declarators) |
 | Struct and union nesting | 778 | 779 | 15 |
@@ -43,9 +51,11 @@ checks a depth inside the accepted range and one outside the refused range, so a
 These constructs do not nest, so their depth is not limited by the budget. Each was tested far beyond what a
 program would use, and none crashed.
 
-- Binary operator chains: `1+1+...`, accepted at 1,000,000 terms.
-- `#if` operator chains: accepted at 20,000 terms.
-- Conditional inclusion (`#if` blocks nested inside one another): accepted at 20,000 levels.
+- Binary operator chains on constant operands (`1+1+...`): accepted at 1,000,000 terms, because they fold to one number.
+  Chains on non-constant operands are limited, as above.
+- `#if` operator chains: accepted at 20,000 terms (a probe; the test checks 1,000).
+- Conditional inclusion (`#if` blocks nested inside one another): the test checks 1,000 levels. An earlier probe
+  accepted 20,000 without a crash.
 
 ## Exceeded limits
 
