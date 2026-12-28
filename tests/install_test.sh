@@ -131,7 +131,7 @@ else bad "relative prefix" "accepted"; fi
 # 14. A signal while the version is being staged leaves no version directory and no link.
 fresh interrupt
 P="$d/prefix"; mkdir -p "$d/shim"
-printf '#!/bin/sh\nkill -TERM $PPID\nexec /bin/cp "$@"\n' > "$d/shim/cp"; chmod +x "$d/shim/cp"
+printf '#!/bin/sh\nkill -TERM $PPID\nexec /bin/cat "$@"\n' > "$d/shim/cat"; chmod +x "$d/shim/cat"
 PATH="$d/shim:$PATH" inst --bin "$B" --prefix "$P" install >"$T/o" 2>&1; rc=$?
 leftovers=$(ls -A "$P/lib/bloodc" 2>/dev/null | grep -v '^$' || true)
 if [ "$rc" -ne 0 ] && [ ! -L "$P/bin/bloodc" ] && [ -z "$leftovers" ]; then
@@ -243,6 +243,24 @@ P="$d/prefix"; mkdir -p "$P/bin/bloodc/keep"; fake_bin "$d/one" 0.3.0
 if ! inst --bin "$d/one" --prefix "$P" --force install >"$T/o" 2>&1 && [ -d "$P/bin/bloodc/keep" ] && [ ! -L "$P/bin/bloodc" ]; then
     ok "a directory at the link name is kept and no link is made over it"
 else bad "link directory" "$(cat "$T/o")"; fi
+
+# 28. A failed checksum while staging is a failed install: nothing is installed.
+fresh sha_fail
+P="$d/prefix"; mkdir -p "$d/shim"; fake_bin "$d/nb" 0.3.0
+printf '#!/bin/sh\nexit 1\n' > "$d/shim/sha256sum"; chmod +x "$d/shim/sha256sum"
+PATH="$d/shim:$PATH" inst --bin "$d/nb" --prefix "$P" install >"$T/o" 2>&1; rc=$?
+if [ "$rc" -ne 0 ] && [ ! -L "$P/bin/bloodc" ] && [ ! -e "$P/lib/bloodc/0.3.0" ]; then
+    ok "a failed checksum during install installs nothing"
+else bad "sha failure" "rc=$rc"; fi
+
+# 29. A manifest whose last line has no newline still covers its last file.
+fresh unterminated
+P="$d/prefix"; fake_bin "$d/nb" 0.3.0
+inst --bin "$d/nb" --prefix "$P" install >/dev/null 2>&1
+m="$P/lib/bloodc/0.3.0/MANIFEST"; printf '%s' "$(cat "$m")" > "$m.new" && mv "$m.new" "$m"
+printf 'tampered\n' >> "$P/lib/bloodc/0.3.0/share/doc/bloodc/LICENSE"
+if ! inst --prefix "$P" verify >"$T/o" 2>&1; then ok "a changed last file is caught when the manifest has no final newline"
+else bad "unterminated manifest" "verify passed"; fi
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

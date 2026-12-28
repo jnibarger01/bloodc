@@ -7,15 +7,16 @@ accepted depth. The test asserts those exact pairs, so a boundary that moves fai
 
 ## One nesting budget
 
-Every nested construct spends from one budget, `NEST_LIMIT` = 780 units (`src/ctx.blood`). The units are weighted
+Every nested construct the parser handles spends from one budget, `NEST_LIMIT` = 780 units (`src/ctx.blood`).
+The preprocessor counts against the same limit with its own counter (see below). The units are weighted
 by the native stack each level costs, so the budget bounds the stack, not only the depth:
 
-- A statement, declarator, parenthesis, initializer or macro-argument level costs 1 unit (about 5 KB of stack).
+- A statement, declarator, initializer or cast level costs 1 unit (about 5 KB of stack). A unary operator costs 2.
 - A cast level costs 1 unit. Its type name (also the operand of `typeof`, `_Atomic` or `_Alignas`) costs 1 more while it
   is parsed, so the boundary of a cast chain is set by the cast levels alone.
-- An operator chain (binary, comma, subscript, member access, call) costs 2 units for each tree node it builds. An
-  implicit conversion wraps an operand, so it adds a node; a subscript builds an addition and a dereference. A folded
-  constant builds no node, so a chain of integer constants is not limited.
+- An operator chain (binary, comma, member access, call) costs 2 units for each tree node it builds. An implicit
+  conversion wraps an operand, so it adds a node. A subscript costs about 8 units per level, because its lvalue load
+  and index conversion add nodes. A folded constant builds no node, so a chain of integer constants is not limited.
 - A compound assignment level (`a += ...`) costs 5 units: 4 for the compound chain and 1 for its assignment level.
 - A parenthesised expression costs 3 units, because the parser enters the assignment, cast and unary levels for it.
 
@@ -65,20 +66,28 @@ expansions nested inside macro arguments.
 
 The depths are found by a binary search on the built compiler, at both `-O0` and `-O2` (the results agree). The test
 checks the accepted depth and the first refused depth. Nested groups of chains are refused once their combined
-operators pass the budget: one group of 194 operators is accepted, but two groups of 194 (about 580 operators in all),
-three groups of 130 (about 520) and 100 groups of 10 (about 1,010) are each refused with a diagnostic, not crashed on.
+operators pass the budget: one group of 194 operators is accepted, but two groups of 194 (388 operators in all),
+three groups of 130 (390 operators) and 100 groups of 10 (1,000 operators) are each refused with a diagnostic, not
+crashed on.
 
 ## Native stack at the largest accepted depth
 
 Measured as the smallest `ulimit -s` (in KB) on which the input compiles, at both `-O0` and `-O2`:
 
-| Construct | Stack needed |
+Each row is an upper bound for the constructs in it, measured at the largest accepted depth of the worst construct in
+the row. The measured minimum for a given construct can be lower (parentheses need about 1 MB, blocks about 2.7 MB).
+
+| Construct group | Stack needed (upper bound) |
 |---|---|
 | Unary operators, constant-folded casts | 512 KB |
 | Constant-folded ternary chain, `sizeof`, initializer braces, constant-folded cast chain | 1 MB |
 | Parenthesised expression, call arguments, postfix chain, struct nesting, macro arguments, subscript chain, compound chain | 2 MB |
 | Blocks, `if` statements, binary, comma, floating-point and mixed-type chains | 4 MB |
-| Non-constant ternary chain (`a?a:a?a:...`) and non-constant cast chain (`(long)(int)...a`), the worst case | 4.5 MB (4480 KB) |
+| Assignment chain (`a = a = ...`), 776 levels | about 4.5 MB (4476 KB measured) |
+| Non-constant ternary chain (`a?a:a?a:...`) and non-constant cast chain (`(long)(int)...a`), the worst case | 4.5 MB (4476 KB measured) |
+
+Precondition: an accepted worst-case input needs about 4476 KB of stack. Below that size the compiler can crash (SIGSEGV)
+on those inputs. The 8 MB default stack meets the requirement with a margin of about 3.5 MB.
 
 The table uses folded constants for some rows, which need less stack. The non-constant ternary and cast chains are the
 worst case: 4.5 MB, which is 56 % of the 8 MB default. A mixture the budget accepts was checked too: 100 nested braced

@@ -149,9 +149,9 @@ pub fn Cc.warn(mut c: Cc, kind: str, msg: str) {
 /// than exhausting the stack. A parenthesis costs three units (assignment, cast and unary levels are each entered),
 /// other nesting one unit. C11 requires at least 63 levels; this accepts at least 256 levels of parentheses. clang's own limit
 /// is higher (2048).
-// One budget for all nesting, in units of about 5 KB of native stack. A statement, declarator or parenthesis level
-// costs 1. An operator-chain node costs 2 (lowering uses about 10 KB per tree level). A compound assignment level
-// costs 4. Nested levels of every kind share this budget, so their stack costs add to one bounded total.
+// One budget for all nesting, in units of about 5 KB of native stack. A statement, declarator or cast level
+// costs 1. A parenthesis costs 3 and a unary operator 2. An operator-chain node costs 2 (lowering uses about 10 KB
+// per tree level). A subscript level costs about 8. A compound assignment level costs 5. Nested levels of every kind share this budget, so their stack costs add to one bounded total.
 pub const NEST_LIMIT: u32 = 780
 
 pub fn Cc.err(c: Cc, m: str) -> CErr { CErr { line: c.toks[c.pos].line, msg: m.clone() } }

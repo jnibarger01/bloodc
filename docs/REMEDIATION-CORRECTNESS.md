@@ -333,6 +333,15 @@ results name the commits they ran on and are not evidence for later commits.
 type-name recursion (`typeof`, `_Atomic`, `_Alignas`), which is now charged, and a temporary-name write that followed
 a planted link. Round 11 found that `ln -s` wrote through an existing name, that a failed rollback left the record
 changed, that a manifest could omit the binary, that a failed checksum was masked, and that a symlinked library
-directory was followed. Each is fixed and covered by `tests/install_test.sh` (27 cases) or the nesting harness
+directory was followed. Each is fixed and covered by `tests/install_test.sh` (29 cases) or the nesting harness
 (180 checks). The installer now needs GNU coreutils (`ln -T`). Reviews of the round 11 fixes are not yet run.
+
+**Round 12 (commit `8ff36e6`, reviewed).** Reviewer A passed the nesting code and harness (180 checks) with seven
+documentation and diagnostic corrections, all made: the weights, the subscript and unary costs, the nested-group
+totals, the preprocessor's separate counter, the stack table (now upper bounds, with the assignment chain and the
+4476 KB precondition), and two clearer diagnostics. Reviewer B blocked the installer on one high and four medium
+findings: a failed checksum during staging was masked, a manifest whose last line had no newline dropped its last file,
+`mv` and `cp` followed planted links, a link to a directory blocked the activation, and an unreadable link was reported
+as restored. All are fixed; `tests/install_test.sh` now runs 29 cases, including the checksum failure and the
+unterminated manifest. These fixes are not yet re-reviewed.
 

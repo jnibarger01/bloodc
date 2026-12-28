@@ -64,8 +64,14 @@ valid_version() { case "$1" in ""|.*|*/*|*[!A-Za-z0-9._+-]*) return 1 ;; esac; r
 # The version the link points at, or nothing when the link is absent or was not made by this installer.
 link_version() {
     [ -L "$LINK" ] || return 0
-    t=$(readlink "$LINK") || return 0
+    t=$(readlink "$LINK") || { echo "?"; return 0; }
     printf '%s\n' "$t" | sed -n 's|^\.\./lib/bloodc/\([^/][^/]*\)/bin/bloodc$|\1|p'
+}
+
+# Copies $1 to the new file $2 without following a link or replacing a name that exists, keeping the mode.
+copy_new() {
+    (set -C; cat "$1" > "$2") 2>/dev/null || return 1
+    chmod "$(stat -c %a "$1")" "$2"
 }
 
 # True when something is at PATH, even a dangling symbolic link.
@@ -91,15 +97,21 @@ plain_rel() {
 # True when every file a version's manifest lists is present and unchanged.
 manifest_ok() {
     [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/MANIFEST" ] || return 1
-    while read -r want rel; do
-        [ -n "$rel" ] || continue
+    s1=0; s2=0; s3=0
+    while read -r want rel || [ -n "$want" ]; do
+        # Every line is "<64 hex digits> <known path>"; anything else, including a blank line, is refused.
+        case "$want" in *[!0-9a-f]*) return 1 ;; esac
+        [ "${#want}" -eq 64 ] && [ -n "$rel" ] || return 1
         known_rel "$rel" && plain_rel "$1" "$rel" || return 1
         [ -f "$1/$rel" ] && [ ! -L "$1/$rel" ] && [ "$(sha "$1/$rel")" = "$want" ] || return 1
+        case "$rel" in
+            bin/bloodc) s1=1 ;;
+            share/doc/bloodc/README.md) s2=1 ;;
+            share/doc/bloodc/LICENSE) s3=1 ;;
+        esac
     done < "$1/MANIFEST"
     # A manifest that omits one of the three files cannot vouch for the version.
-    for k in bin/bloodc share/doc/bloodc/README.md share/doc/bloodc/LICENSE; do
-        grep -q " $k\$" "$1/MANIFEST" || return 1
-    done
+    [ "$s1$s2$s3" = 111 ] || return 1
     return 0
 }
 
@@ -128,7 +140,7 @@ write_rec() {
     tmp="$PREVFILE.tmp.$$"
     if ! (set -C; printf '%s %s\n' "$1" "$2" > "$tmp") 2>/dev/null; then die "could not write $PREVFILE: $tmp is taken"; fi
     PTMP_MADE=1
-    if mv -f "$tmp" "$PREVFILE"; then PTMP_MADE=0; else die "could not write $PREVFILE"; fi
+    if mv -fT "$tmp" "$PREVFILE"; then PTMP_MADE=0; else die "could not write $PREVFILE"; fi
 }
 
 # Only the manifest entries that install writes are ever touched.
@@ -149,13 +161,13 @@ cleanup() {
 activate() {
     tmp="$LINK.tmp.$$"
     # A directory, or a file that is not a link, at the link's name is refused: mv would move the new link into it.
-    if [ -d "$LINK" ] || { [ -e "$LINK" ] && [ ! -L "$LINK" ]; }; then return 1; fi
+    if [ -e "$LINK" ] && [ ! -L "$LINK" ]; then return 1; fi
     # ln -s would write into a directory, or follow a link, at the temporary name, so an occupied name is refused.
     if present "$tmp"; then return 1; fi
     # ln does not replace a name that exists, so a file of the user's at that name is never touched.
     if ! ln -s -T "../lib/bloodc/$1/bin/bloodc" "$tmp" 2>/dev/null; then return 1; fi
     LTMP_MADE=1
-    if mv -f "$tmp" "$LINK"; then LTMP_MADE=0; return 0; fi
+    if mv -fT "$tmp" "$LINK"; then LTMP_MADE=0; return 0; fi
     return 1
 }
 
@@ -182,14 +194,25 @@ reports_version() { [ "$(version_of "$1")" = "$2" ]; }
 
 # Puts back what was there before this install: the earlier link and record, or no link, and the moved-aside file.
 # The link is removed only when it is the one this install made.
+RESTORE_OK=1
 restore_earlier() {
     if [ -n "$CUR" ]; then
-        if [ "$(link_version)" != "$CUR" ]; then activate "$CUR" || echo "install: could not restore the link to $CUR" >&2; fi
-    elif [ "$(link_version)" = "$V" ]; then
-        rm -f "$LINK"
+        if [ "$(link_version)" != "$CUR" ]; then
+            activate "$CUR" || { RESTORE_OK=0; echo "install: could not restore the link to $CUR" >&2; }
+        fi
+    else
+        lv=$(link_version)
+        if [ "$lv" = "$V" ]; then rm -f "$LINK" || RESTORE_OK=0
+        elif [ "$lv" = "?" ]; then RESTORE_OK=0; echo "install: could not read $LINK; if it points to version $V, remove it by hand" >&2
+        fi
     fi
     if [ "$HAD_REC" = 1 ]; then write_rec "$OLD_P" "$OLD_C"; else rm -f "$PREVFILE"; fi
     put_back_aside
+}
+
+restored_die() {
+    if [ "$RESTORE_OK" = 1 ]; then die "$1; the earlier state was restored"; fi
+    die "$1; the earlier state could not be fully restored (see above)"
 }
 
 do_install() {
@@ -233,14 +256,16 @@ do_install() {
         mkdir "$STG" || die "cannot stage in $LIBDIR: $STG is taken"
         STG_MADE=1
         mkdir "$STG/bin" && mkdir -p "$STG/share/doc/bloodc" || die "cannot stage in $LIBDIR"
-        cp -p "$BIN" "$STG/bin/bloodc" || die "could not copy $BIN"
-        cp -p "$ROOT/README.md" "$STG/share/doc/bloodc/README.md" || die "could not copy README.md"
-        cp -p "$ROOT/LICENSE" "$STG/share/doc/bloodc/LICENSE" || die "could not copy LICENSE"
+        copy_new "$BIN" "$STG/bin/bloodc" || die "could not copy $BIN"
+        copy_new "$ROOT/README.md" "$STG/share/doc/bloodc/README.md" || die "could not copy README.md"
+        copy_new "$ROOT/LICENSE" "$STG/share/doc/bloodc/LICENSE" || die "could not copy LICENSE"
         : > "$STG/MANIFEST"
         for rel in bin/bloodc share/doc/bloodc/README.md share/doc/bloodc/LICENSE; do
-            printf '%s %s\n' "$(sha "$STG/$rel")" "$rel" >> "$STG/MANIFEST"
+            h=$(sha "$STG/$rel") || die "could not checksum $rel"
+            printf '%s %s\n' "$h" "$rel" >> "$STG/MANIFEST"
         done
-        mv "$STG" "$VDIR" || die "could not move the staged version into $VDIR"
+        if present "$VDIR"; then die "$VDIR already exists"; fi
+        mv -T "$STG" "$VDIR" || die "could not move the staged version into $VDIR"
         STG_MADE=0
     fi
 
@@ -262,11 +287,11 @@ do_install() {
 
     if ! activate "$V"; then
         restore_earlier
-        die "could not point $LINK at version $V; the earlier state was restored"
+        restored_die "could not point $LINK at version $V"
     fi
     if ! reports_version "$LINK" "$V"; then
         restore_earlier
-        die "the new link does not run version $V; the earlier state was restored"
+        restored_die "the new link does not run version $V"
     fi
     echo "installed bloodc $V at $TARGET"
     echo "  active:  $LINK -> ../lib/bloodc/$V/bin/bloodc"
