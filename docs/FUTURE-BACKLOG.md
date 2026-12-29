@@ -38,4 +38,9 @@ a passing candidate. Each one is recorded here for a later release.
   `__atomic_nand_fetch`, overflow builtins with mixed operand types, `=@cc` asm outputs, and vector types passed in
   calls. Each gets a diagnostic. Owner: compiler (low).
 - **`gnu_inline` with `always_inline` at `-O0`** and no external definition does not link (same review). Owner: compiler (low).
+- **Union members in overriding initializers** (from Reviewer A, round 24). Two cases keep other bytes than GCC or
+  Clang. After a range designator, switching the union member of one element keeps the old bytes:
+  `{ [0 ... 3] = { .i = -1 }, [2].s.b = 5 }` leaves `x[2].s.a` at -1, not 0, as the released compiler does. After a
+  whole union is replaced by an expression, a later member designator may zero it, as GCC does and Clang does not:
+  `{ .u.i = 1, .u = uv, .u.s.b = 2 }`. Owner: compiler (low).
 - **Runs of `goto` labels** stop near 780 with a diagnostic; `case` labels do not. Owner: compiler (low).
