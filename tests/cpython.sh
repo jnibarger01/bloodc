@@ -34,6 +34,18 @@ one() { # directory, compiler
   [ "$want" = "$got" ] || { echo "FAIL: $1 summary reports $want failing files but $got were listed"; exit 1; }
   grep -E '^Total test' test.log | tail -2 | sed "s/^/$1: /"
 }
+# The kernel can lose the first RDS datagram of a network namespace when its sender closes at once, as CPython's
+# RDSTest does. In a fresh container that fell on whichever build was tested first, and hung test_socket there.
+# Send one before either build is tested, so both start alike. Without RDS this does nothing.
+python3 - <<'PY'
+import socket
+try:
+    a, b = (socket.socket(socket.PF_RDS, socket.SOCK_SEQPACKET, 0) for _ in "ab")
+    a.bind(("127.0.0.1", 0)); b.bind(("127.0.0.1", 0)); a.settimeout(10)
+    b.sendto(b"x", a.getsockname()); a.recv(1)
+except (AttributeError, OSError):
+    pass
+PY
 N=bloodc-$(sha256sum "$B" | cut -c1-12)
 [ "${2:-}" = --reference-only ] || (one "$N" "$B")
 (one clang clang)
