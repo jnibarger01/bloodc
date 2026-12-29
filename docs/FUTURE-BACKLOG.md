@@ -43,4 +43,10 @@ a passing candidate. Each one is recorded here for a later release.
   `{ [0 ... 3] = { .i = -1 }, [2].s.b = 5 }` leaves `x[2].s.a` at -1, not 0, as the released compiler does. After a
   whole union is replaced by an expression, a later member designator may zero it, as GCC does and Clang does not:
   `{ .u.i = 1, .u = uv, .u.s.b = 2 }`. Owner: compiler (low).
+- **Installer corner cases** (from Reviewer B, round 25): `--bin bloodc` without a slash checks the local file but asks
+  the `bloodc` on `PATH` for its version; `--force` moves a relative foreign symlink aside without rewriting it, so it
+  no longer resolves; the interrupted-install test may signal only a subshell. Owner: installer (low).
+- **Driver output** (same review): `-o` naming an input overwrites it, as Clang does and GCC does not; an existing
+  output keeps neither its mode nor read-only protection. Owner: driver (low).
+- **CI actions** (same review) are pinned by tag, not commit. Owner: release (low).
 - **Runs of `goto` labels** stop near 780 with a diagnostic; `case` labels do not. Owner: compiler (low).

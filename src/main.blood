@@ -137,7 +137,9 @@ priv fn parse_args(raw: Vec<str>) -> Opts fails { Fail } {
         else if x.starts_with("-O") { o.opt = x }
         else if x.starts_with("-std=") { o.std = x }
         else if x.starts_with("-D") || x.starts_with("-U") || x.starts_with("-I") { o.pp.push(x) }
-        else if x.starts_with("-l") || x.starts_with("-L") || x.starts_with("-Wl,") || x == "-pthread" || x == "-static" || x == "-rdynamic" || x == "-pie" || x == "-no-pie" || x == "-s" || x == "-shared" || x.starts_with("-fuse-ld=") || x.ends_with(".o") || x.ends_with(".a") || x.ends_with(".so") { o.ld.push(x) }
+        // Joined values come first: a file name suffix never decides what an option is.
+        else if x.starts_with("-o") { o.out = x[2..x.len()].clone() }
+        else if x.starts_with("-l") || x.starts_with("-L") || x.starts_with("-Wl,") || x == "-pthread" || x == "-static" || x == "-rdynamic" || x == "-pie" || x == "-no-pie" || x == "-s" || x == "-shared" || x.starts_with("-fuse-ld=") || (!x.starts_with("-") && (x.ends_with(".o") || x.ends_with(".a") || x.ends_with(".so"))) { o.ld.push(x) }
         else if x == "-w" { o.w.none = true }
         else if x == "-Werror" { o.w.all_errors = true }
         else if x == "-Wno-error" { o.w.all_errors = false }
@@ -165,7 +167,7 @@ priv fn parse_args(raw: Vec<str>) -> Opts fails { Fail } {
         else if x == "-fvisibility=default" { o.hidden = false }
         else if ignorable(x) { continue }
         else if x == "--version" { o.version = true }
-        else if x.ends_with(".c") || x.ends_with(".i") || x.ends_with(".S") || x.ends_with(".s") { o.inputs.push(x) }
+        else if !x.starts_with("-") && (x.ends_with(".c") || x.ends_with(".i") || x.ends_with(".S") || x.ends_with(".s")) { o.inputs.push(x) }
         else { fail Fail.Msg("bloodc: unknown option or file type '$x'") }
     }
     if o.version { return o }

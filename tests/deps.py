@@ -22,8 +22,8 @@ TREE = {
 BASE = ["-Iinc", "-isystem", "sysd", "-include", "pre.h"]
 MODES = [["-MD"], ["-MMD"], ["-MD", "-MMD"], ["-Wp,-MD,w p.d"], ["-Wp,-MMD,w.d"], ["-M"], ["-MM"]]
 OUTS = [[], ["-o", "o/x.o"], ["-o", "o.d1/noext"], ["-o", "two.dots.o"]]
-FILES = [[], ["-MF", "o/m.d"], ["-MFjoined.d"]]
-TARGETS = [[], ["-MT", "t 1$"], ["-MQ", "q 1$ #\\ x"], ["-MT", "one", "-MQ", "a$b", "-MTthree", "-MP"], ["-MP"]]
+FILES = [[], ["-MF", "o/m.d"], ["-MFjoined.d"], ["-MFjoined.o"]]
+TARGETS = [[], ["-MT", "t 1$"], ["-MQ", "q 1$ #\\ x"], ["-MT", "one", "-MQ", "a$b", "-MTthree", "-MP"], ["-MP"], ["-MTobj/joined.o", "-MQlib.a"]]
 STAGES = [["-c"], ["-S"], ["-E"]]
 def plant(d):
     for n, s in TREE.items(): p = d / n; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(s)

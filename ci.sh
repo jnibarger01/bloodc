@@ -19,6 +19,7 @@ if [ "$PART" = gate ] || [ "$PART" = --full ]; then
 step "output is deterministic"
 S=.ext/sqlite-3-51-3/sqlite3/sqlite3.c; D=$(mktemp -d)
 build/bloodc -S -DSQLITE_THREADSAFE=0 $S -o "$D/1.ll"; build/bloodc -S -DSQLITE_THREADSAFE=0 $S -o "$D/2.ll"; cmp "$D/1.ll" "$D/2.ll"; echo "ok   same input, same LLVM IR"
+step "SQLite gate: a difference in any of its comparisons fails it"; tests/sqlite_selftest.sh
 step "regression tests"; tests/run.sh build/bloodc
 step "volatile aggregates: every access survives -O2"; python3 tests/volatile.py build/bloodc
 step "compiler driver: file ownership, output paths, cleanup, fault injection"; tests/driver_all.sh build/bloodc

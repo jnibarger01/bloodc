@@ -14,5 +14,5 @@ st() { # program, expected-output file
 for o in -O0 -O2; do
   "$B" $o $F "$SQ/sqlite3.c" "$W" -o "$T/b" -lm; "$T/b" >"$T/got"
   cmp "$T/want" "$T/got" && echo "PASS sqlite workload $o: $(tail -1 "$T/got")" || { diff "$T/want" "$T/got" | head; exit 1; }
-  [ -z "$ST" ] || { "$B" $o $F "$SQ/sqlite3.c" "$ST" -o "$T/s" -lm; st "$T/s" "$T/sgot"; cmp "$T/swant" "$T/sgot" && echo "PASS speedtest1 $o: $(cat "$T/sgot")"; }
+  [ -z "$ST" ] || { "$B" $o $F "$SQ/sqlite3.c" "$ST" -o "$T/s" -lm; st "$T/s" "$T/sgot"; cmp "$T/swant" "$T/sgot" || { echo "FAIL: speedtest1 $o differs from clang"; exit 1; }; echo "PASS speedtest1 $o: $(cat "$T/sgot")"; }
 done

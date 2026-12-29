@@ -185,5 +185,16 @@ done
 printf 'USER-FILE' > target; ln -s target to_file
 if "$B" -c o.c -o to_file >out.txt 2>&1 && [ "$(cat target)" = USER-FILE ] && [ ! -L to_file ]; then ok "-c -o a link to a file replaces the link, not the file"; else bad "-c -o a link to a file replaces the link, not the file" "$(cat out.txt; ls -l)"; fi
 
+# A value joined to its option is that option's value, whatever suffix it has: it is never a linker input, and the
+# default output it would otherwise be replaced by stays untouched.
+fresh joined_values
+printf 'int main(void){return 0;}\n' > x.c
+printf 'SENTINEL-OBJ' > x.o; printf 'SENTINEL-EXE' > a.out; printf 'SENTINEL-OBJ' > other.o
+kept() { [ "$(cat x.o)" = SENTINEL-OBJ ] && [ "$(cat a.out)" = SENTINEL-EXE ] && [ "$(cat other.o)" = SENTINEL-OBJ ]; }
+if "$B" -c x.c -ofoo.o >out.txt 2>&1 && [ -s foo.o ] && kept; then ok "-ofoo.o with -c writes foo.o only"; else bad "-ofoo.o with -c writes foo.o only" "$(cat out.txt; ls)"; fi
+if "$B" -shared -fPIC x.c -oprog.so >out.txt 2>&1 && [ -s prog.so ] && kept; then ok "-oprog.so writes prog.so only"; else bad "-oprog.so writes prog.so only" "$(cat out.txt; ls)"; fi
+if "$B" -c x.c -MD -MTobj/t.o -MFdeps.o -oy.o >out.txt 2>&1 && [ -s y.o ] && grep -q '^obj/t\.o: x\.c' deps.o && kept; then ok "-MT and -MF joined to names ending in .o"; else bad "-MT and -MF joined to names ending in .o" "$(cat out.txt; ls)"; fi
+if "$B" -c x.c -MD -MQq.a -oz.o >out.txt 2>&1 && grep -q '^q\.a: x\.c' z.d && kept; then ok "-MQ joined to a name ending in .a"; else bad "-MQ joined to a name ending in .a" "$(cat out.txt; ls)"; fi
+
 echo "$pass passed, $fail failed"
 [ $fail = 0 ]

@@ -473,3 +473,14 @@ Both fixes of round 22 held. The review found two silent wrong-code defects, bot
 - **Copies of volatile structures and unions were not volatile**, so LLVM removed or merged them. Assignment,
   initialization, zeroing, argument passing and return of an aggregate that is volatile or has a volatile member are
   now volatile accesses (`tests/volatile.py`).
+
+## Round 25: release review of `047ed8d` (2026-12-29)
+
+A second independent review, of everything around the compiler, blocked on three points.
+
+- **A joined `-oFILE.o` was ignored and another file overwritten**, also in the released compiler: any argument ending
+  in `.o`, `.a` or `.so` was given to the linker, so `-ofoo.o`, `-MFdeps.o` and `-MTobj/foo.o` were too. A suffix now
+  marks only a file name, not an option (`tests/driver.sh`, `tests/deps.py`).
+- **The SQLite gate passed when speedtest1 differed at `-O0`**: a failing comparison in an `&&` list does not stop a
+  `set -e` script, and the `-O2` result became the exit status. It now stops (`tests/sqlite_selftest.sh`).
+- **The release archive lacked Blood's licence**, which a distributed `bloodc` has to include.
