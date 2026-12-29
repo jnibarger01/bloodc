@@ -1,4 +1,13 @@
-# Verification of 0.2.0
+# Verification
+
+## 0.3.0
+
+The release notes on the release page name the commit and the results of the runs made on it. The gate is still
+`./ci.sh --full`. Since 0.2.0 it also checks the compiler driver's handling of files, the documented nesting limits,
+installation and rollback, dependency files, required diagnostics, the built-in preprocessor against Clang's, and that
+copies of volatile aggregates survive optimization.
+
+## 0.2.0
 
 The full gate, `./ci.sh --full`, on commit `79a136e` (tag `v0.2.0`), on three machines, on
 2026-12-26. It passed on all three.
@@ -18,7 +27,7 @@ The full gate, `./ci.sh --full`, on commit `79a136e` (tag `v0.2.0`), on three ma
 | Test files that fail under BloodC and Clang | `test_socket`, `test_urllib` | none | `test_misc` of the three `test_multiprocessing_*` |
 | Test files that fail under BloodC only | `test_gdb` | none | `test_gdb` |
 
-## Differences, and why
+### Differences, and why
 
 **c-testsuite 00144.** The test reads an uninitialized variable, which is undefined behavior. It
 exits 48 at `-O2` with Clang 18 and happens to pass with Clang 23. So 220 of 220 on the workstation
