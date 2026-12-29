@@ -141,8 +141,8 @@ pub fn Func.cmp(mut f: Func, op: Op, from: Ty, a: Opd, b: Opd) -> Opd { f.put(In
 pub fn Func.conv(mut f: Func, op: Op, from: Ty, to: Ty, a: Opd) -> Opd { f.put(Inst { op, ty: to, a, from }) }
 pub fn Func.load(mut f: Func, ty: Ty, p: Opd, align: u64, vol: bool) -> Opd { f.put(Inst { op: .Load, ty, a: p, align, vol }) }
 pub fn Func.store(mut f: Func, ty: Ty, p: Opd, v: Opd, align: u64, vol: bool) { let _ = f.put(Inst { op: .Store, ty, a: p, b: v, align, vol }) }
-pub fn Func.memcpy(mut f: Func, to: Opd, from: Opd, n: u64) { if n != 0 { let _ = f.put(Inst { op: .MemCpy, ty: .Void, a: to, b: from, x: n }) } }
-pub fn Func.zero(mut f: Func, to: Opd, n: u64) { if n != 0 { let _ = f.put(Inst { op: .MemZero, ty: .Void, a: to, x: n }) } }
+pub fn Func.memcpy(mut f: Func, to: Opd, from: Opd, n: u64, vol: bool) { if n != 0 { let _ = f.put(Inst { op: .MemCpy, ty: .Void, a: to, b: from, x: n, vol }) } }
+pub fn Func.zero(mut f: Func, to: Opd, n: u64, vol: bool) { if n != 0 { let _ = f.put(Inst { op: .MemZero, ty: .Void, a: to, x: n, vol }) } }
 pub fn Func.padd(mut f: Func, p: Opd, off: Opd) -> Opd {
     if off is .I(n) && n == 0 { return p }
     f.put(Inst { op: .PtrAdd, ty: .Ptr, a: p, b: off })

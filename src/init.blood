@@ -8,6 +8,42 @@ priv fn item(off: u64, ty: u32, mem: u32, nd: u32) -> Item { Item { off, ty, mem
 @derive(Copy)
 priv struct Level { ty: u32, off: u64, next: u64 }
 
+/// The initializers of one object, in source order. `end` is the byte after the last one that stored anything, and
+/// `chosen` records the member each union was last initialized through.
+pub struct Inits { items: Vec<Item>, end: u64, chosen: Map<u64, u32> }
+pub fn inits() -> Inits { Inits { items: [], end: 0, chosen: Map.new() } }
+
+/// The bytes an item covers. One with neither a value nor a string clears `len` bytes that an earlier item stored.
+pub fn Cc.item_size(c: Cc, it: Item) -> u64 { if it.str_id != NOSTR || it.nd == 0 { it.len } else { c.size(it.ty) } }
+pub fn is_clear(it: Item) -> bool { it.str_id == NOSTR && it.nd == 0 }
+
+priv fn Cc.put(c: Cc, mut out: Inits, it: Item) {
+    if !is_clear(it) {
+        let end = it.off + c.item_size(it)
+        if end > out.end { out.end = end }
+    }
+    out.items.push(it)
+}
+
+/// A braced list or a string for a subobject replaces what was there (C11 6.7.9p19), including the parts it does not
+/// name. Initializers in order never reach back, so nothing is added for them.
+priv fn Cc.clear(mut c: Cc, mut out: Inits, off: u64, max: u64) fails { CErr } {
+    if off >= out.end || max == 0 { return }
+    let len = if max < out.end - off { max } else { out.end - off }
+    if len > MAX_STATIC_DATA - c.cleared { fail c.err("initializer is too large") }
+    c.cleared += len
+    if off + len == out.end { out.end = off }
+    out.items.push(Item { off, ty: TY_VOID, mem: NOMEM, nd: 0, str_id: NOSTR, len })
+}
+
+/// A union initialized through another member than before starts again from zero.
+priv fn Cc.choose(mut c: Cc, mut out: Inits, ty: u32, off: u64, member: u32) fails { CErr } {
+    if !(c.k(ty) is .Union) { return }
+    let key = off * 0x1_0000_0000 + c.unvol(ty).to_u64()
+    if out.chosen.lookup(key) is .Some(k) { if k != member { c.clear(mut out, off, c.size(ty))? } }
+    out.chosen.insert(key, member)
+}
+
 /// Steps over the comma between two elements of an unbraced aggregate. Designators and the closing
 /// brace belong to the enclosing list.
 priv fn Cc.more(mut c: Cc) -> bool {
@@ -18,7 +54,7 @@ priv fn Cc.more(mut c: Cc) -> bool {
 
 /// Reads one initializer for an object of type `ty` at `off`. Returns the element count when `ty`
 /// is an array, which is how an array of unknown bound gets its size.
-pub fn Cc.init(mut c: Cc, ty: u32, off: u64, mem: u32, mut out: Vec<Item>) -> u64 fails { CErr } {
+pub fn Cc.init(mut c: Cc, ty: u32, off: u64, mem: u32, mut out: Inits) -> u64 fails { CErr } {
     if c.nest >= NEST_LIMIT { fail c.err("initializer is nested too deeply") }
     c.down(1)
     let r = c.init_body(ty, off, mem, mut out)?
@@ -26,7 +62,7 @@ pub fn Cc.init(mut c: Cc, ty: u32, off: u64, mem: u32, mut out: Vec<Item>) -> u6
     r
 }
 
-fn Cc.init_body(mut c: Cc, ty: u32, off: u64, mem: u32, mut out: Vec<Item>) -> u64 fails { CErr } {
+fn Cc.init_body(mut c: Cc, ty: u32, off: u64, mem: u32, mut out: Inits) -> u64 fails { CErr } {
     let t = c.ty(ty)
     if t.k is .Arr {
         // `("text")` means the same as `"text"`.
@@ -52,7 +88,8 @@ fn Cc.init_body(mut c: Cc, ty: u32, off: u64, mem: u32, mut out: Vec<Item>) -> u
             let len = c.strs[id.to_u64()].len() + w
             if braced { let _ = c.eat(P_COMMA); c.want(P_RBRACE)? }
             let n = if t.n != OPEN && len > t.n * w { t.n * w } else { len }
-            out.push(Item { off, ty, mem: NOMEM, nd: 0, str_id: id, len: n })
+            c.clear(mut out, off, if t.n == OPEN { MAX_OBJECT } else { t.n * w })?
+            c.put(mut out, Item { off, ty, mem: NOMEM, nd: 0, str_id: id, len: n })
             return len / w
         }
         return c.init_array(t, off, mut out)?
@@ -69,7 +106,7 @@ fn Cc.init_body(mut c: Cc, ty: u32, off: u64, mem: u32, mut out: Vec<Item>) -> u
     if !c.nty(e).is_scalar() || (t.k is .Ptr && c.nty(e).is_flt()) { fail c.err("incompatible initializer") }
     c.check_assign(e, ty, "initialization")
     let v = c.cast(e, ty)
-    out.push(item(off, ty, mem, v))
+    c.put(mut out, item(off, ty, mem, v))
     0
 }
 
@@ -94,7 +131,7 @@ pub fn Cc.has_effects(c: Cc, n: u32) -> bool {
     }
 }
 
-priv fn Cc.init_array(mut c: Cc, t: Ty, off: u64, mut out: Vec<Item>) -> u64 fails { CErr } {
+priv fn Cc.init_array(mut c: Cc, t: Ty, off: u64, mut out: Inits) -> u64 fails { CErr } {
     let sz = c.size(t.base)
     let i: u64 = 0
     let max: u64 = 0
@@ -107,6 +144,7 @@ priv fn Cc.init_array(mut c: Cc, t: Ty, off: u64, mut out: Vec<Item>) -> u64 fai
         }
         return t.n
     }
+    c.clear(mut out, off, if t.n == OPEN { MAX_OBJECT } else { t.n * sz })?
     while !c.is(P_RBRACE) {
         if c.eat(P_LBRACK) {
             i = c.const_int()?
@@ -116,14 +154,14 @@ priv fn Cc.init_array(mut c: Cc, t: Ty, off: u64, mut out: Vec<Item>) -> u64 fai
             if hi >= t.n || hi < i { fail c.err("designator is past the end of the array") }
             // An unknown bound does not limit the index, so the size it implies does.
             if sz != 0 && hi >= MAX_OBJECT / sz { fail c.err("array is too large") }
-            let from = out.len()
+            let from = out.items.len()
             let path: Vec<Level> = []
             c.designated(t.base, off + i * sz, NOMEM, mut path, mut out)?
-            let to = out.len()
+            let to = out.items.len()
             if hi != i && to != from {
                 c.charge_range(hi - i, to - from)?
-                for k in from..to { if c.has_effects(out[k].nd) { fail c.err("side effects in a range designator are not supported") } }
-                for j in (i + 1)..=hi { for k in from..to { let it = out[k]; it.off += (j - i) * sz; out.push(it) } }
+                for k in from..to { if c.has_effects(out.items[k].nd) { fail c.err("side effects in a range designator are not supported") } }
+                for j in (i + 1)..=hi { for k in from..to { let it = out.items[k]; it.off += (j - i) * sz; c.put(mut out, it) } }
             }
             // After a range, what follows goes into its last element.
             c.rest(path, (hi - i) * sz, mut out)?
@@ -159,11 +197,12 @@ priv fn Cc.holder(c: Cc, ty: u32, name: u32) -> Option<u32> {
 
 /// `.name` in `ty`. `rest` adds `ty` to the levels that are initialized after the designated member; the braced
 /// list itself continues on its own. A member of an anonymous struct or union is reached through it.
-priv fn Cc.member_designator(mut c: Cc, ty: u32, off: u64, name: u32, rest: bool, mut path: Vec<Level>, mut out: Vec<Item>) fails { CErr } {
+priv fn Cc.member_designator(mut c: Cc, ty: u32, off: u64, name: u32, rest: bool, mut path: Vec<Level>, mut out: Inits) fails { CErr } {
     let .Some(k) = c.holder(ty, name) else { fail c.err("no such member in designator") }
     let m = c.mems[k.to_u64()]
     let t = c.ty(ty)
     if rest && t.k is .Struct { path.push(Level { ty, off, next: (k - t.m0 + 1).to_u64() }) }
+    c.choose(mut out, ty, off, k)?
     if m.name == name { return c.designated(m.ty, off + m.off, k, mut path, mut out)? }
     if c.nest >= NEST_LIMIT { fail c.err("initializer is nested too deeply") }
     c.down(1)
@@ -172,14 +211,14 @@ priv fn Cc.member_designator(mut c: Cc, ty: u32, off: u64, name: u32, rest: bool
 }
 
 /// After one designator: follow any further ones, then `=` and the value.
-priv fn Cc.designated(mut c: Cc, ty: u32, off: u64, mem: u32, mut path: Vec<Level>, mut out: Vec<Item>) fails { CErr } {
+priv fn Cc.designated(mut c: Cc, ty: u32, off: u64, mem: u32, mut path: Vec<Level>, mut out: Inits) fails { CErr } {
     if c.nest >= NEST_LIMIT { fail c.err("initializer is nested too deeply") }
     c.down(1)
     c.designated_body(ty, off, mem, mut path, mut out)?
     c.nest -= 1
 }
 
-fn Cc.designated_body(mut c: Cc, ty: u32, off: u64, mem: u32, mut path: Vec<Level>, mut out: Vec<Item>) fails { CErr } {
+fn Cc.designated_body(mut c: Cc, ty: u32, off: u64, mem: u32, mut path: Vec<Level>, mut out: Inits) fails { CErr } {
     if c.eat(P_DOT) {
         let m = c.name()?
         return c.member_designator(ty, off, m, true, mut path, mut out)?
@@ -201,7 +240,7 @@ fn Cc.designated_body(mut c: Cc, ty: u32, off: u64, mem: u32, mut path: Vec<Leve
 
 /// The initializers without a designator that follow a designated one fill what comes after it, in the innermost
 /// aggregate first (C11 6.7.9). `shift` moves every level to the last element of a range designator.
-priv fn Cc.rest(mut c: Cc, path: Vec<Level>, shift: u64, mut out: Vec<Item>) fails { CErr } {
+priv fn Cc.rest(mut c: Cc, path: Vec<Level>, shift: u64, mut out: Inits) fails { CErr } {
     let n = path.len()
     while n != 0 {
         n -= 1
@@ -226,7 +265,7 @@ priv fn Cc.rest(mut c: Cc, path: Vec<Level>, shift: u64, mut out: Vec<Item>) fai
     }
 }
 
-priv fn Cc.init_struct(mut c: Cc, ty: u32, off: u64, mut out: Vec<Item>) fails { CErr } {
+priv fn Cc.init_struct(mut c: Cc, ty: u32, off: u64, mut out: Inits) fails { CErr } {
     let t = c.ty(ty)
     if !t.done { fail c.err("initializer for an incomplete type") }
     if c.pending != 0 || !c.is(P_LBRACE) {
@@ -235,7 +274,7 @@ priv fn Cc.init_struct(mut c: Cc, ty: u32, off: u64, mut out: Vec<Item>) fails {
             c.pending = c.rv(x)
         }
         if c.pending != 0 && c.unvol(c.at(c.pending).ty) == c.unvol(ty) {
-            out.push(item(off, c.unvol(ty), NOMEM, c.pending))
+            c.put(mut out, item(off, c.unvol(ty), NOMEM, c.pending))
             c.pending = 0
             return
         }
@@ -244,11 +283,13 @@ priv fn Cc.init_struct(mut c: Cc, ty: u32, off: u64, mut out: Vec<Item>) fails {
             let m = c.mems[i.to_u64()]
             if !first && (t.k is .Union || !c.more()) { break }
             first = false
+            c.choose(mut out, ty, off, i)?
             let _ = c.init(m.ty, off + m.off, i, mut out)?
         }
         return
     }
     c.pos += 1
+    c.clear(mut out, off, t.size)?
     let i = t.m0
     while !c.is(P_RBRACE) {
         if c.eat(P_DOT) {
@@ -262,6 +303,7 @@ priv fn Cc.init_struct(mut c: Cc, ty: u32, off: u64, mut out: Vec<Item>) fails {
         } else {
             if i >= t.m0 + t.mn { fail c.err("too many initializers") }
             let m = c.mems[i.to_u64()]
+            c.choose(mut out, ty, off, i)?
             let _ = c.init(m.ty, off + m.off, i, mut out)?
         }
         i = if t.k is .Union { t.m0 + t.mn } else { i + 1 }
@@ -276,6 +318,7 @@ priv fn put_bytes(mut b: Vec<u8>, off: u64, v: u64, n: u64) {
 
 /// Whether an item is a constant that stores only zero bytes.
 priv fn Cc.is_zero_item(c: Cc, it: Item) -> bool {
+    if is_clear(it) { return true }
     if it.str_id != NOSTR {
         for x in c.strs[it.str_id.to_u64()] { if x != 0 { return false } }
         return true
@@ -290,7 +333,7 @@ pub fn Cc.static_data(mut c: Cc, sym: u32, size0: u64, align: u64, items: Vec<It
     let size = size0
     let zero_data = true
     for it in items {
-        let end = it.off + (if it.str_id != NOSTR { it.len } else { c.size(it.ty) })
+        let end = it.off + c.item_size(it)
         if end > size { size = end }
         if !c.is_zero_item(it) { zero_data = false }
     }
@@ -307,13 +350,17 @@ pub fn Cc.static_data(mut c: Cc, sym: u32, size0: u64, align: u64, items: Vec<It
     let done: u64 = 0
     for it in items {
         // A later item replaces everything an earlier one put in the same bytes.
-        let len = if it.str_id != NOSTR { it.len } else { c.size(it.ty) }
+        let len = c.item_size(it)
         if it.off < done {
             let keep: Vec<bcir.Reloc> = []
             for r in rel { if r.off + 8 <= it.off || r.off >= it.off + len { keep.push(r) } }
             rel = keep
         }
         if it.off + len > done { done = it.off + len }
+        if is_clear(it) {
+            for i in 0..len { b[it.off + i] = 0 }
+            continue
+        }
         if it.str_id != NOSTR {
             for i in 0..it.len { b[it.off + i] = if i < c.strs[it.str_id.to_u64()].len() { c.strs[it.str_id.to_u64()][i] } else { 0 } }
             continue

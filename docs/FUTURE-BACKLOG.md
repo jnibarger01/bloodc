@@ -31,4 +31,11 @@ a passing candidate. Each one is recorded here for a later release.
 - **GNU inline linkage** (from Reviewer A, round 19). `extern __inline__ __attribute__((__gnu_inline__))` after a plain
   declaration emits an external definition in every translation unit, so two such units do not link. Under
   `-std=gnu89`, three declaration orders still differ from GCC. The released compiler has the first. Owner: compiler (medium).
+- **Constant expressions in static initializers** (from Reviewer A, round 23): `__int128` arithmetic, a `long double`
+  constant initializing a `double`, `float` or integer, and a difference of two addresses are refused; GCC and Clang
+  accept them. The released compiler does the same. Owner: compiler (medium).
+- **Builtins and asm refused** (same review): the `isgreater` family of `<math.h>`, `__atomic_fetch_nand` and
+  `__atomic_nand_fetch`, overflow builtins with mixed operand types, `=@cc` asm outputs, and vector types passed in
+  calls. Each gets a diagnostic. Owner: compiler (low).
+- **`gnu_inline` with `always_inline` at `-O0`** and no external definition does not link (same review). Owner: compiler (low).
 - **Runs of `goto` labels** stop near 780 with a diagnostic; `case` labels do not. Owner: compiler (low).

@@ -462,3 +462,14 @@ Both fixes of round 21 held. The review found two older defects, also in the rel
   as the x86-64 ABI requires. It is now declared `sret` to LLVM (`tests/c/abi_sret_lib.c`).
 - **Exponential compile time:** comparing two function types whose parameters repeat the type below took four times as
   long for each two levels. A pair of function types is now compared once.
+
+## Round 23: review of `f4377b0` (2026-12-29)
+
+Both fixes of round 22 held. The review found two silent wrong-code defects, both also in the released compiler.
+
+- **Overridden initializers kept old values.** A braced list or a string for a subobject that already had a value now
+  replaces the whole subobject, as does initializing a union through another member (`tests/c/designator_override.c`).
+  A designator inside a structure initialized from an expression keeps the rest, as Clang does; GCC differs there.
+- **Copies of volatile structures and unions were not volatile**, so LLVM removed or merged them. Assignment,
+  initialization, zeroing, argument passing and return of an aggregate that is volatile or has a volatile member are
+  now volatile accesses (`tests/volatile.py`).

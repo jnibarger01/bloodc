@@ -38,7 +38,7 @@ priv fn Cc.auto_init(mut c: Cc, o: u32) -> u32 fails { CErr } {
         let l = c.use_obj(o)
         return c.assign_init(l, e)?
     }
-    let its: Vec<Item> = []
+    let its = inits()
     let n = c.init(ty, 0, NOMEM, mut its)?
     if c.k(ty) is .Arr && c.ty(ty).n == OPEN {
         ty = c.array(c.ty(ty).base, n)?
@@ -47,27 +47,27 @@ priv fn Cc.auto_init(mut c: Cc, o: u32) -> u32 fails { CErr } {
     }
     // Only static storage can grow to hold a flexible array member's elements.
     let room = c.size(ty)
-    for it in its {
+    for it in its.items {
         if it.mem != NOMEM && c.mems[it.mem.to_u64()].is_bf { continue }
-        if it.off + (if it.str_id != NOSTR { it.len } else { c.size(it.ty) }) > room { fail c.err("a flexible array member can only be initialized in static storage") }
+        if it.off + c.item_size(it) > room { fail c.err("a flexible array member can only be initialized in static storage") }
     }
     let v = c.use_obj(o)
-    if its.len() == 1 && its[0].nd != 0 && c.unvol(its[0].ty) == c.unvol(ty) { return c.assign_init(v, its[0].nd)? }
+    if its.items.len() == 1 && its.items[0].nd != 0 && c.unvol(its.items[0].ty) == c.unvol(ty) { return c.assign_init(v, its.items[0].nd)? }
     let first = c.items.len()
-    for i in its { c.items.push(i) }
-    c.nd(Nd { k: .InitList, a: v, v: first, w: its.len(), ty: TY_VOID })
+    for i in its.items { c.items.push(i) }
+    c.nd(Nd { k: .InitList, a: v, v: first, w: its.items.len(), ty: TY_VOID })
 }
 
 pub fn Cc.compound_literal(mut c: Cc, ty0: u32) -> u32 fails { CErr } {
     let ty = ty0
     if c.depth == 0 || c.in_static {
-        let its: Vec<Item> = []
+        let its = inits()
         let n = c.init(ty, 0, NOMEM, mut its)?
         if c.k(ty) is .Arr && c.ty(ty).n == OPEN { ty = c.array(c.ty(ty).base, n)? }
         let k = c.nanon
         c.nanon += 1
         let sym = c.new_sym(".lit.${k}", .Internal, false)
-        c.static_data(sym, c.size(ty), c.ty(ty).align, its, false)?
+        c.static_data(sym, c.size(ty), c.ty(ty).align, its.items, false)?
         let o = c.new_obj(Obj { name: 0, ty, sym, defined: true, is_static: true })
         return c.use_obj(o)
     }
@@ -265,7 +265,7 @@ priv fn Cc.place(mut c: Cc, o: u32, keep: bool, section: str, vis: bcir.Vis) {
 }
 
 priv fn Cc.define_static(mut c: Cc, o: u32) fails { CErr } {
-    let its: Vec<Item> = []
+    let its = inits()
     let i = o.to_u64()
     c.in_static = true
     let n = c.init(c.objs[i].ty, 0, NOMEM, mut its)?
@@ -273,7 +273,7 @@ priv fn Cc.define_static(mut c: Cc, o: u32) fails { CErr } {
     if c.k(c.objs[i].ty) is .Arr && !c.ty(c.objs[i].ty).done { let e = c.ty(c.objs[i].ty).base; c.objs[i].ty = c.array(e, n)? }
     let t = c.ty(c.objs[i].ty)
     c.objs[i].defined = true
-    c.static_data(c.objs[i].sym, t.size, if c.objs[i].align > t.align { c.objs[i].align } else { t.align }, its, false)?
+    c.static_data(c.objs[i].sym, t.size, if c.objs[i].align > t.align { c.objs[i].align } else { t.align }, its.items, false)?
 }
 priv fn Cc.zero_static(mut c: Cc, o: u32) fails { CErr } {
     let i = o.to_u64()

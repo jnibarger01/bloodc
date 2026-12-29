@@ -169,8 +169,8 @@ priv fn inst(mut o: Out, m: bcir.Module, f: bcir.Func, i: bcir.Inst) {
         .FltRounds => o.s("call i32 @llvm.get.rounding()")
         .StackSave => o.s("call ptr @llvm.stacksave.p0()")
         .StackRestore => { o.s("call void @llvm.stackrestore.p0("); tv(mut o, m, i.a, .Ptr); o.s(")") }
-        .MemCpy => { o.s("call void @llvm.memcpy.p0.p0.i64("); tv(mut o, m, i.a, .Ptr); o.s(", "); tv(mut o, m, i.b, .Ptr); o.s(", i64 "); o.n(i.x); o.s(", i1 false)") }
-        .MemZero => { o.s("call void @llvm.memset.p0.i64("); tv(mut o, m, i.a, .Ptr); o.s(", i8 0, i64 "); o.n(i.x); o.s(", i1 false)") }
+        .MemCpy => { o.s("call void @llvm.memcpy.p0.p0.i64("); tv(mut o, m, i.a, .Ptr); o.s(", "); tv(mut o, m, i.b, .Ptr); o.s(", i64 "); o.n(i.x); o.s(", i1 "); o.s(if i.vol { "true)" } else { "false)" }) }
+        .MemZero => { o.s("call void @llvm.memset.p0.i64("); tv(mut o, m, i.a, .Ptr); o.s(", i8 0, i64 "); o.n(i.x); o.s(", i1 "); o.s(if i.vol { "true)" } else { "false)" }) }
         .PtrAdd => { o.s("getelementptr i8, "); tv(mut o, m, i.a, .Ptr); o.s(", "); tv(mut o, m, i.b, .I64) }
         .Add | .Sub | .Mul | .SDiv | .UDiv | .SRem | .URem | .And | .Or | .Xor | .Shl | .AShr | .LShr | .FAdd | .FSub | .FMul | .FDiv => {
             o.s(op_name(i.op)); o.s(" "); tv(mut o, m, i.a, i.ty); o.s(", "); opd(mut o, m, i.b, i.ty)

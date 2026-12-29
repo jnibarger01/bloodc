@@ -138,6 +138,7 @@ An initializer designator (`[i]`, `.m[i]`) must be inside the array it names; th
 | Size of one object, or of a `vector_size` type | 2^32 bytes | `array is too large`, `struct is too large`, `vector size is too large` |
 | Static data with a nonzero value, per translation unit | 256 MiB | `static data is too large` |
 | Values added by range designators (`[a ... b] =`), per translation unit | 2^26 in static storage, 2^20 in automatic storage (shared budget) | `initializer is too large` |
+| Bytes cleared by initializers that override earlier ones, per translation unit | 2^28 | `initializer is too large` |
 | Text produced by macro replacement, per translation unit (each token counts one, plus its characters; copies of arguments that contain macro calls count too) | 2^25 | `macro expansion produces too much text` |
 
 The macro budget belongs to the built-in preprocessor; `-fpreprocessor=clang` has Clang's limits. A file at that

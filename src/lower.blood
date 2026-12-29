@@ -220,6 +220,21 @@ pub fn Cc.finish(mut c: Cc) fails { CErr } {
 priv fn bug(x: Nd, m: str) -> CErr { CErr { line: x.line, msg: "internal: $m" } }
 
 /// Address of an lvalue, or of the storage holding a struct value.
+/// Whether evaluating the aggregate `n` yields the address of `volatile` storage that its user then reads.
+fn Cc.vol_src(c: Cc, n: u32) -> bool {
+    if n == 0 { return false }
+    let x = c.at(n)
+    match x.k {
+        .Var | .Deref | .Member => c.has_vol(x.ty)
+        .Cast => c.vol_src(x.a)
+        .Comma => c.vol_src(x.b)
+        .Cond => c.vol_src(x.b) || c.vol_src(x.c)
+        .Assign => c.vol_src(x.a)
+        .StmtExpr => x.b != 0 && c.at(x.b).k is .SExpr && c.vol_src(c.at(x.b).a)
+        _ => false
+    }
+}
+
 pub fn Cc.addr(mut c: Cc, n: u32) -> bcir.Opd fails { CErr } {
     let x = c.at(n)
     match x.k {
@@ -455,7 +470,7 @@ pub fn Cc.val(mut c: Cc, n: u32) -> bcir.Opd fails { CErr } {
             if t.is_agg() {
                 let r = c.val(x.b)?
                 let p = c.addr(x.a)?
-                c.f.memcpy(p, r, t.size)
+                c.f.memcpy(p, r, t.size, c.has_vol(c.at(x.a).ty) || c.vol_src(x.b))
                 return p
             }
             let v = c.val(x.b)?
@@ -476,17 +491,22 @@ pub fn Cc.val(mut c: Cc, n: u32) -> bcir.Opd fails { CErr } {
         }
         .InitList => {
             let p = c.addr(x.a)?
-            c.f.zero(p, c.size(c.at(x.a).ty))
+            let dv = c.has_vol(c.at(x.a).ty)
+            c.f.zero(p, c.size(c.at(x.a).ty), dv)
             for i in x.v..(x.v + x.w) {
                 let it = c.items[i]
                 let q = c.f.padd(p, .I(it.off))
+                if is_clear(it) { c.f.zero(q, it.len, dv); continue }
                 if it.str_id != NOSTR {
                     let o = c.str_obj(it.str_id)
-                    c.f.memcpy(q, .G(c.objs[o.to_u64()].sym), it.len)
+                    c.f.memcpy(q, .G(c.objs[o.to_u64()].sym), it.len, dv)
                     continue
                 }
                 let v = c.val(it.nd)?
-                if c.ty(it.ty).is_agg() { c.f.memcpy(q, v, c.size(it.ty)) } else { c.store_at(it.ty, it.mem, q, v, 1) }
+                if c.ty(it.ty).is_agg() { c.f.memcpy(q, v, c.size(it.ty), dv || c.vol_src(it.nd)) } else {
+                    let ty = if dv { c.qualify(it.ty, true, false) } else { it.ty }
+                    c.store_at(ty, it.mem, q, v, 1)
+                }
             }
             .None
         }
@@ -500,7 +520,7 @@ pub fn Cc.val(mut c: Cc, n: u32) -> bcir.Opd fails { CErr } {
             if gone == 0 || !c.f.open() { return v }
             // The value of a struct is its address, which may be in the array that ends here.
             let t = c.ty(x.ty)
-            if t.is_agg() { let q = c.f.slot(t.size, t.align); c.f.memcpy(q, v, t.size); v = q }
+            if t.is_agg() { let q = c.f.slot(t.size, t.align); c.f.memcpy(q, v, t.size, c.vol_src(n)); v = q }
             c.release(gone)
             v
         }
@@ -756,10 +776,16 @@ priv fn Cc.call_ir(mut c: Cc, x: Nd) -> bcir.Opd fails { CErr } {
         let ps: Vec<bcir.Param> = []
         c.arg_abi(e.ty, mut r, mut ps)
         if ps.len() == 0 { i += 1; if i <= ft.mn { nfixed = args.len() }; a = e.next; continue }
+        // A volatile struct is read once, here: `byval` would read it in a way the optimizer may change.
+        if t.is_agg() && c.vol_src(e.a) {
+            let s = c.f.slot(align_up(t.size, 8), if t.align > 8 { t.align } else { 8 })
+            c.f.memcpy(s, v, t.size, true)
+            v = s
+        }
         if !t.is_agg() || ps[0].byval != 0 { args.push(bcir.Arg { p: ps[0], v }) } else {
             // Copy first: the last eightbyte may reach past the end of the struct.
             let s = c.f.slot(align_up(t.size, 8), 8)
-            c.f.memcpy(s, v, t.size)
+            c.f.memcpy(s, v, t.size, false)
             let first = pieces(c.classify(e.ty)).0
             for j in 0..ps.len() {
                 let q = c.f.padd(s, .I(first + j * 8))
@@ -921,11 +947,11 @@ pub fn Cc.stmt_ir(mut c: Cc, n: u32) fails { CErr } {
             let rt = c.ty(c.ret_ty)
             if rt.is_agg() {
                 match c.f.ret {
-                    .Void => { if !(c.sret is .None) { c.f.memcpy(c.sret, v, rt.size) }; c.f.end(.Ret { a: .None, b: .None }) }
-                    .One { ty, .. } => { let s = c.f.slot(16, 8); c.f.memcpy(s, v, rt.size); let q = c.f.padd(s, .I(pieces(c.classify(c.ret_ty)).0)); let a = c.f.load(ty, q, 8, false); c.f.end(.Ret { a, b: .None }) }
+                    .Void => { if !(c.sret is .None) { c.f.memcpy(c.sret, v, rt.size, c.vol_src(x.a)) }; c.f.end(.Ret { a: .None, b: .None }) }
+                    .One { ty, .. } => { let s = c.f.slot(16, 8); c.f.memcpy(s, v, rt.size, c.vol_src(x.a)); let q = c.f.padd(s, .I(pieces(c.classify(c.ret_ty)).0)); let a = c.f.load(ty, q, 8, false); c.f.end(.Ret { a, b: .None }) }
                     .Two { a: ta, b: tb } => {
                         let s = c.f.slot(16, 8)
-                        c.f.memcpy(s, v, rt.size)
+                        c.f.memcpy(s, v, rt.size, c.vol_src(x.a))
                         let a = c.f.load(ta, s, 8, false)
                         let q = c.f.padd(s, .I(8))
                         let b = c.f.load(tb, q, 8, false)

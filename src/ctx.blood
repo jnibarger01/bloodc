@@ -20,6 +20,8 @@ pub enum K { Void, Bool, Int, F32, F64, F80, Ptr, Arr, Func, Struct, Union }
 pub struct Ty {
     k: K, size: u64, align: u64, signed: bool = false, rank: u8 = 0, base: u32 = 0, n: u64 = 0,
     m0: u32 = 0, mn: u32 = 0, variadic: bool = false, noproto: bool = false, done: bool = true, variant: bool = false, vol: bool = false, cst: bool = false, atm: bool = false, al: u64 = 0, orig: u32 = 0, opaque: bool = false, tu: bool = false,
+    /// Whether an element or member, at any depth, is `volatile`.
+    hv: bool = false,
     /// Object holding the byte size of a variable-length array, plus one.
     vsize: u32 = 0,
     /// For a function type: the `vsets` entry that sizes its variably-modified parameters.
@@ -112,8 +114,8 @@ pub struct Cc {
     chain_added: u32,
     // Whether the last declaration specifiers had a struct or union body without a tag, which alone makes a member anonymous.
     untagged: bool,
-    // What this translation unit has used of MAX_STATIC_DATA and MAX_RANGE_ITEMS.
-    static_bytes: u64 = 0, range_items: u64 = 0,
+    // What this translation unit has used of MAX_STATIC_DATA (stored and cleared) and MAX_RANGE_ITEMS.
+    static_bytes: u64 = 0, range_items: u64 = 0, cleared: u64 = 0,
     m: bcir.Module, f: bcir.Func, ret_ty: u32, sret: bcir.Opd, brk: u32, cont: u32, labels: Vec<Label>, switches: Vec<u32>,
     glob: Map<u32, u32>, param_loc: Vec<bcir.Opd>, old: bcir.Opd, va_list: u32, fname: u32, nanon: u32, at_packed: bool, at_align: u64, at_mode: u64, at_weak: bool, at_vis: bcir.Vis, packs: Vec<Pragma>, viss: Vec<Pragma>, pack_stack: Vec<(str, u64)>, vis_stack: Vec<u64>, weaks: Vec<str>, at_vector: u64, at_tu: bool, at_ms: bool, at_gnu_inline: bool, at_ctor: Option<u64>, at_dtor: Option<u64>, in_params: bool, in_struct: bool, at_keep: bool, at_section: str, param_arr: bool, arr_vol: bool, arr_cst: bool, in_static: bool, vla_code: Vec<u32>, nest: u32, peak: u32, vsets: Vec<Vec<u32>>, nvla: u32, asms: Vec<AsmSrc>, at_noreturn: bool, warnings: Vec<Warn>, gnu89: bool, live_vlas: Vec<Scoped>, brk_live: u64, cont_live: u64, jumps: Vec<Jump>, sys: Vec<bool>,
 }
@@ -206,6 +208,8 @@ pub fn Cc.ty(c: Cc, id: u32) -> Ty {
 }
 pub fn Cc.k(c: Cc, id: u32) -> K { c.types[id.to_u64()].k }
 pub fn Cc.size(c: Cc, id: u32) -> u64 { c.ty(id).size }
+/// Whether copying a `ty` accesses `volatile` storage, so that the copy may not be dropped or merged.
+pub fn Cc.has_vol(c: Cc, ty: u32) -> bool { let t = c.ty(ty); t.vol || t.hv }
 /// `id` without qualifiers or an `aligned` override.
 pub fn Cc.unvol(c: Cc, id: u32) -> u32 { let t = c.types[id.to_u64()]; if t.variant { t.orig } else { id } }
 
@@ -225,6 +229,7 @@ pub fn Cc.make_variant(mut c: Cc, id: u32, vol: bool, cst: bool, atm: bool, al: 
     if t.k is .Arr && al == 0 {
         let b = c.make_variant(t.base, vol, cst, atm, 0)
         t.base = b
+        t.hv = t.hv || vol
         if t.vsize == 0 { return c.array_raw(b, t.n) }
         c.types.push(t)
         return (c.types.len() - 1).to_u32()
@@ -270,7 +275,7 @@ priv fn Cc.same_in(c: Cc, a: u32, b: u32, mut seen: Set<u64>) -> bool {
 }
 /// An array whose size is known only at run time; `size` is the object that holds it.
 pub fn Cc.vla(mut c: Cc, base: u32, size: u32) -> u32 {
-    c.types.push(Ty { k: .Arr, size: 0, align: c.ty(base).align, base, n: OPEN, vsize: size + 1, deep: c.ty(base).deep + 1 })
+    c.types.push(Ty { k: .Arr, size: 0, align: c.ty(base).align, base, n: OPEN, vsize: size + 1, deep: c.ty(base).deep + 1, hv: c.has_vol(base) })
     (c.types.len() - 1).to_u32()
 }
 /// An array of `n` elements; `OPEN` elements means the bound is not known yet. A size over MAX_OBJECT is refused,
@@ -278,14 +283,14 @@ pub fn Cc.vla(mut c: Cc, base: u32, size: u32) -> u32 {
 pub fn Cc.array(mut c: Cc, base: u32, n: u64) -> u32 fails { CErr } {
     let b = c.ty(base)
     if n != OPEN && b.size != 0 && n > MAX_OBJECT / b.size { fail c.err("array is too large") }
-    c.types.push(Ty { k: .Arr, size: if n == OPEN { 0 } else { b.size * n }, align: b.align, base, n, done: n != OPEN, deep: b.deep + 1 })
+    c.types.push(Ty { k: .Arr, size: if n == OPEN { 0 } else { b.size * n }, align: b.align, base, n, done: n != OPEN, deep: b.deep + 1, hv: b.vol || b.hv })
     (c.types.len() - 1).to_u32()
 }
 /// `c.array` without the size check, for a type whose size is already known to be within MAX_OBJECT (a copy of one,
 /// or an element of a string literal). The caller must uphold that.
 pub fn Cc.array_raw(mut c: Cc, base: u32, n: u64) -> u32 {
     let b = c.ty(base)
-    c.types.push(Ty { k: .Arr, size: if n == OPEN { 0 } else { b.size * n }, align: b.align, base, n, done: n != OPEN, deep: b.deep + 1 })
+    c.types.push(Ty { k: .Arr, size: if n == OPEN { 0 } else { b.size * n }, align: b.align, base, n, done: n != OPEN, deep: b.deep + 1, hv: b.vol || b.hv })
     (c.types.len() - 1).to_u32()
 }
 pub const OPEN: u64 = 0xffff_ffff_ffff_ffff

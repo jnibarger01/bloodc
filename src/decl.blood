@@ -481,13 +481,15 @@ priv fn Cc.struct_spec_body(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
         if end > size { size = end }
     }
     let m0 = c.mems.len().to_u32()
-    for m in ms { if !(m.is_bf && m.name == 0) { c.mems.push(m) } }
+    let hv = false
+    for m in ms { if !(m.is_bf && m.name == 0) { if c.has_vol(m.ty) { hv = true }; c.mems.push(m) } }
     let at = id.to_u64()
     c.types[at].m0 = m0
     c.types[at].mn = c.mems.len().to_u32() - m0
     c.types[at].align = align
     if size > MAX_OBJECT { fail c.err("struct is too large") }
     c.types[at].size = align_up(size, align)
+    c.types[at].hv = hv
     c.types[at].done = true
     c.at_packed = sp
     c.at_align = sa
