@@ -7,7 +7,7 @@ here builds one program that mixes all of these:
 
   - integer members and bit-fields of every width and signedness, converted into one another;
   - packed, `#pragma pack` and naturally aligned layouts, nested in arrays of structures;
-  - bit-fields next to ordinary members;
+  - bit-fields next to ordinary members, and what assignment, `++`, comma and `?:` yield from them;
   - static initializers (positional, designated, overriding) and objects placed in their own section;
   - anonymous structures and unions, with their own packing;
   - work the optimizer transforms: loops over member arrays, switches, comparisons across signedness, aggregate
@@ -238,7 +238,7 @@ class Gen:
         path, t, bits = leaf()
         L, R = elem() + path, elem() + leaf()[0]
         kind = r.choice(["assign", "compound", "compound", "incdec", "switch", "switch", "compare", "select",
-                         "copy", "loop", "loop", "across"])
+                         "copy", "loop", "loop", "across", "value", "value", "divide"])
         if kind == "assign":
             return f"{L} = {r.choice([R, R, self.constant(t)])};"
         if kind == "compound":
@@ -253,6 +253,18 @@ class Gen:
                 return f"{L} ^= 1;"
             e = r.choice([f"{L}++", f"++{L}", f"{L}--", f"--{L}"])
             return f"acc = acc * 131 + (unsigned long)({e});"
+        if kind == "value":
+            # What an assignment, `++`, a comma or `?:` yields from a bit-field still promotes by its width.
+            forms = [f"({L} = {R})", f"({L} = {self.constant(t)})", f"(side++, {L})", f"({L} ?: 1)", f"({L} ^= {R})"]
+            if t[0] != "_Bool":
+                forms += [f"(++{L})", f"(--{L})"]
+            e = r.choice(forms)
+            use = r.choice([f"({e} - {r.randint(1, 9)} < 0)", f"(-{e} < 0)", f"(unsigned long)(-7 / ({e} | 1))",
+                            f"(unsigned long)(~{e} >> 1)", f"(long)({e} - 100)"])
+            return f"acc = acc * 131 + {use};"
+        if kind == "divide":
+            x, op = r.choice(["int", "long", "unsigned"]), r.choice(["/", "%"])
+            return f"if ({R}) {{ {x} x = -1000003; x {op}= (side++, {R}); acc = acc * 131 + (unsigned long)x; }}"
         if kind == "switch":
             control, pt = L, t
             if bits is not None and bits > 32:
@@ -304,7 +316,7 @@ def gen(seed):
            "static void dump(const void *p, size_t n) { const unsigned char *c = p; "
            "for (size_t i = 0; i < n; i++) printf(\"%02x\", c[i]); puts(\"\"); }",
            inner.decl(), elem.decl(), f"struct{outer_packed} T {{ char lead; struct E a[4]; }};",
-           "static unsigned long acc;"]
+           "static unsigned long acc, side;"]
     for t in ("I", "E"):
         out.append(f"static struct {t} v_{t}(struct {t} x) {{ return x; }}")
         out.append(f"static struct {t} many_{t}(long a, long b, long c, long d, long e, long f, struct {t} x) "
@@ -400,8 +412,9 @@ def one(seed, cc, d):
     refs = {}
     for name, opts in (("clang -O0", ["clang", "-O0"]), ("clang -O2", ["clang", "-O2"]), ("gcc -O0", ["gcc", "-O0"]),
                        ("gcc -O2", ["gcc", "-O2"]),
+                       # Trap mode needs no sanitizer run-time library, which the CI image does not have.
                        ("ubsan", ["clang", "-O0", "-fsanitize=undefined", "-fno-sanitize=alignment",
-                                  "-fno-sanitize-recover=all"])):
+                                  "-fsanitize-trap=undefined"])):
         refs[name] = build_and_run([*opts, "-w", "-fwrapv", src], f"{d}/{seed}.ref")
     want = refs["clang -O0"]
     if want[0] != 0 or refs["ubsan"] != want:

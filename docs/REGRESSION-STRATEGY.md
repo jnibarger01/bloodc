@@ -13,6 +13,7 @@ meet, and each single-feature test passed. New code generation or layout work sh
 | A bit-field store undid another thread's update | bit-fields, adjacent members |
 | A static object was larger than `sizeof` | packed bit-field at the tail, static initialization, linker sections |
 | Constant comparisons differed from run time | integer widths, static initialization |
+| `x /= s.n` with a volatile field, and `(s.n = 3) - 4`, were computed unsigned | bit-field width, signedness, the value of an assignment or comma, evaluation order |
 
 ## The tests
 
@@ -27,6 +28,7 @@ Clang. `ci.sh` runs a fixed range of seeds.
 | Bit-fields and neighbours | bit-fields between and after other members | values; `tests/bitfield_access.py` checks the exact bytes each store writes |
 | Static initialization and size | positional, designated and overriding initializers; one object per section | values, object bytes, section span |
 | Anonymous members | anonymous structures and unions with their own packing, named directly in designators | values |
+| Values taken from bit-fields | assignment, `^=`, `++`, `--`, comma and `?:` results in signed contexts; `/` and `%` by a right side with effects | printed values |
 | Call paths | by value, behind six other arguments, variadic, returned from a member | values, a fault |
 
 A seed where GCC and Clang disagree has no expected output. Its alignment claims are still checked, and the run fails

@@ -78,7 +78,7 @@ pub fn Cc.cast(mut c: Cc, n: u32, to: u32) -> u32 {
     let ty = c.unvol(to)
     let x = c.at(n)
     // A cast to a bit-field's own declared type still matters: the result no longer promotes by width.
-    if c.unvol(x.ty) == ty && !(x.k is .Member && c.mems[x.b.to_u64()].is_bf) { return n }
+    if c.unvol(x.ty) == ty && c.bf_of(n) == NOMEM { return n }
     let t = c.ty(ty)
     // 128-bit values are never folded: a node holds 64 bits.
     if x.k is .Num && (t.is_int() || t.k is .Ptr) && t.size <= 8 { return c.num(norm(x.v, t), ty) }
@@ -97,13 +97,26 @@ pub fn Cc.cast(mut c: Cc, n: u32, to: u32) -> u32 {
     }
     c.nd(Nd { k: .Cast, a: n, ty })
 }
+/// The bit-field an expression's value was taken from, as Clang sees it: the member itself, and what an
+/// assignment, a prefix `++` or `--` and the comma operator yield from one. NOMEM if there is none.
+priv fn Cc.bf_of(c: Cc, n: u32) -> u32 {
+    let at = n
+    loop {
+        let x = c.at(at)
+        if x.k is .Member { return if c.mems[x.b.to_u64()].is_bf { x.b } else { NOMEM } }
+        if x.k is .Comma { at = x.b }
+        else if x.k is .Assign || (x.k is .AssignOp && x.v == 0) { at = x.a }
+        else { return NOMEM }
+    }
+}
 priv fn Cc.promote_ty(c: Cc, n: u32) -> u32 {
     let x = c.at(n)
     let t = c.ty(x.ty)
     if !t.is_int() { return c.unvol(x.ty) }
-    if x.k is .Member && c.mems[x.b.to_u64()].is_bf {
+    let bf = c.bf_of(n)
+    if bf != NOMEM {
         // Width decides, not the declared type: `long f : 7` promotes to int, as in GCC and Clang.
-        let w = c.mems[x.b.to_u64()].width
+        let w = c.mems[bf.to_u64()].width
         if w < 32 || (w == 32 && t.signed) { return TY_INT }
         if w == 32 { return TY_UINT }
     }
@@ -373,7 +386,8 @@ priv fn assign_op(id: u32) -> N {
 priv fn Cc.compound(mut c: Cc, l: u32, k: N, r0: u32, post: bool) -> u32 fails { CErr } {
     let r = c.rv(r0)
     if c.has_effects(r) && c.nty(r).is_scalar() && c.depth != 0 && !c.in_static {
-        let t = c.auto_obj(0, c.unvol(c.at(r).ty), 0)
+        // The temporary has the promoted type: it is no longer a bit-field that would promote by itself.
+        let t = c.auto_obj(0, c.promote_ty(r), 0)
         let d = c.use_obj(t)
         let pre = c.assign_init(d, r)?
         let v = c.use_obj(t)
@@ -439,7 +453,7 @@ pub fn Cc.cond(mut c: Cc) -> u32 fails { CErr } {
         a = q
         if !(c.at(q).k is .Num) {
             if c.depth == 0 || c.in_static { fail c.err("initializer is not constant") }
-            let t = c.auto_obj(0, c.unvol(c.at(q).ty), 0)
+            let t = c.auto_obj(0, c.promote_ty(q), 0)
             let l = c.use_obj(t)
             first = c.assign_init(l, q)?
             a = c.use_obj(t)

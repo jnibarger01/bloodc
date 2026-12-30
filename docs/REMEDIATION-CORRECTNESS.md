@@ -530,3 +530,18 @@ round 27.
   segfaulted at `-O0` and `-O2`; smaller claims (`align 8` on a 4-aligned address) were false without faulting. Such
   an argument is now copied first, as Clang does (`tests/c/packed_alignment.c`).
 
+## Round 29: promotion of values taken from bit-fields (2026-12-29)
+
+An independent review of the round 28 build found two silent miscompilations, both also in 0.2.0. An unsigned bit-field
+narrower than `int` promotes to `int`, and BloodC applied that only to the member itself:
+
+- The value of an assignment, compound assignment, prefix `++` or `--`, comma, or `a ?: b` on such a field had the
+  declared `unsigned` type, so `(s.n = 3) - 4 < 0` was false.
+- A right side with effects is evaluated into a temporary first. The temporary had the declared type, so
+  `x /= volatile_field` divided unsigned.
+
+Expressions now follow the value back to its bit-field, as Clang does, and both temporaries have the promoted type.
+Where GCC and Clang differ (postfix `++` and statement expressions), BloodC keeps Clang's behaviour. The regression is
+`tests/c/bitfield_promotion.c`, which printed 79 wrong lines before the fix, and `tests/interactions.py` now generates
+these forms. The same review's run of the pinned image showed that the interaction test needed a sanitizer run-time
+library the image does not have; its reference build now uses trap mode.
