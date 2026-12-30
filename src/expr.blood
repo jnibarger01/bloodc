@@ -12,6 +12,10 @@ pub fn norm(v: u64, t: Ty) -> u64 {
 
 pub fn Cc.const_int(mut c: Cc) -> u64 fails { CErr } {
     let n = c.cond()?
+    c.int_value(n)?
+}
+/// The value of the integer constant expression `n`.
+pub fn Cc.int_value(c: Cc, n: u32) -> u64 fails { CErr } {
     let x = c.at(n)
     if x.k is .Num { return x.v }
     if c.addr_const(n) is .Some(a) { if a.sym == NOSYM { return a.off } }

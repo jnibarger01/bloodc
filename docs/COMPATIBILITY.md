@@ -76,8 +76,8 @@ profilers and backtraces can walk the stack. Line tables are roadmap 3.
 
 | Feature | Status |
 |---|---|
-| Statement expressions, `typeof`, `?:` with an omitted middle, case ranges, zero-length arrays | Works |
-| `__int128`, including `va_arg` | Works; arithmetic in a static initializer is refused |
+| Statement expressions, `typeof`, `?:` with an omitted middle, case ranges, zero-length arrays | Works; a case range that is empty or spans more than 1025 values is refused |
+| `__int128`, including `va_arg` | Works; arithmetic in a static initializer or constant expression is refused |
 | Inline assembly | Works with common x86 constraints. `asm goto` and register variables are refused |
 | `packed`, `aligned`, `section`, `weak`, `visibility`, `constructor`, `destructor`, `mode`, `transparent_union`, `gnu_inline` | Works |
 | `cleanup`, `alias`, `ifunc`, `vector_size` arithmetic, any attribute not on the allowlist | Refused |

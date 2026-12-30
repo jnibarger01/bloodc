@@ -506,3 +506,15 @@ argument, so a side effect there was lost; it does now (`tests/c/builtin_expect_
 
 The installer also now installs every licence notice its source has, including Blood's from a release archive
 (`tests/install_test.sh`).
+
+## Round 27: fresh review of `78d0cfc` (2026-12-29)
+
+The review blocked the candidate. All three findings reproduced; they are older than the changes it was reviewing.
+
+- **`switch` on `__int128` took the wrong branch for a negative case label.** The label was held in 64 bits and
+  zero-extended, so `case -1:` matched 2^64 - 1 and not -1 (`tests/c/switch_int128.c`).
+- **Accesses inside packed objects could fault at `-O2`.** Array subscripts and packed anonymous members kept their
+  type's alignment, and the optimizer used aligned vector instructions on them. The alignment of an access now follows
+  from the object and the offset in it (`tests/c/packed_alignment.c`).
+- **A static object could be larger than `sizeof`** when a packed bit-field ended it, which broke tables walked
+  through `__start_` and `__stop_` symbols (`tests/c/static_object_size.c`).

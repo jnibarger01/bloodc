@@ -14,7 +14,12 @@ pub struct Inits { items: Vec<Item>, end: u64, chosen: Map<u64, u32> }
 pub fn inits() -> Inits { Inits { items: [], end: 0, chosen: Map.new() } }
 
 /// The bytes an item covers. One with neither a value nor a string clears `len` bytes that an earlier item stored.
-pub fn Cc.item_size(c: Cc, it: Item) -> u64 { if it.str_id != NOSTR || it.nd == 0 { it.len } else { c.size(it.ty) } }
+pub fn Cc.item_size(c: Cc, it: Item) -> u64 {
+    if it.str_id != NOSTR || it.nd == 0 { return it.len }
+    // A bit-field takes the bytes its bits are in, which can end before its declared type would.
+    if it.mem != NOMEM && c.mems[it.mem.to_u64()].is_bf { let m = c.mems[it.mem.to_u64()]; return (m.bit + m.width + 7) / 8 }
+    c.size(it.ty)
+}
 pub fn is_clear(it: Item) -> bool { it.str_id == NOSTR && it.nd == 0 }
 
 priv fn Cc.put(c: Cc, mut out: Inits, it: Item) {

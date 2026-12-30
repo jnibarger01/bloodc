@@ -319,16 +319,34 @@ priv fn Cc.store_at(mut c: Cc, tyid: u32, mem: u32, p: bcir.Opd, v0: bcir.Opd, a
     if t.atm { let _ = c.f.put(bcir.Inst { op: .AtomicStore, ty, a: p, b: v, x: bcir.SEQ_CST }); return }
     c.f.store(ty, p, v, al, t.vol)
 }
-/// Alignment that is safe to assume for an access: 1 inside structs whose layout was packed.
+/// Alignment that is safe to assume for an access. Packing can put an object anywhere, and a part of an object is
+/// only as aligned as the object and the part's offset in it.
 priv fn Cc.lv_align(c: Cc, n: u32) -> u64 {
     let x = c.at(n)
-    let a = c.ty(x.ty).align
-    if !(x.k is .Member) { return a }
-    let s = c.nty(x.a).align
-    if s < a { return s }
-    let outer = c.lv_align(x.a)
-    if outer < a { outer } else { a }
+    let t = c.ty(x.ty)
+    match x.k {
+        .Var => t.align
+        .Member => least(t.align, least(c.lv_align(x.a), offset_align(x.v)))
+        .Deref => least(t.align, c.ptr_align(x.a))
+        .Comma => c.lv_align(x.b)
+        // Any other structure value may be the address of the object it was read from, wherever that is.
+        _ => if t.k is .Struct | .Union { 1 } else { t.align }
+    }
 }
+/// The alignment that a pointer made from an object is sure to have, or `std.u64.MAX` for any other pointer value,
+/// which C requires to be aligned for its type.
+priv fn Cc.ptr_align(c: Cc, n: u32) -> u64 {
+    let x = c.at(n)
+    match x.k {
+        .Addr => c.lv_align(x.a)
+        .PtrAdd => { let base = c.ptr_align(x.a); if base == std.u64.MAX { base } else { least(base, offset_align(x.v)) } }
+        .Comma => c.ptr_align(x.b)
+        _ => std.u64.MAX
+    }
+}
+priv fn least(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+/// The largest power of two that divides `off`; anything divides 0.
+priv fn offset_align(off: u64) -> u64 { if off == 0 { std.u64.MAX } else { off & (~off).wrapping_add(1) } }
 
 priv fn Cc.convert(mut c: Cc, v: bcir.Opd, from: u32, to: u32) -> bcir.Opd {
     let f = c.ty(from)
@@ -914,7 +932,11 @@ pub fn Cc.stmt_ir(mut c: Cc, n: u32) fails { CErr } {
                 let b = c.f.block()
                 let e = c.at(k)
                 c.nodes[k.to_u64()].b = b
-                for i in 0..(e.w.wrapping_sub(e.v) + 1) { c.f.cases.push(bcir.Case { v: e.v.wrapping_add(i), to: b }) }
+                for i in 0..(e.w.wrapping_sub(e.v) + 1) {
+                    let v = e.v.wrapping_add(i)
+                    // A range that starts below zero stops being negative where the low half wraps.
+                    c.f.cases.push(bcir.Case { v, to: b, negative: e.d != 0 && v >= e.v })
+                }
                 k = e.c
             }
             let def = out

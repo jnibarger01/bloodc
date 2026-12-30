@@ -329,6 +329,15 @@ priv fn Cc.attr_stmt(mut c: Cc) -> bool fails { CErr } {
     false
 }
 
+/// A `case` value as the controlling type holds it, and the half above 64 bits. Values are held in 64 bits, so a
+/// 128-bit switch has to be told which of them are negative.
+priv fn Cc.case_value(mut c: Cc, ct: Ty) -> (u64, u64) fails { CErr } {
+    let n = c.cond()?
+    let v = norm(c.int_value(n)?, ct)
+    let top: u64 = if ct.size == 16 && c.nty(n).signed && v.cast_signed() < 0 { std.u64.MAX } else { 0 }
+    (v, top)
+}
+
 /// Reads one `case` or `default` label, up to its colon, and links it into the innermost switch.
 priv fn Cc.case_label(mut c: Cc) -> u32 fails { CErr } {
     let t = c.tk()
@@ -339,14 +348,21 @@ priv fn Cc.case_label(mut c: Cc) -> u32 fails { CErr } {
     if c.live_vlas.len() != c.nodes[sw].w { fail c.err("a case label is in the scope of a variably modified name that the switch is not in") }
     let lo: u64 = 0
     let hi: u64 = 0
+    let negative: u32 = 0
     if t.id == K_CASE {
-        lo = norm(c.const_int()?, ct)
-        hi = lo
-        if c.eat(P_ELLIPSIS) { hi = norm(c.const_int()?, ct) }
-        if hi.wrapping_sub(lo) > 1024 { fail c.err("case range is empty or too large") }
+        let (v, top) = c.case_value(ct)?
+        lo = v
+        hi = v
+        let hi_top = top
+        if c.eat(P_ELLIPSIS) { let (v2, top2) = c.case_value(ct)?; hi = v2; hi_top = top2 }
+        if top != 0 { negative = 1 }
+        // In 128 bits both halves say whether the range runs upward; in fewer, the wrapped difference does.
+        let borrow: u64 = if hi < lo { 1 } else { 0 }
+        let beyond = ct.size == 16 && hi_top.wrapping_sub(top).wrapping_sub(borrow) != 0
+        if beyond || hi.wrapping_sub(lo) > 1024 { fail c.err("case range is empty or too large") }
     }
     c.want(P_COLON)?
-    let k = c.nd(Nd { k: .SCase, v: lo, w: hi })
+    let k = c.nd(Nd { k: .SCase, v: lo, w: hi, d: negative })
     if t.id == K_CASE { c.nodes[k.to_u64()].c = c.nodes[sw].c; c.nodes[sw].c = k }
     else { if c.nodes[sw].d != 0 { fail c.err("two default labels in one switch") }; c.nodes[sw].d = k }
     k

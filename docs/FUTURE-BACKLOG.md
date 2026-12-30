@@ -34,6 +34,13 @@ a passing candidate. Each one is recorded here for a later release.
 - **Constant expressions in static initializers** (from Reviewer A, round 23): `__int128` arithmetic, a `long double`
   constant initializing a `double`, `float` or integer, and a difference of two addresses are refused; GCC and Clang
   accept them. The released compiler does the same. Owner: compiler (medium).
+- **Conversions in static initializers** (from Reviewer A, round 27): a float converted to an integer and back to the
+  object's type, `&&` or `?:` on floating values, and a float too large for `long` converted to `unsigned long` are
+  refused. Owner: compiler (low).
+- **`__int128` constant expressions** (same round): a cast to `__int128` is not folded, so it is refused in case labels,
+  enumerators and array sizes. Owner: compiler (low).
+- **Case ranges** (same round): empty ranges and ranges of more than 1025 values are refused; GCC accepts both.
+  Owner: compiler (low).
 - **Builtins and asm refused** (same review): the `isgreater` family of `<math.h>`, `__atomic_fetch_nand` and
   `__atomic_nand_fetch`, overflow builtins with mixed operand types, `=@cc` asm outputs, and vector types passed in
   calls. Each gets a diagnostic. Owner: compiler (low).

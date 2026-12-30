@@ -206,7 +206,9 @@ priv fn term(mut o: Out, m: bcir.Module, f: bcir.Func, t: bcir.Term, at: u64) {
             o.s("switch "); tv(mut o, m, v, st); o.s(", "); label(mut o, def); o.s(" [")
             for k in 0..n.to_u64() {
                 let c = f.cases[first.to_u64() + k]
-                o.s("\n    "); tv(mut o, m, .I(c.v), st); o.s(", "); label(mut o, c.to)
+                o.s("\n    ")
+                if c.negative { o.s("i128 -"); o.n(0u64.wrapping_sub(c.v)) } else { tv(mut o, m, .I(c.v), st) }
+                o.s(", "); label(mut o, c.to)
             }
             o.s(" ]")
         }
