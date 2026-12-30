@@ -14,24 +14,31 @@
 
 ### *C in. LLVM out. Blood all the way through.*
 
+Compiles unmodified SQLite 3.46.0 / 3.51.3 and CPython 3.15.3 on x86-64 Linux.
+
 [Install](#-first-draw-install) · [Quick start](#-quick-start) · [Vital signs](#-vital-signs-what-030-does) · [Tests](#-blood-work-tests) · [Limits](#-contraindications-known-limits) · [Docs](#-the-blood-bank-documents) · [Releases](https://github.com/jnibarger01/bloodc/releases)
 
 </div>
 
 <img src="docs/assets/bloodc-divider.svg" alt="" width="100%">
 
-A C compiler written in [Blood](https://github.com/anomalyco/blood). It compiles unmodified SQLite
-3.46.0 and 3.51.3 and unmodified CPython 3.15.3 for x86-64 Linux.
+A C compiler written entirely in [Blood](https://github.com/anomalyco/blood).
 
 ```
 C source -> preprocess -> lex -> parse + types -> BCIR -> verify -> LLVM IR -> clang -c -> object
-            └────────────────────── BloodC ───────────────────────┘
+            └───────────────────── BloodC ──────────────────────┘
 ```
 
 > [!IMPORTANT]
 > BloodC implements a large subset of C11 with many GNU extensions. **It is not a conforming C
 > compiler and does not claim to be one.** [COMPATIBILITY.md](docs/COMPATIBILITY.md) lists what works,
 > what is refused, and what the evidence is.
+
+| | |
+|---|---|
+| **Is** | A C compiler written entirely in Blood. Emits LLVM IR text. |
+| **Is not** | A conforming C compiler. Not C23. Not arm64, musl, macOS, Windows, or 32-bit. |
+| **Still needs** | Clang for optimization, assembly, linking, and freestanding headers. |
 
 ## 🩸 Vital signs: what 0.3.0 does
 
@@ -40,7 +47,8 @@ C source -> preprocess -> lex -> parse + types -> BCIR -> verify -> LLVM IR -> c
 | **Compiles, unmodified** | SQLite 3.46.0 and 3.51.3, CPython 3.15.3 |
 | **c-testsuite** | 219 of 220, each at `-O0` and `-O2`. The one left reads an uninitialized variable, so any result is allowed ([details](docs/COMPATIBILITY.md#c-testsuite)) |
 | **Language** | A large subset of C11 with GNU extensions; `-std=gnu11` by default |
-| **Platform** | x86-64 Linux with glibc. arm64, musl, macOS, Windows and 32-bit are not supported |
+| **Platform** | x86-64 Linux with glibc only |
+| **Compile time** | Essentially Clang's. BloodC's own stages are about 1% of an `-O2` build ([BENCHMARKS.md](docs/BENCHMARKS.md)) |
 | **Gated on** | Clang 18.1.3 and GCC 13.3 in CI, and also passed on Clang 23.1.7 and GCC 16.2.1 ([VERIFICATION.md](docs/VERIFICATION.md)) |
 | **Since 0.2.0** | Its own preprocessor, required diagnostics, resource limits instead of crashes, and a user-local installer ([release notes](https://github.com/jnibarger01/bloodc/releases/tag/v0.3.0)) |
 
@@ -58,14 +66,14 @@ tools/install.sh install        # into ~/.local, no root; also verify, status, r
 
 [INSTALL.md](docs/INSTALL.md) covers the installer's options and layout.
 
-**From source.**
+**From source.** Requires Blood 0.0.23 and the exact tool versions in `toolchain.toml`.
 
 ```sh
+tools/pins.py doctor             # verify pins
 blood build -o build/bloodc
 build/bloodc -O2 hello.c -o hello     # also -c, -S (LLVM IR), -E, -MD, -v
 ```
 
-It needs the exact tool versions in `toolchain.toml`; `tools/pins.py doctor` checks them.
 [What BloodC still needs from others](docs/COMPATIBILITY.md#what-bloodc-still-needs-from-others)
 lists where Clang is used. There is no debug information yet: `-g` is accepted and ignored.
 
