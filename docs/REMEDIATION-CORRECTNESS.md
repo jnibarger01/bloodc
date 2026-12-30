@@ -518,3 +518,15 @@ The review blocked the candidate. All three findings reproduced; they are older 
   from the object and the offset in it (`tests/c/packed_alignment.c`).
 - **A static object could be larger than `sizeof`** when a packed bit-field ended it, which broke tables walked
   through `__start_` and `__stop_` symbols (`tests/c/static_object_size.c`).
+
+## Round 28: interaction regression (2026-12-29)
+
+A seeded test that combines the features behind the earlier findings (`tests/interactions.py`,
+[docs/REGRESSION-STRATEGY.md](REGRESSION-STRATEGY.md)) found one more defect in `525a07b`, on the same theme as
+round 27.
+
+- **A structure passed by value from a less aligned place could fault.** The call handed `byval` the member's own
+  address and claimed the calling convention's alignment for it. A member of a packed structure holding `__int128`
+  segfaulted at `-O0` and `-O2`; smaller claims (`align 8` on a 4-aligned address) were false without faulting. Such
+  an argument is now copied first, as Clang does (`tests/c/packed_alignment.c`).
+

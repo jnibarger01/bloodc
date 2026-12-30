@@ -799,10 +799,13 @@ priv fn Cc.call_ir(mut c: Cc, x: Nd) -> bcir.Opd fails { CErr } {
         let ps: Vec<bcir.Param> = []
         c.arg_abi(e.ty, mut r, mut ps)
         if ps.len() == 0 { i += 1; if i <= ft.mn { nfixed = args.len() }; a = e.next; continue }
-        // A volatile struct is read once, here: `byval` would read it in a way the optimizer may change.
-        if t.is_agg() && c.vol_src(e.a) {
+        // `byval` reads the argument where it lies and claims the convention's alignment for that address, so a less
+        // aligned one, such as a member of a packed struct, is copied first. So is a volatile struct, which is read
+        // once, here: `byval` would read it in a way the optimizer may change.
+        let under = ps[0].byval != 0 && c.lv_align(e.a) < ps[0].align
+        if t.is_agg() && (c.vol_src(e.a) || under) {
             let s = c.f.slot(align_up(t.size, 8), if t.align > 8 { t.align } else { 8 })
-            c.f.memcpy(s, v, t.size, true)
+            c.f.memcpy(s, v, t.size, c.vol_src(e.a))
             v = s
         }
         if !t.is_agg() || ps[0].byval != 0 { args.push(bcir.Arg { p: ps[0], v }) } else {

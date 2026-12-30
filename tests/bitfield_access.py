@@ -23,6 +23,8 @@ CASES = {
     "nested_struct": ("struct T { int a : 8; struct { char x; } in; };", "a", range(1)),
     "anonymous_struct": ("struct T { int a : 8; struct { char x; }; };", "a", range(1)),
     "eight_byte_unit": ("struct T { long long a : 40; char c; };", "a", range(5)),
+    "packed_between": ("struct __attribute__((packed)) T { char c; int a : 24; char d; };", "a", range(1, 4)),
+    "packed_anonymous": ("struct T { char c; struct __attribute__((packed)) { int a : 12; }; char d; };", "a", range(1, 3)),
 }
 
 

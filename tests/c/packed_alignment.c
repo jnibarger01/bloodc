@@ -22,6 +22,20 @@ static void loops(struct V *p) {
 }
 static long long pick(struct W *p, struct W *q, int k) { return (long long)(k ? p->in : q->in).x; }
 
+/* A structure argument is read from where it lies, which need not be where the calling convention puts it. */
+struct Ints { int a[6]; };
+struct Two { __int128 x, y; };
+struct __attribute__((packed)) Q { char c; struct Two in[3]; struct Ints n[2]; };
+struct X { char c; struct Ints n; };
+static long long take(struct Two v) { return (long long)(v.x + v.y); }
+static int ints(struct Ints v) { return v.a[0] + v.a[5]; }
+static long long (*volatile do_take)(struct Two) = take;
+static int (*volatile do_ints)(struct Ints) = ints;
+static void pass(struct Q *q, struct X *x, int i) {
+    printf("%lld %d %d %lld\n", do_take(q->in[i]), do_ints(q->n[i]), do_ints(x->n), do_take(i ? q->in[i] : q->in[0]));
+}
+static void (*volatile do_pass)(struct Q *, struct X *, int) = pass;
+
 static void (*volatile do_mv)(struct O *, int) = mv;
 static void (*volatile do_rec)(struct P *, int) = rec;
 static void (*volatile do_anon)(struct S *, s128) = anon;
@@ -33,6 +47,8 @@ struct P p;
 struct S s;
 struct V v;
 struct W w, w2;
+struct Q q;
+struct X x;
 
 int main(void) {
     o.a[2] = 7;
@@ -44,6 +60,11 @@ int main(void) {
     do_loops(&v);
     w.in.x = 5;
     w2.in.x = 6;
+    q.in[1].x = 21;
+    q.n[1].a[0] = 3;
+    q.n[1].a[5] = 4;
+    x.n.a[5] = 9;
+    do_pass(&q, &x, 1);
     long long sum = 0;
     for (int i = 0; i < 64; i++) sum += v.a[i];
     printf("%d %d %d %d %lld %d %d %d %lld %lld\n", (int)o.a[1], (int)p.in[2].x, (int)s.x, (int)s.y, sum,
