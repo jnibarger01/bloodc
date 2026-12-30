@@ -12,6 +12,10 @@ pub fn norm(v: u64, t: Ty) -> u64 {
 
 pub fn Cc.const_int(mut c: Cc) -> u64 fails { CErr } {
     let n = c.cond()?
+    c.int_value(n)?
+}
+/// The value of the integer constant expression `n`.
+pub fn Cc.int_value(c: Cc, n: u32) -> u64 fails { CErr } {
     let x = c.at(n)
     if x.k is .Num { return x.v }
     if c.addr_const(n) is .Some(a) { if a.sym == NOSYM { return a.off } }
@@ -74,7 +78,7 @@ pub fn Cc.cast(mut c: Cc, n: u32, to: u32) -> u32 {
     let ty = c.unvol(to)
     let x = c.at(n)
     // A cast to a bit-field's own declared type still matters: the result no longer promotes by width.
-    if c.unvol(x.ty) == ty && !(x.k is .Member && c.mems[x.b.to_u64()].is_bf) { return n }
+    if c.unvol(x.ty) == ty && c.bf_of(n) == NOMEM { return n }
     let t = c.ty(ty)
     // 128-bit values are never folded: a node holds 64 bits.
     if x.k is .Num && (t.is_int() || t.k is .Ptr) && t.size <= 8 { return c.num(norm(x.v, t), ty) }
@@ -93,13 +97,26 @@ pub fn Cc.cast(mut c: Cc, n: u32, to: u32) -> u32 {
     }
     c.nd(Nd { k: .Cast, a: n, ty })
 }
+/// The bit-field an expression's value was taken from, as Clang sees it: the member itself, and what an
+/// assignment, a prefix `++` or `--` and the comma operator yield from one. NOMEM if there is none.
+priv fn Cc.bf_of(c: Cc, n: u32) -> u32 {
+    let at = n
+    loop {
+        let x = c.at(at)
+        if x.k is .Member { return if c.mems[x.b.to_u64()].is_bf { x.b } else { NOMEM } }
+        if x.k is .Comma { at = x.b }
+        else if x.k is .Assign || (x.k is .AssignOp && x.v == 0) { at = x.a }
+        else { return NOMEM }
+    }
+}
 priv fn Cc.promote_ty(c: Cc, n: u32) -> u32 {
     let x = c.at(n)
     let t = c.ty(x.ty)
     if !t.is_int() { return c.unvol(x.ty) }
-    if x.k is .Member && c.mems[x.b.to_u64()].is_bf {
+    let bf = c.bf_of(n)
+    if bf != NOMEM {
         // Width decides, not the declared type: `long f : 7` promotes to int, as in GCC and Clang.
-        let w = c.mems[x.b.to_u64()].width
+        let w = c.mems[bf.to_u64()].width
         if w < 32 || (w == 32 && t.signed) { return TY_INT }
         if w == 32 { return TY_UINT }
     }
@@ -132,7 +149,11 @@ priv fn fold(k: N, a: u64, b: u64, t: Ty) -> Option<u64> {
     match k {
         .Add => .Some(a + b), .Sub => .Some(a - b), .Mul => .Some(a * b)
         .Div | .Rem => {
-            if b == 0 || (t.signed && sb == -1) { return .None }
+            // Division by zero is undefined, and so is the quotient of the most negative value of the
+            // operand's width by -1 (the remainder too). Anything else is a valid constant.
+            let bits: u64 = if t.size >= 8 || t.size == 0 { 64 } else { t.size * 8 }
+            let min = std.u64.MAX << (bits - 1)
+            if b == 0 || (t.signed && sb == -1 && a == min) { return .None }
             if k is .Div { .Some(if t.signed { (sa / sb).cast_unsigned() } else { a / b }) } else { .Some(if t.signed { (sa % sb).cast_unsigned() } else { a % b }) }
         }
         .And => .Some(a & b), .Or => .Some(a | b), .Xor => .Some(a ^ b)
@@ -268,16 +289,87 @@ pub fn Cc.convertible(c: Cc, n: u32, ty: u32) fails { CErr } {
     if !f.is_scalar() || !t.is_scalar() || (f.k is .Ptr && t.is_flt()) || (t.k is .Ptr && f.is_flt()) { fail c.err("incompatible types in conversion") }
 }
 
+// Operator chains and compound assignments charge the shared nesting budget (Cc.nest, see NEST_LIMIT). The units
+// charged for an expression are those on its deepest path, because lowering's stack follows that path: a chain nested
+// in another's operand adds to it, while siblings (the other operands of an operator, the other arguments of a call,
+// the other statements and initializers inside an expression) stand beside it. So a chain releases its units when it
+// ends, and the high-water mark keeps its depth for the chain around it, which measures it as an operand.
+fn Cc.chain_enter(mut c: Cc) -> u32 { c.chain_added }
+
+fn Cc.chain_leave(mut c: Cc, mark: u32) {
+    c.nest -= c.chain_added - mark
+    c.chain_added = mark
+}
+
+// Adds `n` units to the budget for the chain being parsed, and refuses past the limit.
+fn Cc.chain_units(mut c: Cc, n: u32) fails { CErr } {
+    c.down(n)
+    c.chain_added += n
+    if c.nest >= NEST_LIMIT { fail c.err("expression is nested too deeply") }
+}
+
+// The operands of one operator do not stack on each other: lowering returns from one before it enters the next. So
+// each operand is measured by itself, and the operator stands on the deepest. `parse_start` and `depth_since` bracket
+// the parse of one operand; `set_chain` then replaces what this chain holds since `base` with the deepest so far.
+// The measure is the high-water mark, so it also counts the unary, cast and parenthesis levels inside the operand.
+// `leaf` is what the parser spends to reach a plain name (assignment, cast and unary levels), which builds no tree.
+fn Cc.parse_start(mut c: Cc) -> u32 {
+    let outer = c.peak
+    c.peak = c.nest
+    outer
+}
+
+fn Cc.depth_since(mut c: Cc, start: u32, outer: u32, leaf: u32) -> u32 {
+    let d = if c.peak - start > leaf { c.peak - start - leaf } else { 0 }
+    if outer > c.peak { c.peak = outer }
+    d
+}
+
+fn Cc.set_chain(mut c: Cc, base: u32, units: u32) {
+    c.nest -= c.chain_added - base
+    c.chain_added = base
+    c.down(units)
+    c.chain_added += units
+}
+
+// Charges the nodes built since `mark` for an operator whose result is `l`. `mark` is taken after the operator's
+// operands are parsed, so each step charges only the nodes it builds itself. A folded constant builds no level.
+fn Cc.chain_step(mut c: Cc, mark: u64, l: u32) fails { CErr } {
+    if !(c.at(l).k is .Num) {
+        let k: u32 = (c.nodes.len() - mark).to_u32()
+        c.chain_units(2 * k)?
+    }
+}
+
+// Charges one level for an operator that builds one node after its operands, such as a call.
+fn Cc.chain_one(mut c: Cc, l: u32) fails { CErr } {
+    if !(c.at(l).k is .Num) { c.chain_units(2)? }
+}
+
 pub fn Cc.expr(mut c: Cc) -> u32 fails { CErr } {
+    let base = c.chain_enter()
+    let at = c.nest
+    let outer = c.parse_start()
     let n = c.assign_expr()?
+    let deepest = c.depth_since(at, outer, 3)
     while c.eat(P_COMMA) {
+        c.set_chain(base, 0)
+        let start = c.nest
+        let before = c.parse_start()
         let r = c.assign_expr()?
+        let d = c.depth_since(start, before, 3)
+        c.set_chain(base, if d > deepest { d } else { deepest })
+        deepest = c.chain_added - base
         r = c.rv(r)
         // GCC and Clang fold `((void)sizeof(..), 0)`, so it can appear in a constant.
         let l = if c.at(n).k is .Cast && c.nty(n).k is .Void { c.at(n).a } else { n }
         if c.at(l).k is .Num && c.at(r).k is .Num { n = r; continue }
+        let mark = c.nodes.len()
         n = c.nd(Nd { k: .Comma, a: n, b: r, ty: c.at(r).ty })
+        c.chain_step(mark, n)?
+        deepest = c.chain_added - base
     }
+    c.chain_leave(base)
     n
 }
 
@@ -294,7 +386,8 @@ priv fn assign_op(id: u32) -> N {
 priv fn Cc.compound(mut c: Cc, l: u32, k: N, r0: u32, post: bool) -> u32 fails { CErr } {
     let r = c.rv(r0)
     if c.has_effects(r) && c.nty(r).is_scalar() && c.depth != 0 && !c.in_static {
-        let t = c.auto_obj(0, c.unvol(c.at(r).ty), 0)
+        // The temporary has the promoted type: it is no longer a bit-field that would promote by itself.
+        let t = c.auto_obj(0, c.promote_ty(r), 0)
         let d = c.use_obj(t)
         let pre = c.assign_init(d, r)?
         let v = c.use_obj(t)
@@ -316,12 +409,29 @@ priv fn Cc.compound(mut c: Cc, l: u32, k: N, r0: u32, post: bool) -> u32 fails {
 }
 
 pub fn Cc.assign_expr(mut c: Cc) -> u32 fails { CErr } {
+    if c.nest >= NEST_LIMIT { fail c.err("expression is nested too deeply") }
+    c.down(1)
+    let r = c.assign_expr_body()?
+    c.nest -= 1
+    r
+}
+
+fn Cc.assign_expr_body(mut c: Cc) -> u32 fails { CErr } {
     let l = c.cond()?
     if c.eat(P_ASSIGN) { let r = c.assign_expr()?; return c.assign(l, r)? }
     let t = c.tk()
     if t.k is .Punct {
         let k = assign_op(t.id)
-        if !(k is .Nil) { c.pos += 1; let r = c.assign_expr()?; return c.compound(l, k, r, false)? }
+        if !(k is .Nil) {
+            c.pos += 1
+            // A compound level lowers to several nested steps, each deeper than a plain assignment's, and the
+            // lowering walks the chain without a bound of its own. Each compound level therefore costs four units.
+            let mark = c.chain_enter()
+            c.chain_units(4)?
+            let r = c.assign_expr()?
+            c.chain_leave(mark)
+            return c.compound(l, k, r, false)?
+        }
     }
     l
 }
@@ -343,7 +453,7 @@ pub fn Cc.cond(mut c: Cc) -> u32 fails { CErr } {
         a = q
         if !(c.at(q).k is .Num) {
             if c.depth == 0 || c.in_static { fail c.err("initializer is not constant") }
-            let t = c.auto_obj(0, c.unvol(c.at(q).ty), 0)
+            let t = c.auto_obj(0, c.promote_ty(q), 0)
             let l = c.use_obj(t)
             first = c.assign_init(l, q)?
             a = c.use_obj(t)
@@ -351,7 +461,12 @@ pub fn Cc.cond(mut c: Cc) -> u32 fails { CErr } {
         }
     } else { a = c.expr()? }
     c.want(P_COLON)?
+    // Only the else branch recurses through the conditional itself, so only it spends a nesting unit. Other
+    // entries pass through the expression guard already.
+    if c.nest >= NEST_LIMIT { fail c.err("expression is nested too deeply") }
+    c.down(1)
     let b = c.cond()?
+    c.nest -= 1
     a = c.rv(a)
     b = c.rv(b)
     let ta = c.nty(a)
@@ -395,14 +510,26 @@ priv fn bin_op(id: u32) -> BinOp {
 }
 
 priv fn Cc.binary(mut c: Cc, min: u32) -> u32 fails { CErr } {
+    let base = c.chain_enter()
+    let at = c.nest
+    let outer = c.parse_start()
     let l = c.cast_expr()?
+    // The units under `l`: its own depth, then one step more for each operator applied to it.
+    let left = c.depth_since(at, outer, 2)
     loop {
         let t = c.tk()
         if !(t.k is .Punct) { break }
         let o = bin_op(t.id)
         if o.k is .Nil || o.p <= min { break }
         c.pos += 1
+        c.set_chain(base, 0)
+        let start = c.nest
+        let before = c.parse_start()
         let r = c.binary(o.p)?
+        let right = c.depth_since(start, before, 2)
+        c.set_chain(base, if right > left { right } else { left })
+        left = c.chain_added - base
+        let mark = c.nodes.len()
         if o.k is .LAnd | .LOr {
             let a = c.truth(l)?
             let b = c.truth(r)?
@@ -413,8 +540,13 @@ priv fn Cc.binary(mut c: Cc, min: u32) -> u32 fails { CErr } {
                 if c.at(b).k is .Num { l = c.num(if c.at(b).v != 0 { 1 } else { 0 }, TY_INT); continue }
             }
             l = c.nd(Nd { k: o.k, a, b, ty: TY_INT })
-        } else { l = if o.swap { c.bin(o.k, r, l)? } else { c.bin(o.k, l, r)? } }
+        } else {
+            l = if o.swap { c.bin(o.k, r, l)? } else { c.bin(o.k, l, r)? }
+        }
+        c.chain_step(mark, l)?
+        left = c.chain_added - base
     }
+    c.chain_leave(base)
     l
 }
 
@@ -427,6 +559,14 @@ priv fn Cc.paren_type(mut c: Cc) -> bool {
 }
 
 priv fn Cc.cast_expr(mut c: Cc) -> u32 fails { CErr } {
+    if c.nest >= NEST_LIMIT { fail c.err("expression is nested too deeply") }
+    c.down(1)
+    let r = c.cast_expr_body()?
+    c.nest -= 1
+    r
+}
+
+priv fn Cc.cast_expr_body(mut c: Cc) -> u32 fails { CErr } {
     if !c.paren_type() { return c.unary()? }
     let start = c.pos
     c.pos += 1
@@ -443,6 +583,14 @@ priv fn Cc.cast_expr(mut c: Cc) -> u32 fails { CErr } {
 }
 
 priv fn Cc.unary(mut c: Cc) -> u32 fails { CErr } {
+    if c.nest >= NEST_LIMIT { fail c.err("expression is nested too deeply") }
+    c.down(1)
+    let r = c.unary_body()?
+    c.nest -= 1
+    r
+}
+
+priv fn Cc.unary_body(mut c: Cc) -> u32 fails { CErr } {
     let t = c.tk()
     if !(t.k is .Punct) { return c.postfix()? }
     if t.id == P_INC || t.id == P_DEC {
@@ -491,15 +639,22 @@ priv fn Cc.unary(mut c: Cc) -> u32 fails { CErr } {
         c.pos += 1
         let ty: u32 = 0
         let own: u64 = 0
+        // The operand of a `sizeof` expression is not evaluated, unless its type is a variable length array type (C11 6.5.3.4p2).
+        let operand: u32 = 0
         if c.paren_type() {
             let start = c.pos
             c.pos += 1
+            let mark = c.vla_code.len()
             ty = c.type_name()?
+            // The size of a pointer does not depend on the array it points to, so the bounds in that array are not
+            // evaluated, as GCC and Clang do. A variable array type itself is still evaluated.
+            if c.ty(ty).k is .Ptr { c.vla_code.truncate(mark) }
             c.want(P_RPAREN)?
-            if c.is(P_LBRACE) { c.pos = start; let e = c.unary()?; ty = c.at(e).ty }
+            if c.is(P_LBRACE) { c.pos = start; let e = c.unary()?; ty = c.at(e).ty; operand = e }
         } else {
             let e = c.unary()?
             ty = c.at(e).ty
+            operand = e
             let r = c.at(e)
             if r.k is .Var { own = c.objs[r.a.to_u64()].align }
         }
@@ -508,6 +663,8 @@ priv fn Cc.unary(mut c: Cc) -> u32 fails { CErr } {
         if !x.done { fail c.err("sizeof an incomplete type") }
         if x.k is .Void | .Func || t.id == K_ALIGNOF { return c.num(if t.id == K_SIZEOF { 1 } else { x.align }, TY_ULONG) }
         let n = c.size_node(ty)
+        // A variable-length operand is evaluated for its side effects, once, before its size is read.
+        if operand != 0 && x.vsize != 0 && t.id == K_SIZEOF { n = c.nd(Nd { k: .Comma, a: operand, b: n, ty: TY_ULONG }) }
         return c.sized(n)
     }
     c.postfix()?
@@ -534,23 +691,46 @@ priv fn Cc.member(mut c: Cc, s: u32, name: u32) -> u32 fails { CErr } {
 }
 
 priv fn Cc.postfix(mut c: Cc) -> u32 fails { CErr } {
+    let base = c.chain_enter()
+    let at = c.nest
+    let outer = c.parse_start()
     let n = c.primary()?
+    let deepest = c.depth_since(at, outer, 0)
+    if c.is(P_LBRACK) || c.is(P_LPAREN) || c.is(P_DOT) || c.is(P_ARROW) || c.is(P_INC) || c.is(P_DEC) {
+        c.set_chain(base, deepest)
+    }
     loop {
         if c.eat(P_LBRACK) {
+            // The index stands beside what is subscripted.
+            let left = c.chain_added - base
+            c.set_chain(base, 0)
+            let start = c.nest
+            let before = c.parse_start()
             let i = c.expr()?
+            let right = c.depth_since(start, before, 3)
+            c.set_chain(base, if right > left { right } else { left })
             c.want(P_RBRACK)?
+            let mark = c.nodes.len()
             let p = c.bin(.Add, n, i)?
             n = c.deref(p)?
-        } else if c.is(P_LPAREN) { n = c.call(n)? }
-        else if c.eat(P_DOT) { let m = c.name()?; n = c.member(n, m)? }
-        else if c.eat(P_ARROW) { let m = c.name()?; let d = c.deref(n)?; n = c.member(d, m)? }
+            c.chain_step(mark, n)?
+        } else if c.is(P_LPAREN) {
+            // The arguments are parsed inside the call and charge their own chains, so the call charges one level.
+            n = c.call(n)?
+            c.chain_one(n)?
+        }
+        else if c.eat(P_DOT) { let m = c.name()?; let mark = c.nodes.len(); n = c.member(n, m)?; c.chain_step(mark, n)? }
+        else if c.eat(P_ARROW) { let m = c.name()?; let mark = c.nodes.len(); let d = c.deref(n)?; n = c.member(d, m)?; c.chain_step(mark, n)? }
         else if c.is(P_INC) || c.is(P_DEC) {
             let k: N = if c.is(P_INC) { .Add } else { .Sub }
             c.pos += 1
             let one = c.num(1, TY_INT)
+            let mark = c.nodes.len()
             n = c.compound(n, k, one, true)?
+            c.chain_step(mark, n)?
         } else { break }
     }
+    c.chain_leave(base)
     n
 }
 
@@ -581,8 +761,15 @@ priv fn Cc.call(mut c: Cc, f0: u32) -> u32 fails { CErr } {
     let first: u32 = 0
     let last: u32 = 0
     let i: u32 = 0
+    let base = c.chain_added
+    let deepest: u32 = 0
     while !c.is(P_RPAREN) {
+        c.set_chain(base, 0)
+        let start = c.nest
+        let before = c.parse_start()
         let a0 = c.assign_expr()?
+        let d = c.depth_since(start, before, 3)
+        if d > deepest { deepest = d }
         let a = c.rv(a0)
         if c.nty(a).opaque { fail c.err("vector types are not supported in calls") }
         if i < ft.mn {
@@ -602,6 +789,7 @@ priv fn Cc.call(mut c: Cc, f0: u32) -> u32 fails { CErr } {
         i += 1
         if !c.eat(P_COMMA) { break }
     }
+    c.set_chain(base, deepest)
     c.want(P_RPAREN)?
     if i < ft.mn { fail c.err("too few arguments in call") }
     if !c.ty(ft.base).done { fail c.err("call returns an incomplete type") }
@@ -668,6 +856,7 @@ priv fn Cc.generic(mut c: Cc) -> u32 fails { CErr } {
     let ty = c.unvol(c.at(e).ty)
     let hit: u32 = 0
     let def: u32 = 0
+    let has_def = false
     let seen: Vec<u32> = []
     while c.eat(P_COMMA) {
         let t: u32 = NOSYM
@@ -675,6 +864,10 @@ priv fn Cc.generic(mut c: Cc) -> u32 fails { CErr } {
             t = c.type_name()?
             for s in seen { if c.same(s, t) { fail c.err("two compatible types in _Generic") } }
             seen.push(t)
+        } else if has_def {
+            fail c.err("duplicate default association in _Generic")
+        } else {
+            has_def = true
         }
         c.want(P_COLON)?
         let x = c.assign_expr()?
@@ -698,6 +891,21 @@ pub fn Cc.bargs(mut c: Cc, n: u64) -> Vec<u32> fails { CErr } {
     out
 }
 
+/// Whether member `mem`, found in `ty` possibly through anonymous members, ends `ty`: no member follows it in
+/// any struct on the way. `.None` when `ty` does not hold it.
+priv fn Cc.ends(c: Cc, ty: u32, mem: u32) -> Option<bool> {
+    let t = c.ty(ty)
+    for k in t.m0..(t.m0 + t.mn) {
+        let m = c.mems[k.to_u64()]
+        let tail = t.k is .Union || k + 1 == t.m0 + t.mn
+        if k == mem { return .Some(tail) }
+        if m.name == 0 && c.ty(m.ty).is_agg() {
+            if c.ends(m.ty, mem) is .Some(inner) { return .Some(tail && inner) }
+        }
+    }
+    .None
+}
+
 priv fn Cc.builtin(mut c: Cc, nm: str) -> u32 fails { CErr } {
     c.want(P_LPAREN)?
     if nm == "__builtin_va_arg" {
@@ -714,17 +922,32 @@ priv fn Cc.builtin(mut c: Cc, nm: str) -> u32 fails { CErr } {
         let off: u64 = 0
         c.want(P_COMMA)?
         let dot = false
+        // Whether the designated object so far ends the whole one, where an array is used as a flexible one.
+        let last = true
         loop {
             if !dot || c.eat(P_DOT) {
                 let m = c.name()?
                 let .Some(f) = c.find_mem(ty, m) else { fail c.err("no such member in offsetof") }
+                if c.mems[f.mem.to_u64()].is_bf { fail c.err("cannot compute offset of a bit-field") }
+                if f.off > 0xFFFF_FFFF_FFFF_FFFF - off { fail c.err("offsetof subscript is out of range") }
                 off += f.off
+                if c.ends(ty, f.mem) != .Some(true) { last = false }
                 ty = c.mems[f.mem.to_u64()].ty
             } else if c.eat(P_LBRACK) {
+                // A subscript applies only to an array. A known length bounds the index, except in an array that ends
+                // the whole object; elsewhere one past the end is allowed only as the last step.
+                if !(c.k(ty) is .Arr) { fail c.err("offsetof subscript applies only to an array") }
+                let n = c.ty(ty).n
                 let i = c.const_int()?
                 c.want(P_RBRACK)?
+                let past = n > 0 && (i > n || (i == n && (c.is(P_DOT) || c.is(P_LBRACK))))
+                if (past && !last) || i > 0xFFFF_FFFF { fail c.err("offsetof subscript is out of range") }
+                last = false
                 ty = c.ty(ty).base
-                off += i * c.size(ty)
+                // The product must fit in u64 with the offset so far; an oversized one is refused, not trapped.
+                let sz = c.size(ty)
+                if sz != 0 && i > (0xFFFF_FFFF_FFFF_FFFF - off) / sz { fail c.err("offsetof subscript is out of range") }
+                off += i * sz
             } else { break }
             dot = true
         }
@@ -734,9 +957,15 @@ priv fn Cc.builtin(mut c: Cc, nm: str) -> u32 fails { CErr } {
     if nm == "__builtin_va_start" { let a = c.bargs(2)?; return c.nd(Nd { k: .VaStart, a: a[0], ty: TY_VOID }) }
     if nm == "__builtin_va_end" { let a = c.bargs(1)?; return c.nd(Nd { k: .VaEnd, a: a[0], ty: TY_VOID }) }
     if nm == "__builtin_va_copy" { let a = c.bargs(2)?; return c.nd(Nd { k: .VaCopy, a: a[0], b: a[1], ty: TY_VOID }) }
-    if nm == "__builtin_expect" { let a = c.bargs(2)?; return c.cast(a[0], TY_LONG) }
+    if nm == "__builtin_expect" {
+        let a = c.bargs(2)?
+        let r = c.cast(a[0], TY_LONG)
+        // The hint is nearly always a constant; one that does something is still evaluated.
+        return if c.at(a[1]).k is .Num { r } else { c.nd(Nd { k: .Comma, a: a[1], b: r, ty: TY_LONG }) }
+    }
     if nm == "__builtin_constant_p" { let a = c.bargs(1)?; return c.num(if c.at(a[0]).k is .Num | .Flt { 1 } else { 0 }, TY_INT) }
-    if nm == "__builtin_unreachable" || nm == "__builtin_trap" { let _ = c.bargs(0)?; return c.nd(Nd { k: .Trap, ty: TY_VOID }) }
+    // Both end the block; only `__builtin_trap` has to stop the program when it is reached.
+    if nm == "__builtin_unreachable" || nm == "__builtin_trap" { let _ = c.bargs(0)?; return c.nd(Nd { k: .Trap, v: one(nm == "__builtin_trap"), ty: TY_VOID }) }
     if nm == "__sync_synchronize" { let _ = c.bargs(0)?; return c.nd(Nd { k: .Fence, ty: TY_VOID }) }
     if nm == "__builtin_inf" || nm == "__builtin_huge_val" { let _ = c.bargs(0)?; return c.nd(Nd { k: .Flt, v: 0x7ff0_0000_0000_0000, ty: TY_F64 }) }
     if nm == "__builtin_inff" || nm == "__builtin_huge_valf" { let _ = c.bargs(0)?; return c.nd(Nd { k: .Flt, v: 0x7ff0_0000_0000_0000, ty: TY_F32 }) }

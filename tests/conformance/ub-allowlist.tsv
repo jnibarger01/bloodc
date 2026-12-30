@@ -1,0 +1,2 @@
+test	justification
+00144	C11 6.3.2.1p2: reads an indeterminate value of an object whose address is never taken, which is undefined behavior. This approves the class only. The proposed change to its recorded runtime value is not applied (docs/REMEDIATION-CORRECTNESS.md, row 00144).

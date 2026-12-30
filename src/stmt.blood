@@ -12,7 +12,7 @@ pub fn Cc.str_obj(mut c: Cc, id: u32) -> u32 {
     let el = c.str_ty[id.to_u64()]
     let w = c.size(el)
     let n = c.strs[id.to_u64()].len() + w
-    let ty = c.array(el, n / w)
+    let ty = c.array_raw(el, n / w)
     let k = c.nanon
     c.nanon += 1
     let sym = c.new_sym(".str.${k}", .Inline, false)
@@ -38,30 +38,36 @@ priv fn Cc.auto_init(mut c: Cc, o: u32) -> u32 fails { CErr } {
         let l = c.use_obj(o)
         return c.assign_init(l, e)?
     }
-    let its: Vec<Item> = []
+    let its = inits()
     let n = c.init(ty, 0, NOMEM, mut its)?
     if c.k(ty) is .Arr && c.ty(ty).n == OPEN {
-        ty = c.array(c.ty(ty).base, n)
+        ty = c.array(c.ty(ty).base, n)?
         c.objs[o.to_u64()].ty = ty
         c.objs[o.to_u64()].loc = c.f.slot(c.size(ty), c.ty(ty).align)
     }
+    // Only static storage can grow to hold a flexible array member's elements.
+    let room = c.size(ty)
+    for it in its.items {
+        if it.mem != NOMEM && c.mems[it.mem.to_u64()].is_bf { continue }
+        if it.off + c.item_size(it) > room { fail c.err("a flexible array member can only be initialized in static storage") }
+    }
     let v = c.use_obj(o)
-    if its.len() == 1 && its[0].nd != 0 && c.unvol(its[0].ty) == c.unvol(ty) { return c.assign_init(v, its[0].nd)? }
+    if its.items.len() == 1 && its.items[0].nd != 0 && c.unvol(its.items[0].ty) == c.unvol(ty) { return c.assign_init(v, its.items[0].nd)? }
     let first = c.items.len()
-    for i in its { c.items.push(i) }
-    c.nd(Nd { k: .InitList, a: v, v: first, w: its.len(), ty: TY_VOID })
+    for i in its.items { c.items.push(i) }
+    c.nd(Nd { k: .InitList, a: v, v: first, w: its.items.len(), ty: TY_VOID })
 }
 
 pub fn Cc.compound_literal(mut c: Cc, ty0: u32) -> u32 fails { CErr } {
     let ty = ty0
     if c.depth == 0 || c.in_static {
-        let its: Vec<Item> = []
+        let its = inits()
         let n = c.init(ty, 0, NOMEM, mut its)?
-        if c.k(ty) is .Arr && c.ty(ty).n == OPEN { ty = c.array(c.ty(ty).base, n) }
+        if c.k(ty) is .Arr && c.ty(ty).n == OPEN { ty = c.array(c.ty(ty).base, n)? }
         let k = c.nanon
         c.nanon += 1
         let sym = c.new_sym(".lit.${k}", .Internal, false)
-        c.static_data(sym, c.size(ty), c.ty(ty).align, its, false)?
+        c.static_data(sym, c.size(ty), c.ty(ty).align, its.items, false)?
         let o = c.new_obj(Obj { name: 0, ty, sym, defined: true, is_static: true })
         return c.use_obj(o)
     }
@@ -84,6 +90,8 @@ pub fn Cc.static_assert(mut c: Cc) fails { CErr } {
 /// The object with linkage named `name`, created on first sight. `label` overrides its symbol.
 priv fn Cc.linked(mut c: Cc, name: u32, ty: u32, st: Stor, label: str) -> u32 fails { CErr } {
     let is_func = c.k(ty) is .Func
+    // Before C99, `inline` meant what `gnu_inline` asks for now.
+    if c.gnu89 && st.is_inline { c.at_gnu_inline = true }
     if c.glob.lookup(name) is .Some(id) {
         let o = c.objs[id.to_u64()]
         let old = c.ty(o.ty)
@@ -93,6 +101,8 @@ priv fn Cc.linked(mut c: Cc, name: u32, ty: u32, st: Stor, label: str) -> u32 fa
         if !c.same(o.ty, ty) { fail c.err("conflicting types for '$nm'") }
         if st.is_static && c.m.syms[o.sym.to_u64()].linkage is .External { fail c.err("static declaration of '$nm' follows a non-static one") }
         if (old.k is .Arr && !old.done) || (old.k is .Func && old.noproto && !new.noproto) { c.objs[id.to_u64()].ty = ty }
+        // GNU: a declaration that is not `extern inline` makes the definition an external one.
+        if is_func && c.at_gnu_inline && st.is_inline && !st.is_extern && !st.is_static && c.m.syms[o.sym.to_u64()].linkage is .Inline { c.m.syms[o.sym.to_u64()].linkage = .External }
         if st.is_extern || !st.is_inline {
             if is_func && c.m.syms[o.sym.to_u64()].linkage is .Inline && !st.is_static && !c.at_gnu_inline { c.m.syms[o.sym.to_u64()].linkage = .External }
         }
@@ -108,6 +118,17 @@ priv fn Cc.linked(mut c: Cc, name: u32, ty: u32, st: Stor, label: str) -> u32 fa
     c.glob.insert(name, id)
     c.set_sig(id)
     id
+}
+
+/// Whether a type depends on the value of an expression. A loop: typedefs build chains of any length.
+priv fn Cc.variable(c: Cc, t0: u32) -> bool {
+    let t = t0
+    loop {
+        let x = c.ty(t)
+        if x.vsize != 0 { return true }
+        if !(x.k is .Ptr | .Arr | .Func) { return false }
+        t = x.base
+    }
 }
 
 pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
@@ -153,6 +174,10 @@ pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
         c.at_ctor = .None
         c.at_dtor = .None
         if c.at_tu { c.at_tu = false; let u = c.unvol(d.ty).to_u64(); if c.types[u].k is .Union { c.types[u].tu = true } }
+        // A jump must not enter the scope of any variably modified name, not only of an array.
+        // Arrays are added below, with their storage.
+        let array = !st.is_typedef && !st.is_static && !st.is_extern && c.ty(d.ty).vsize != 0
+        if c.depth != 0 && !array && c.variable(d.ty) && (st.is_typedef || !(c.k(d.ty) is .Func)) { c.nvla += 1; c.live_vlas.push(Scoped { id: c.nvla, arr: 0 }) }
         if st.is_typedef {
             if align != 0 { d.ty = c.make_variant(d.ty, false, false, false, align) }
             c.bind(d.name, .Typedef, d.ty, 0)
@@ -206,10 +231,10 @@ pub fn Cc.declaration(mut c: Cc) -> u32 fails { CErr } {
             if c.is(P_ASSIGN) { fail c.err("variable-length array has an initializer") }
             if align > 16 { fail c.err("over-aligned variable-length array is not supported") }
             // The object's slot holds the address of storage allocated here.
-            let o = c.new_obj(Obj { name: d.name, ty: d.ty, sym: NOSYM, loc: c.f.slot(8, 8), defined: true, vla: true })
-            c.bind(d.name, .Obj, o, 0)
+            let o = c.new_obj(Obj { name: d.name, ty: d.ty, sym: NOSYM, loc: c.f.slot(8, 8), defined: true, vla: true, sp: c.f.slot(8, 8) })
             c.nvla += 1
-            c.live_vlas.push(c.nvla)
+            c.live_vlas.push(Scoped { id: c.nvla, arr: o.to_u64() + 1 })
+            c.bind(d.name, .Obj, o, 0)
             let n = c.size_node(d.ty)
             let mk = c.nd(Nd { k: .VlaNew, a: n, b: o, ty: TY_VOID })
             let s = c.nd(Nd { k: .SExpr, a: mk })
@@ -240,29 +265,32 @@ priv fn Cc.place(mut c: Cc, o: u32, keep: bool, section: str, vis: bcir.Vis) {
 }
 
 priv fn Cc.define_static(mut c: Cc, o: u32) fails { CErr } {
-    let its: Vec<Item> = []
+    let its = inits()
     let i = o.to_u64()
     c.in_static = true
     let n = c.init(c.objs[i].ty, 0, NOMEM, mut its)?
     c.in_static = false
-    if c.k(c.objs[i].ty) is .Arr && !c.ty(c.objs[i].ty).done { let e = c.ty(c.objs[i].ty).base; c.objs[i].ty = c.array(e, n) }
+    if c.k(c.objs[i].ty) is .Arr && !c.ty(c.objs[i].ty).done { let e = c.ty(c.objs[i].ty).base; c.objs[i].ty = c.array(e, n)? }
     let t = c.ty(c.objs[i].ty)
     c.objs[i].defined = true
-    c.static_data(c.objs[i].sym, t.size, if c.objs[i].align > t.align { c.objs[i].align } else { t.align }, its, false)?
+    c.static_data(c.objs[i].sym, t.size, if c.objs[i].align > t.align { c.objs[i].align } else { t.align }, its.items, false)?
 }
 priv fn Cc.zero_static(mut c: Cc, o: u32) fails { CErr } {
     let i = o.to_u64()
-    if c.k(c.objs[i].ty) is .Arr && !c.ty(c.objs[i].ty).done { let e = c.ty(c.objs[i].ty).base; c.objs[i].ty = c.array(e, 1) }
+    if c.k(c.objs[i].ty) is .Arr && !c.ty(c.objs[i].ty).done { let e = c.ty(c.objs[i].ty).base; c.objs[i].ty = c.array(e, 1)? }
     let t = c.ty(c.objs[i].ty)
     if !t.done { fail c.err("variable has incomplete type") }
     c.objs[i].defined = true
     c.static_data(c.objs[i].sym, t.size, if c.objs[i].align > t.align { c.objs[i].align } else { t.align }, [], false)?
 }
 
+/// The first array that leaving the scope from `from` on releases, as its object plus one. What was
+/// allocated after it goes with it.
+priv fn first_array(live: Vec<Scoped>, from: u64) -> u64 { for i in from..live.len() { if live[i].arr != 0 { return live[i].arr } }; 0 }
+
 pub fn Cc.block(mut c: Cc) -> u32 fails { CErr } {
     c.want(P_LBRACE)?
     c.enter()
-    let nvla = c.nvla
     let live = c.live_vlas.len()
     let first: u32 = 0
     let last: u32 = 0
@@ -275,10 +303,14 @@ pub fn Cc.block(mut c: Cc) -> u32 fails { CErr } {
         last = s
     }
     c.leave()
-    // `v` marks a scope that allocates, so its storage can be released at the end.
+    // Whoever reaches the end has passed every declaration, because no jump enters their scope.
+    let v = first_array(c.live_vlas, live)
     c.live_vlas.truncate(live)
-    c.nd(Nd { k: .SBlock, a: first, v: if c.nvla != nvla { 1 } else { 0 } })
+    c.nd(Nd { k: .SBlock, a: first, v })
 }
+
+/// `break` and `continue` in what follows leave the scopes opened from here on.
+priv fn Cc.in_loop(mut c: Cc) { c.brk_live = c.live_vlas.len(); c.cont_live = c.live_vlas.len() }
 
 priv fn Cc.paren_cond(mut c: Cc) -> u32 fails { CErr } {
     c.want(P_LPAREN)?
@@ -297,13 +329,57 @@ priv fn Cc.attr_stmt(mut c: Cc) -> bool fails { CErr } {
     false
 }
 
+/// A `case` value as the controlling type holds it, and the half above 64 bits. Values are held in 64 bits, so a
+/// 128-bit switch has to be told which of them are negative.
+priv fn Cc.case_value(mut c: Cc, ct: Ty) -> (u64, u64) fails { CErr } {
+    let n = c.cond()?
+    let v = norm(c.int_value(n)?, ct)
+    let top: u64 = if ct.size == 16 && c.nty(n).signed && v.cast_signed() < 0 { std.u64.MAX } else { 0 }
+    (v, top)
+}
+
+/// Reads one `case` or `default` label, up to its colon, and links it into the innermost switch.
+priv fn Cc.case_label(mut c: Cc) -> u32 fails { CErr } {
+    let t = c.tk()
+    c.pos += 1
+    if c.switches.len() == 0 { fail c.err("case label outside switch") }
+    let sw = c.switches[c.switches.len() - 1].to_u64()
+    let ct = c.nty(c.nodes[sw].a)
+    if c.live_vlas.len() != c.nodes[sw].w { fail c.err("a case label is in the scope of a variably modified name that the switch is not in") }
+    let lo: u64 = 0
+    let hi: u64 = 0
+    let negative: u32 = 0
+    if t.id == K_CASE {
+        let (v, top) = c.case_value(ct)?
+        lo = v
+        hi = v
+        let hi_top = top
+        if c.eat(P_ELLIPSIS) { let (v2, top2) = c.case_value(ct)?; hi = v2; hi_top = top2 }
+        if top != 0 { negative = 1 }
+        // In 128 bits both halves say whether the range runs upward; in fewer, the wrapped difference does.
+        let borrow: u64 = if hi < lo { 1 } else { 0 }
+        let beyond = ct.size == 16 && hi_top.wrapping_sub(top).wrapping_sub(borrow) != 0
+        if beyond || hi.wrapping_sub(lo) > 1024 { fail c.err("case range is empty or too large") }
+    }
+    c.want(P_COLON)?
+    let k = c.nd(Nd { k: .SCase, v: lo, w: hi, d: negative })
+    if t.id == K_CASE { c.nodes[k.to_u64()].c = c.nodes[sw].c; c.nodes[sw].c = k }
+    else { if c.nodes[sw].d != 0 { fail c.err("two default labels in one switch") }; c.nodes[sw].d = k }
+    k
+}
+
 priv fn Cc.stmt(mut c: Cc) -> u32 fails { CErr } {
-    let nvla = c.nvla
+    if c.nest >= NEST_LIMIT { fail c.err("statement is nested too deeply") }
+    c.down(1)
     let live = c.live_vlas.len()
+    let (brk, cont) = (c.brk_live, c.cont_live)
     let n = c.stmt_body()?
+    c.nest -= 1
+    c.brk_live = brk
+    c.cont_live = cont
     if c.vla_code.len() != 0 { fail c.err("variably-modified type is not supported here") }
-    if c.at(n).k is .SFor | .SDo { c.live_vlas.truncate(live) }
-    if c.nvla != nvla && c.at(n).k is .SFor | .SDo { c.nodes[n.to_u64()].v = 1 }
+    // Only the first part of a `for` can have declared something here.
+    if c.at(n).k is .SFor { let v = first_array(c.live_vlas, live); c.nodes[n.to_u64()].v = v; c.live_vlas.truncate(live) }
     n
 }
 priv fn Cc.stmt_body(mut c: Cc) -> u32 fails { CErr } {
@@ -325,8 +401,9 @@ priv fn Cc.stmt_body(mut c: Cc) -> u32 fails { CErr } {
         let b: u32 = if c.eat(K_ELSE) { c.stmt()? } else { 0 }
         return c.nd(Nd { k: .SIf, a: q, b: a, c: b })
     }
-    if c.eat(K_WHILE) { let q = c.paren_cond()?; let s = c.stmt()?; return c.nd(Nd { k: .SFor, b: q, d: s }) }
+    if c.eat(K_WHILE) { let q = c.paren_cond()?; c.in_loop(); let s = c.stmt()?; return c.nd(Nd { k: .SFor, b: q, d: s }) }
     if c.eat(K_DO) {
+        c.in_loop()
         let s = c.stmt()?
         c.want(K_WHILE)?
         let q = c.paren_cond()?
@@ -344,6 +421,7 @@ priv fn Cc.stmt_body(mut c: Cc) -> u32 fails { CErr } {
         let n: u32 = 0
         if !c.is(P_RPAREN) { n = c.expr()? }
         c.want(P_RPAREN)?
+        c.in_loop()
         let s = c.stmt()?
         c.leave()
         return c.nd(Nd { k: .SFor, a: i, b: q, c: n, d: s })
@@ -355,41 +433,35 @@ priv fn Cc.stmt_body(mut c: Cc) -> u32 fails { CErr } {
         let sw = c.nd(Nd { k: .SSwitch, a: q })
         c.switches.push(sw)
         c.nodes[sw.to_u64()].w = c.live_vlas.len()
+        c.brk_live = c.live_vlas.len()
         let s = c.stmt()?
         c.nodes[sw.to_u64()].b = s
         c.switches.truncate(c.switches.len() - 1)
         return sw
     }
     if t.id == K_CASE || t.id == K_DEFAULT {
-        c.pos += 1
-        if c.switches.len() == 0 { fail c.err("case label outside switch") }
-        let sw = c.switches[c.switches.len() - 1].to_u64()
-        let ct = c.nty(c.nodes[sw].a)
-        if c.live_vlas.len() != c.nodes[sw].w { fail c.err("a case label is in the scope of a variable-length array that the switch is not in") }
-        let lo: u64 = 0
-        let hi: u64 = 0
-        if t.id == K_CASE {
-            lo = norm(c.const_int()?, ct)
-            hi = lo
-            if c.eat(P_ELLIPSIS) { hi = norm(c.const_int()?, ct) }
-            if hi.wrapping_sub(lo) > 1024 { fail c.err("case range is empty or too large") }
+        // Consecutive labels are read in a loop. Reading each as the statement of the one before would spend one
+        // nesting unit per label, and C11 (5.2.4.1) requires 1023 labels in a switch.
+        let head = c.case_label()?
+        let tail = head
+        while c.tk().k is .Punct && (c.tk().id == K_CASE || c.tk().id == K_DEFAULT) {
+            let k = c.case_label()?
+            c.nodes[tail.to_u64()].a = k
+            tail = k
         }
-        c.want(P_COLON)?
-        let k = c.nd(Nd { k: .SCase, v: lo, w: hi })
-        if t.id == K_CASE { c.nodes[k.to_u64()].c = c.nodes[sw].c; c.nodes[sw].c = k }
-        else { if c.nodes[sw].d != 0 { fail c.err("two default labels in one switch") }; c.nodes[sw].d = k }
         let s = if c.is(P_RBRACE) { 0 } else { c.stmt()? }
-        c.nodes[k.to_u64()].a = s
-        return k
+        c.nodes[tail.to_u64()].a = s
+        return head
     }
-    if c.eat(K_BREAK) { c.want(P_SEMI)?; return c.nd(Nd { k: .SBreak }) }
-    if c.eat(K_CONTINUE) { c.want(P_SEMI)?; return c.nd(Nd { k: .SContinue }) }
+    if c.eat(K_BREAK) { c.want(P_SEMI)?; return c.nd(Nd { k: .SBreak, v: first_array(c.live_vlas, c.brk_live) }) }
+    if c.eat(K_CONTINUE) { c.want(P_SEMI)?; return c.nd(Nd { k: .SContinue, v: first_array(c.live_vlas, c.cont_live) }) }
     if c.eat(K_GOTO) {
         if c.is(P_STAR) { fail c.err("computed goto is not supported") }
         let n = c.name()?
         c.want(P_SEMI)?
-        c.jumps.push(Jump { name: n, def: false, line: t.line, live: c.live_vlas.clone() })
-        return c.nd(Nd { k: .SGoto, d: n, line: t.line })
+        let g = c.nd(Nd { k: .SGoto, d: n, line: t.line })
+        c.jumps.push(Jump { name: n, def: false, line: t.line, live: c.live_vlas.clone(), node: g })
+        return g
     }
     if c.eat(K_RETURN) {
         let e: u32 = 0
@@ -448,14 +520,15 @@ priv fn Cc.function(mut c: Cc, o: u32, ty: u32) fails { CErr } {
     c.live_vlas = []
     c.jumps = []
     let b = c.block()?
-    // A jump may leave the scope of a variable-length array but not enter it.
+    // A jump may leave the scope of a variably modified name but not enter it.
     for g in c.jumps {
         if g.def { continue }
         for l in c.jumps {
             if !l.def || l.name != g.name { continue }
             let ok = l.live.len() <= g.live.len()
-            for i in 0..l.live.len() { if ok && l.live[i] != g.live[i] { ok = false } }
-            if !ok { let nm = c.names[g.name.to_u64()].clone(); fail CErr { line: g.line, msg: "goto '$nm' jumps into the scope of a variable-length array" } }
+            for i in 0..l.live.len() { if ok && l.live[i].id != g.live[i].id { ok = false } }
+            if !ok { let nm = c.names[g.name.to_u64()].clone(); fail CErr { line: g.line, msg: "goto '$nm' jumps into the scope of a variably modified name" } }
+            c.nodes[g.node.to_u64()].v = first_array(g.live, l.live.len())
         }
     }
     c.leave()

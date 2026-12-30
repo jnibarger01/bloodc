@@ -63,3 +63,10 @@ Nothing below blocks the default build.
 
 Not covered by the gate: `_decimal`, `_tkinter` and `_zstd`, whose libraries are not installed. The
 Clang build lacks the same three.
+
+## A test that depends on the machine
+
+`test_socket`'s `RDSTest.testPeek` sends one datagram over the kernel's RDS sockets and closes the sender at once. The
+first datagram of a new network namespace can be lost that way, and the test then waits until its timeout. This happens
+without BloodC: the system Python lost it in 23 to 33 of 60 fresh namespaces on Linux 7.4 with one or two
+CPUs, and in none of 60 when the sender stayed open. `tests/cpython.sh` sends one datagram before it tests either build.

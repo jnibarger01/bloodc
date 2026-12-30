@@ -20,10 +20,14 @@ pub enum K { Void, Bool, Int, F32, F64, F80, Ptr, Arr, Func, Struct, Union }
 pub struct Ty {
     k: K, size: u64, align: u64, signed: bool = false, rank: u8 = 0, base: u32 = 0, n: u64 = 0,
     m0: u32 = 0, mn: u32 = 0, variadic: bool = false, noproto: bool = false, done: bool = true, variant: bool = false, vol: bool = false, cst: bool = false, atm: bool = false, al: u64 = 0, orig: u32 = 0, opaque: bool = false, tu: bool = false,
+    /// Whether an element or member, at any depth, is `volatile`.
+    hv: bool = false,
     /// Object holding the byte size of a variable-length array, plus one.
     vsize: u32 = 0,
     /// For a function type: the `vsets` entry that sizes its variably-modified parameters.
     vset: u32 = 0, tag: u32 = 0,
+    /// How many pointer, array and function derivations lead to this type from one that has none.
+    deep: u32 = 0,
 }
 @derive(Copy)
 /// A bit-field starts `bit` bits into the unit at `off`. One in a packed struct may straddle units, so
@@ -59,7 +63,7 @@ pub struct Bind { name: u32, k: BK, id: u32, v: u64, prev: u32, depth: u32, is_t
 
 /// A declared object or function. `sym` is its BCIR symbol, or `NOSYM` for automatic variables.
 @derive(Copy)
-pub struct Obj { name: u32, ty: u32, sym: u32, loc: bcir.Opd = .None, defined: bool = false, tentative: bool = false, is_static: bool = false, align: u64 = 0, vla: bool = false }
+pub struct Obj { name: u32, ty: u32, sym: u32, loc: bcir.Opd = .None, defined: bool = false, tentative: bool = false, is_static: bool = false, align: u64 = 0, vla: bool = false, sp: bcir.Opd = .None }
 pub const NOSYM: u32 = 0xffff_ffff
 
 @derive(Copy, Eq)
@@ -93,7 +97,11 @@ pub fn vis_of(v: u64) -> bcir.Vis { match v { 1 => .Default, 2 => .Hidden, 3 => 
 /// A diagnostic that does not stop the compilation. `kind` is the name `-Wno-...` and `-Werror=...` use.
 pub struct Warn { line: u32, kind: str, msg: str }
 /// A label (`def`) or a jump to one, with the variable-length arrays in scope there.
-pub struct Jump { name: u32, def: bool, line: u32, live: Vec<u32> }
+pub struct Jump { name: u32, def: bool, line: u32, live: Vec<Scoped>, node: u32 = 0 }
+/// A variably modified name in scope. `arr` is its object plus one if it is an array, which has storage
+/// to release, and 0 otherwise.
+@derive(Copy)
+pub struct Scoped { id: u32, arr: u64 }
 /// A pragma's effect from token `at` until the next entry.
 @derive(Copy)
 pub struct Pragma { at: u64, v: u64 }
@@ -102,8 +110,14 @@ pub struct Cc {
     types: Vec<Ty>, mems: Vec<Mem>, prms: Vec<Prm>, ptrs: Map<u32, u32>, vols: Map<u32, u32>,
     binds: Vec<Bind>, head: Vec<u32>, tags: Vec<u32>, depth: u32, objs: Vec<Obj>, tentative: Vec<u32>,
     nodes: Vec<Nd>, items: Vec<Item>, pending: u32,
+    // Chain units added to Cc.nest by the operator chains being parsed (see Cc.chain_leave).
+    chain_added: u32,
+    // Whether the last declaration specifiers had a struct or union body without a tag, which alone makes a member anonymous.
+    untagged: bool,
+    // What this translation unit has used of MAX_STATIC_DATA (stored and cleared) and MAX_RANGE_ITEMS.
+    static_bytes: u64 = 0, range_items: u64 = 0, cleared: u64 = 0,
     m: bcir.Module, f: bcir.Func, ret_ty: u32, sret: bcir.Opd, brk: u32, cont: u32, labels: Vec<Label>, switches: Vec<u32>,
-    glob: Map<u32, u32>, param_loc: Vec<bcir.Opd>, old: bcir.Opd, va_list: u32, fname: u32, nanon: u32, at_packed: bool, at_align: u64, at_mode: u64, at_weak: bool, at_vis: bcir.Vis, packs: Vec<Pragma>, viss: Vec<Pragma>, pack_stack: Vec<(str, u64)>, vis_stack: Vec<u64>, weaks: Vec<str>, at_vector: u64, at_tu: bool, at_ms: bool, at_gnu_inline: bool, at_ctor: Option<u64>, at_dtor: Option<u64>, in_params: bool, in_struct: bool, at_keep: bool, at_section: str, param_arr: bool, arr_vol: bool, arr_cst: bool, in_static: bool, vla_code: Vec<u32>, vsets: Vec<Vec<u32>>, nvla: u32, asms: Vec<AsmSrc>, at_noreturn: bool, warnings: Vec<Warn>, live_vlas: Vec<u32>, jumps: Vec<Jump>, sys: Vec<bool>,
+    glob: Map<u32, u32>, param_loc: Vec<bcir.Opd>, old: bcir.Opd, va_list: u32, fname: u32, nanon: u32, at_packed: bool, at_align: u64, at_mode: u64, at_weak: bool, at_vis: bcir.Vis, packs: Vec<Pragma>, viss: Vec<Pragma>, pack_stack: Vec<(str, u64)>, vis_stack: Vec<u64>, weaks: Vec<str>, at_vector: u64, at_tu: bool, at_ms: bool, at_gnu_inline: bool, at_ctor: Option<u64>, at_dtor: Option<u64>, in_params: bool, in_struct: bool, at_keep: bool, at_section: str, param_arr: bool, arr_vol: bool, arr_cst: bool, in_static: bool, vla_code: Vec<u32>, nest: u32, peak: u32, vsets: Vec<Vec<u32>>, nvla: u32, asms: Vec<AsmSrc>, at_noreturn: bool, warnings: Vec<Warn>, gnu89: bool, live_vlas: Vec<Scoped>, brk_live: u64, cont_live: u64, jumps: Vec<Jump>, sys: Vec<bool>,
 }
 
 priv fn int_ty(size: u64, signed: bool, rank: u8) -> Ty { Ty { k: .Int, size, align: size, signed, rank } }
@@ -117,9 +131,9 @@ pub fn Cc.new() -> Cc {
     ]
     let c = Cc {
         files: ["<input>"], toks: [], pos: 0, names: [], ids: Map.new(), strs: [], str_ty: [], types, mems: [], prms: [], ptrs: Map.new(), vols: Map.new(),
-        binds: [], head: [], tags: [], depth: 0, objs: [], tentative: [], nodes: [], items: [], pending: 0,
+        binds: [], head: [], tags: [], depth: 0, objs: [], tentative: [], nodes: [], items: [], pending: 0, chain_added: 0, untagged: false,
         m: bcir.Module.new(), f: bcir.Func.new(0, [], .Void, false), ret_ty: 0, sret: .None, brk: 0, cont: 0, labels: [], switches: [],
-        glob: Map.new(), param_loc: [], old: .None, va_list: 0, fname: 0, nanon: 0, at_packed: false, at_align: 0, at_mode: 0, at_weak: false, at_vis: .Unset, packs: [], viss: [], pack_stack: [], vis_stack: [], weaks: [], at_vector: 0, at_tu: false, at_ms: false, at_gnu_inline: false, at_ctor: .None, at_dtor: .None, in_params: false, in_struct: false, at_keep: false, at_section: "", param_arr: false, arr_vol: false, arr_cst: false, in_static: false, vla_code: [], vsets: [[]], nvla: 0, asms: [], at_noreturn: false, warnings: [], live_vlas: [], jumps: [], sys: [false],
+        glob: Map.new(), param_loc: [], old: .None, va_list: 0, fname: 0, nanon: 0, at_packed: false, at_align: 0, at_mode: 0, at_weak: false, at_vis: .Unset, packs: [], viss: [], pack_stack: [], vis_stack: [], weaks: [], at_vector: 0, at_tu: false, at_ms: false, at_gnu_inline: false, at_ctor: .None, at_dtor: .None, in_params: false, in_struct: false, at_keep: false, at_section: "", param_arr: false, arr_vol: false, arr_cst: false, in_static: false, vla_code: [], nest: 0, peak: 0, vsets: [[]], nvla: 0, asms: [], at_noreturn: false, warnings: [], gnu89: false, live_vlas: [], brk_live: 0, cont_live: 0, jumps: [], sys: [false],
     }
     for s in FIXED { let _ = c.intern(s) }
     c.binds.push(Bind { name: 0, k: .Typedef, id: 0, v: 0, prev: 0, depth: 0, is_tag: false })
@@ -143,6 +157,24 @@ pub fn Cc.warn(mut c: Cc, kind: str, msg: str) {
     if c.sys[(line >> 20).to_u64()] { return }
     c.warnings.push(Warn { line, kind: kind.clone(), msg: msg.clone() })
 }
+/// How deeply expressions, statements and declarators may nest before the compiler stops with a diagnostic, rather
+/// than exhausting the stack. A parenthesis costs three units (assignment, cast and unary levels are each entered),
+/// other nesting one unit. C11 requires at least 63 levels; this accepts at least 256 levels of parentheses. clang's own limit
+/// is higher (2048).
+// One budget for all nesting, in units of about 5 KB of native stack. A statement, declarator or cast level
+// costs 1. A parenthesis costs 3 and a unary operator 2. An operator-chain node costs 2 (lowering uses about 10 KB
+// per tree level). A subscript level costs about 8. A compound assignment level costs 5. Nested levels of every kind share this budget, so their stack costs add to one bounded total.
+pub const NEST_LIMIT: u32 = 780
+/// The most pointer, array and function derivations a declared type may stack, typedefs included. C11 asks for 12.
+/// Each costs a few hundred bytes of stack in the functions that walk types.
+pub const TYPE_LIMIT: u32 = 2048
+
+/// Spends `n` units of the nesting budget and keeps the high-water mark that `Cc.depth_since` reads.
+pub fn Cc.down(mut c: Cc, n: u32) {
+    c.nest += n
+    if c.nest > c.peak { c.peak = c.nest }
+}
+
 pub fn Cc.err(c: Cc, m: str) -> CErr { CErr { line: c.toks[c.pos].line, msg: m.clone() } }
 
 /// `struct { unsigned gp, fp; void *overflow, *save; }[1]`
@@ -153,7 +185,10 @@ priv fn Cc.make_va_list(mut c: Cc) -> u32 {
     for m in [Mem { name: 0, ty: TY_UINT, off: 0 }, Mem { name: 0, ty: TY_UINT, off: 4 }, Mem { name: 0, ty: p, off: 8 }, Mem { name: 0, ty: p, off: 16 }] { c.mems.push(m) }
     c.types.push(Ty { k: .Struct, size: 24, align: 8, m0, mn: 4 })
     let _ = s
-    c.array((c.types.len() - 1).to_u32(), 1)
+    // A fixed 24-byte array of the structure just added: it cannot exceed MAX_OBJECT, so it is built directly.
+    let sb = (c.types.len() - 1).to_u32()
+    c.types.push(Ty { k: .Arr, size: 24, align: 8, base: sb, n: 1, done: true })
+    (c.types.len() - 1).to_u32()
 }
 
 /// The type `id`. A variant reads its layout from the original, which may have been completed
@@ -173,12 +208,14 @@ pub fn Cc.ty(c: Cc, id: u32) -> Ty {
 }
 pub fn Cc.k(c: Cc, id: u32) -> K { c.types[id.to_u64()].k }
 pub fn Cc.size(c: Cc, id: u32) -> u64 { c.ty(id).size }
+/// Whether copying a `ty` accesses `volatile` storage, so that the copy may not be dropped or merged.
+pub fn Cc.has_vol(c: Cc, ty: u32) -> bool { let t = c.ty(ty); t.vol || t.hv }
 /// `id` without qualifiers or an `aligned` override.
 pub fn Cc.unvol(c: Cc, id: u32) -> u32 { let t = c.types[id.to_u64()]; if t.variant { t.orig } else { id } }
 
 pub fn Cc.ptr(mut c: Cc, base: u32) -> u32 {
     if c.ptrs.get_view(base) is .Some(p) { return p.to_owned() }
-    c.types.push(Ty { k: .Ptr, size: 8, align: 8, base })
+    c.types.push(Ty { k: .Ptr, size: 8, align: 8, base, deep: c.ty(base).deep + 1 })
     let id = (c.types.len() - 1).to_u32()
     c.ptrs.insert(base, id)
     id
@@ -192,7 +229,8 @@ pub fn Cc.make_variant(mut c: Cc, id: u32, vol: bool, cst: bool, atm: bool, al: 
     if t.k is .Arr && al == 0 {
         let b = c.make_variant(t.base, vol, cst, atm, 0)
         t.base = b
-        if t.vsize == 0 { return c.array(b, t.n) }
+        t.hv = t.hv || vol
+        if t.vsize == 0 { return c.array_raw(b, t.n) }
         c.types.push(t)
         return (c.types.len() - 1).to_u32()
     }
@@ -211,18 +249,25 @@ pub fn Cc.make_variant(mut c: Cc, id: u32, vol: bool, cst: bool, atm: bool, al: 
 }
 /// Whether two types are the same, qualifiers included.
 pub fn Cc.same(c: Cc, a: u32, b: u32) -> bool {
+    let seen: Set<u64> = Set.new()
+    c.same_in(a, b, mut seen)
+}
+/// `seen` holds the pairs of function types already compared. Any difference ends the whole comparison, so a pair met
+/// again needs no second look: without it, typedefs that name each other twice cost exponential time.
+priv fn Cc.same_in(c: Cc, a: u32, b: u32, mut seen: Set<u64>) -> bool {
     if a == b { return true }
     let x = c.ty(a)
     let y = c.ty(b)
     if !(x.k == y.k) || x.vol != y.vol || x.cst != y.cst || x.atm != y.atm { return false }
     match x.k {
-        .Ptr => c.same(x.base, y.base)
-        .Arr => (x.n == y.n || x.n == OPEN || y.n == OPEN) && c.same(x.base, y.base)
+        .Ptr => c.same_in(x.base, y.base, mut seen)
+        .Arr => (x.n == y.n || x.n == OPEN || y.n == OPEN) && c.same_in(x.base, y.base, mut seen)
         .Func => {
-            if !c.same(x.base, y.base) || x.variadic != y.variadic { return false }
+            if !seen.insert(a.to_u64() * 0x1_0000_0000 + b.to_u64()) { return true }
+            if !c.same_in(x.base, y.base, mut seen) || x.variadic != y.variadic { return false }
             if x.noproto || y.noproto { return true }
             if x.mn != y.mn { return false }
-            for i in 0..x.mn { if !c.same(c.unvol(c.prms[(x.m0 + i).to_u64()].ty), c.unvol(c.prms[(y.m0 + i).to_u64()].ty)) { return false } }
+            for i in 0..x.mn { if !c.same_in(c.unvol(c.prms[(x.m0 + i).to_u64()].ty), c.unvol(c.prms[(y.m0 + i).to_u64()].ty), mut seen) { return false } }
             true
         }
         _ => c.unvol(a) == c.unvol(b)
@@ -230,16 +275,35 @@ pub fn Cc.same(c: Cc, a: u32, b: u32) -> bool {
 }
 /// An array whose size is known only at run time; `size` is the object that holds it.
 pub fn Cc.vla(mut c: Cc, base: u32, size: u32) -> u32 {
-    c.types.push(Ty { k: .Arr, size: 0, align: c.ty(base).align, base, n: OPEN, vsize: size + 1 })
+    c.types.push(Ty { k: .Arr, size: 0, align: c.ty(base).align, base, n: OPEN, vsize: size + 1, deep: c.ty(base).deep + 1, hv: c.has_vol(base) })
     (c.types.len() - 1).to_u32()
 }
-/// An array of `n` elements; `OPEN` elements means the bound is not known yet.
-pub fn Cc.array(mut c: Cc, base: u32, n: u64) -> u32 {
+/// An array of `n` elements; `OPEN` elements means the bound is not known yet. A size over MAX_OBJECT is refused,
+/// so no size, and no sum of sizes, can overflow u64.
+pub fn Cc.array(mut c: Cc, base: u32, n: u64) -> u32 fails { CErr } {
     let b = c.ty(base)
-    c.types.push(Ty { k: .Arr, size: if n == OPEN { 0 } else { b.size * n }, align: b.align, base, n, done: n != OPEN })
+    if n != OPEN && b.size != 0 && n > MAX_OBJECT / b.size { fail c.err("array is too large") }
+    c.types.push(Ty { k: .Arr, size: if n == OPEN { 0 } else { b.size * n }, align: b.align, base, n, done: n != OPEN, deep: b.deep + 1, hv: b.vol || b.hv })
+    (c.types.len() - 1).to_u32()
+}
+/// `c.array` without the size check, for a type whose size is already known to be within MAX_OBJECT (a copy of one,
+/// or an element of a string literal). The caller must uphold that.
+pub fn Cc.array_raw(mut c: Cc, base: u32, n: u64) -> u32 {
+    let b = c.ty(base)
+    c.types.push(Ty { k: .Arr, size: if n == OPEN { 0 } else { b.size * n }, align: b.align, base, n, done: n != OPEN, deep: b.deep + 1, hv: b.vol || b.hv })
     (c.types.len() - 1).to_u32()
 }
 pub const OPEN: u64 = 0xffff_ffff_ffff_ffff
+/// The largest object the compiler lays out (2^32 bytes). Static data is allocated in full, so a larger object would
+/// exhaust the arena; a larger object is refused with a diagnostic. Every size and sum stays far below u64 range.
+pub const MAX_OBJECT: u64 = 0x1_0000_0000
+/// The most static data with a nonzero value in one translation unit (256 MiB). The compiler holds each byte of it
+/// several times over; all-zero objects are not held and do not count.
+pub const MAX_STATIC_DATA: u64 = 0x1000_0000
+/// The most values range designators may add in one translation unit: one unit each in static storage, and
+/// AUTO_ITEM_COST units in automatic storage, where every value becomes instructions.
+pub const MAX_RANGE_ITEMS: u64 = 0x400_0000
+pub const AUTO_ITEM_COST: u64 = 64
 
 pub fn Ty.is_int(t: Ty) -> bool { t.k is .Int | .Bool }
 pub fn Ty.is_flt(t: Ty) -> bool { t.k is .F32 | .F64 | .F80 }

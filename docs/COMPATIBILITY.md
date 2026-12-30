@@ -1,7 +1,7 @@
 # Compatibility
 
 BloodC makes no claim of conformance to any C standard. It accepts C11 with GNU extensions by
-default (`-std=gnu11`), and `-std=` only affects the preprocessor. This page says what has been
+default (`-std=gnu11`). `-std=` only affects the preprocessor, and what `inline` means before C99. This page says what has been
 shown to work and what is known not to.
 
 ## Platforms
@@ -22,7 +22,7 @@ shown to work and what is known not to.
 | `_Thread_local` | Works |
 | `_Atomic`, `<stdatomic.h>`, `__atomic_*`, `__sync_*` | Works for integers and pointers up to 8 bytes. Floats load and store only. Larger types are refused |
 | Wide, `u8`, `u` and `U` literals | Works |
-| `long double` | x87. Hexadecimal `long double` literals are refused |
+| `long double` | x87. Hexadecimal `long double` literals are refused, and so is a `long double` constant as the initializer of a static `double`, `float` or integer |
 | Bit-fields | Works, including `ms_struct`. Also in packed and `#pragma pack` structs. Refused when over-aligned, on a typedef with changed alignment, or where GCC and Clang disagree about `ms_struct` with packing and BloodC could match neither |
 | `_Complex` | Refused |
 | K&R function definitions | Refused |
@@ -35,8 +35,9 @@ BloodC warns about implicit conversions between incompatible pointers, or that d
 `volatile`; about mixing pointers and integers; about comparing or choosing between distinct pointer
 types; and about returning a value from a `void` function. It warns on the same lines as Clang 18 in
 `tests/c/diag` and nowhere in the C files of SQLite and CPython. Conflicting redeclarations, and
-jumps into the scope of a variable-length array, are errors. `-w`, `-Werror`, `-Werror=NAME` and
-`-Wno-NAME` work for these warnings.
+jumps into the scope of a variably modified name, are errors. `-w`, `-Werror`, `-Wno-error`, `-WNAME`,
+`-Wno-NAME`, `-Werror=NAME` and `-Wno-error=NAME` work for these warnings, in any order, and for
+`#warning` (`cpp`) and redefined macros (`macro-redefined`).
 
 ## Preprocessor
 
@@ -75,8 +76,8 @@ profilers and backtraces can walk the stack. Line tables are roadmap 3.
 
 | Feature | Status |
 |---|---|
-| Statement expressions, `typeof`, `?:` with an omitted middle, case ranges, zero-length arrays | Works |
-| `__int128`, including `va_arg` | Works |
+| Statement expressions, `typeof`, `?:` with an omitted middle, case ranges, zero-length arrays | Works; a case range that is empty or spans more than 1025 values is refused |
+| `__int128`, including `va_arg` | Works; arithmetic in a static initializer or constant expression is refused |
 | Inline assembly | Works with common x86 constraints. `asm goto` and register variables are refused |
 | `packed`, `aligned`, `section`, `weak`, `visibility`, `constructor`, `destructor`, `mode`, `transparent_union`, `gnu_inline` | Works |
 | `cleanup`, `alias`, `ifunc`, `vector_size` arithmetic, any attribute not on the allowlist | Refused |
@@ -117,6 +118,9 @@ This suite is small and does not test diagnostics. It is evidence that common co
 evidence of conformance.
 
 ## Known differences between Clang and GCC
+
+A structure with a flexible array member, passed or returned by value, goes in memory as with Clang. GCC passes a
+small one in registers, so such a call does not work across a BloodC and GCC object boundary.
 
 Both are references here. Where they disagree, BloodC follows Clang, except as noted:
 

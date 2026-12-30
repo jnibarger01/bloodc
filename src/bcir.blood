@@ -20,7 +20,7 @@ pub enum Op {
     IEq, INe, SLt, SLe, ULt, ULe, FEq, FNe, FLt, FLe
     Trunc, ZExt, SExt, FpTrunc, FpExt, FpToSi, FpToUi, SiToFp, UiToFp, PtrToInt, IntToPtr
     Call, CallHi, VaStart, VaEnd, VaCopy
-    AtomicLoad, AtomicStore, AtomicRmw, CmpXchg, Fence, BSwap, Clz, Ctz, Popcount, Alloca
+    AtomicLoad, AtomicStore, AtomicRmw, CmpXchg, Fence, Trap, BSwap, Clz, Ctz, Popcount, Alloca
     AddOvf, SubOvf, MulOvf, Asm, AsmOut, StackSave, StackRestore, FrameAddr, FltRounds
 }
 
@@ -55,7 +55,7 @@ pub enum Term { Missing, Br(u32), CondBr { c: Opd, t: u32, f: u32 }, Switch { v:
 @derive(Copy, Eq)
 pub enum Ext { None, Sign, Zero }
 @derive(Copy)
-pub struct Param { ty: Ty, ext: Ext = .None, byval: u64 = 0, align: u64 = 8, sret: bool = false }
+pub struct Param { ty: Ty, ext: Ext = .None, byval: u64 = 0, align: u64 = 8, sret: u64 = 0 }
 @derive(Copy)
 pub enum Ret { Void, One { ty: Ty, ext: Ext }, Two { a: Ty, b: Ty } }
 
@@ -66,7 +66,7 @@ pub struct Call { callee: Opd, args: Vec<Arg>, ret: Ret, variadic: bool, nfixed:
 @derive(Copy)
 pub struct Slot { size: u64, align: u64 }
 @derive(Copy)
-pub struct Case { v: u64, to: u32 }
+pub struct Case { v: u64, to: u32, negative: bool = false }
 pub struct Block { insts: Vec<Inst>, term: Term }
 
 pub struct Func {
@@ -141,8 +141,8 @@ pub fn Func.cmp(mut f: Func, op: Op, from: Ty, a: Opd, b: Opd) -> Opd { f.put(In
 pub fn Func.conv(mut f: Func, op: Op, from: Ty, to: Ty, a: Opd) -> Opd { f.put(Inst { op, ty: to, a, from }) }
 pub fn Func.load(mut f: Func, ty: Ty, p: Opd, align: u64, vol: bool) -> Opd { f.put(Inst { op: .Load, ty, a: p, align, vol }) }
 pub fn Func.store(mut f: Func, ty: Ty, p: Opd, v: Opd, align: u64, vol: bool) { let _ = f.put(Inst { op: .Store, ty, a: p, b: v, align, vol }) }
-pub fn Func.memcpy(mut f: Func, to: Opd, from: Opd, n: u64) { if n != 0 { let _ = f.put(Inst { op: .MemCpy, ty: .Void, a: to, b: from, x: n }) } }
-pub fn Func.zero(mut f: Func, to: Opd, n: u64) { if n != 0 { let _ = f.put(Inst { op: .MemZero, ty: .Void, a: to, x: n }) } }
+pub fn Func.memcpy(mut f: Func, to: Opd, from: Opd, n: u64, vol: bool) { if n != 0 { let _ = f.put(Inst { op: .MemCpy, ty: .Void, a: to, b: from, x: n, vol }) } }
+pub fn Func.zero(mut f: Func, to: Opd, n: u64, vol: bool) { if n != 0 { let _ = f.put(Inst { op: .MemZero, ty: .Void, a: to, x: n, vol }) } }
 pub fn Func.padd(mut f: Func, p: Opd, off: Opd) -> Opd {
     if off is .I(n) && n == 0 { return p }
     f.put(Inst { op: .PtrAdd, ty: .Ptr, a: p, b: off })
@@ -200,7 +200,7 @@ priv fn inst_ok(f: Func, m: Module, i: Inst) -> bool {
             for a in f.asms[i.x].args { if !fits(f, m, a.v, if a.mem { .Ptr } else { a.ty }) { return false } }
             true
         }
-        .Fence => true
+        .Fence | .Trap => true
         .StackSave | .FrameAddr => i.ty is .Ptr
         .FltRounds => i.ty is .I32
         .StackRestore => fits(f, m, i.a, .Ptr)

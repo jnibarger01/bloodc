@@ -51,7 +51,7 @@ priv fn param(mut o: Out, p: bcir.Param) {
     o.s(ty(p.ty))
     o.s(" ")
     o.s(ext(p.ext))
-    if p.sret { o.s("noalias ") }
+    if p.sret != 0 { o.s("noalias sret(["); o.n(p.sret); o.s(" x i8]) ") }
     if p.byval != 0 { o.s("byval(["); o.n(p.byval); o.s(" x i8]) align "); o.n(p.align); o.s(" ") }
 }
 priv fn ret_ty(mut o: Out, r: bcir.Ret) {
@@ -136,7 +136,7 @@ priv fn inst(mut o: Out, m: bcir.Module, f: bcir.Func, i: bcir.Inst) {
         }
     }
     if i.op is .CmpXchg {
-        o.s("%x"); o.n(i.dst.to_u64()); o.s(" = cmpxchg "); tv(mut o, m, i.a, .Ptr); o.s(", "); tv(mut o, m, i.b, i.ty); o.s(", "); tv(mut o, m, i.c, i.ty); o.s(" seq_cst seq_cst\n  ")
+        o.s("%x"); o.n(i.dst.to_u64()); o.s(" = cmpxchg "); tv(mut o, m, i.a, .Ptr); o.s(", "); tv(mut o, m, i.b, i.ty); o.s(", "); tv(mut o, m, i.c, i.ty); o.s(" seq_cst seq_cst, align "); o.n(i.align); o.s("\n  ")
     }
     if i.op is .AddOvf | .SubOvf | .MulOvf {
         o.s("%x"); o.n(i.dst.to_u64()); o.s(" = call { "); o.s(ty(i.from)); o.s(", i1 } @llvm."); o.s(if i.vol { "s" } else { "u" })
@@ -148,11 +148,11 @@ priv fn inst(mut o: Out, m: bcir.Module, f: bcir.Func, i: bcir.Inst) {
     match i.op {
         .Load => { o.s(if i.vol { "load volatile " } else { "load " }); o.s(ty(i.ty)); o.s(", "); tv(mut o, m, i.a, .Ptr); o.s(", align "); o.n(i.align) }
         .Store => { o.s(if i.vol { "store volatile " } else { "store " }); tv(mut o, m, i.b, i.ty); o.s(", "); tv(mut o, m, i.a, .Ptr); o.s(", align "); o.n(i.align) }
-        .AtomicLoad => { o.s("load atomic "); o.s(ty(i.ty)); o.s(", "); tv(mut o, m, i.a, .Ptr); o.s(order(i.x)); o.s(", align "); o.n(i.ty.bits() / 8) }
-        .AtomicStore => { o.s("store atomic "); tv(mut o, m, i.b, i.ty); o.s(", "); tv(mut o, m, i.a, .Ptr); o.s(order(i.x)); o.s(", align "); o.n(i.ty.bits() / 8) }
+        .AtomicLoad => { o.s("load atomic "); o.s(ty(i.ty)); o.s(", "); tv(mut o, m, i.a, .Ptr); o.s(order(i.x)); o.s(", align "); o.n(i.align) }
+        .AtomicStore => { o.s("store atomic "); tv(mut o, m, i.b, i.ty); o.s(", "); tv(mut o, m, i.a, .Ptr); o.s(order(i.x)); o.s(", align "); o.n(i.align) }
         .AtomicRmw => {
             o.s("atomicrmw "); o.s(match i.rmw { .Xchg => "xchg ", .Add => "add ", .Sub => "sub ", .And => "and ", .Or => "or ", .Xor => "xor " })
-            tv(mut o, m, i.a, .Ptr); o.s(", "); tv(mut o, m, i.b, i.ty); o.s(" seq_cst")
+            tv(mut o, m, i.a, .Ptr); o.s(", "); tv(mut o, m, i.b, i.ty); o.s(" seq_cst, align "); o.n(i.align)
         }
         .CmpXchg => {
             o.s("extractvalue { "); o.s(ty(i.ty)); o.s(", i1 } %x"); o.n(i.dst.to_u64()); o.s(", 0")
@@ -165,12 +165,13 @@ priv fn inst(mut o: Out, m: bcir.Module, f: bcir.Func, i: bcir.Inst) {
             else { o.s("extractvalue "); asm_ty(mut o, a); o.s(" %a"); o.n(i.x); o.s(", "); o.n(i.align) }
         }
         .Fence => o.s("fence seq_cst")
+        .Trap => o.s("call void @llvm.trap()")
         .FrameAddr => o.s("call ptr @llvm.frameaddress.p0(i32 0)")
         .FltRounds => o.s("call i32 @llvm.get.rounding()")
         .StackSave => o.s("call ptr @llvm.stacksave.p0()")
         .StackRestore => { o.s("call void @llvm.stackrestore.p0("); tv(mut o, m, i.a, .Ptr); o.s(")") }
-        .MemCpy => { o.s("call void @llvm.memcpy.p0.p0.i64("); tv(mut o, m, i.a, .Ptr); o.s(", "); tv(mut o, m, i.b, .Ptr); o.s(", i64 "); o.n(i.x); o.s(", i1 false)") }
-        .MemZero => { o.s("call void @llvm.memset.p0.i64("); tv(mut o, m, i.a, .Ptr); o.s(", i8 0, i64 "); o.n(i.x); o.s(", i1 false)") }
+        .MemCpy => { o.s("call void @llvm.memcpy.p0.p0.i64("); tv(mut o, m, i.a, .Ptr); o.s(", "); tv(mut o, m, i.b, .Ptr); o.s(", i64 "); o.n(i.x); o.s(", i1 "); o.s(if i.vol { "true)" } else { "false)" }) }
+        .MemZero => { o.s("call void @llvm.memset.p0.i64("); tv(mut o, m, i.a, .Ptr); o.s(", i8 0, i64 "); o.n(i.x); o.s(", i1 "); o.s(if i.vol { "true)" } else { "false)" }) }
         .PtrAdd => { o.s("getelementptr i8, "); tv(mut o, m, i.a, .Ptr); o.s(", "); tv(mut o, m, i.b, .I64) }
         .Add | .Sub | .Mul | .SDiv | .UDiv | .SRem | .URem | .And | .Or | .Xor | .Shl | .AShr | .LShr | .FAdd | .FSub | .FMul | .FDiv => {
             o.s(op_name(i.op)); o.s(" "); tv(mut o, m, i.a, i.ty); o.s(", "); opd(mut o, m, i.b, i.ty)
@@ -205,7 +206,9 @@ priv fn term(mut o: Out, m: bcir.Module, f: bcir.Func, t: bcir.Term, at: u64) {
             o.s("switch "); tv(mut o, m, v, st); o.s(", "); label(mut o, def); o.s(" [")
             for k in 0..n.to_u64() {
                 let c = f.cases[first.to_u64() + k]
-                o.s("\n    "); tv(mut o, m, .I(c.v), st); o.s(", "); label(mut o, c.to)
+                o.s("\n    ")
+                if c.negative { o.s("i128 -"); o.n(0u64.wrapping_sub(c.v)) } else { tv(mut o, m, .I(c.v), st) }
+                o.s(", "); label(mut o, c.to)
             }
             o.s(" ]")
         }

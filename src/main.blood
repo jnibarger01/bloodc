@@ -3,7 +3,7 @@
 namespace bloodc
 
 /// Kept in step with package.blood.
-priv const VERSION: str = "0.3.0-dev"
+priv const VERSION: str = "0.3.0"
 priv const USAGE: str = """
     usage: bloodc [options] file...
       -o FILE          output path
@@ -32,18 +32,53 @@ priv fn run(argv: Vec<str>, verbose: bool) -> str needs { std.sys.Process, std.s
     }
 }
 
-/// Which warnings to show, and which are errors. `none` is `-w`.
-pub struct Warnings { none: bool = false, all_errors: bool = false, off: Vec<str> = [], errors: Vec<str> = [] }
+/// Runs `argv` with `ir` on its standard input. A failed write means clang stopped reading; its exit status and
+/// stderr are still reported, and a clean exit after a failed write is an error too.
+priv fn run_ir(argv: Vec<str>, ir: [u8], verbose: bool) -> () needs { std.sys.Process, std.sys.Stdio } fails { Fail } {
+    if verbose { std.sys.Stdio.eprintln(std.text.join(argv, " ")) }
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let child = try { std.sys.spawn_stdin(cmd)? } catch { std.sys.IoError { .. } => { fail Fail.Msg("bloodc: cannot run ${argv[0]}") } }
+    let wrote = try { child.write_all(ir)?; true } catch { std.sys.IoError { .. } => false };
+    child.close_stdin();
+    let out = try { child.close()? } catch { std.sys.IoError { .. } => { fail Fail.Msg("bloodc: cannot wait for ${argv[0]}") } };
+    match out.status {
+        .Code { code } => { if code != 0 { fail Fail.Msg("${out.stderr}bloodc: ${argv[0]} failed") } },
+        .Signal { .. } => { fail Fail.Msg("${out.stderr}bloodc: ${argv[0]} was killed") },
+        .Unknown => { fail Fail.Msg("${out.stderr}bloodc: ${argv[0]} failed") },
+    }
+    if !wrote { fail Fail.Msg("bloodc: ${argv[0]} stopped reading its input") }
+}
+
+/// What the command line says about warnings. `none` is `-w`. `rules` holds the options that name a
+/// warning, in order: `on`, `off`, `error` or `no-error`.
+pub struct Warnings { none: bool = false, all_errors: bool = false, rules: Vec<(str, str)> = [] }
+/// Whether a warning of this kind is shown, and whether it is an error.
+priv fn verdict(w: Warnings, kind: str) -> (bool, bool) {
+    let shown = true
+    // A named -Werror= or -Wno-error= wins over plain -Werror, wherever that is.
+    let named = false
+    let bad = false
+    for r in w.rules {
+        if r.0 != kind { continue }
+        if r.1 == "on" { shown = true } else if r.1 == "off" { shown = false } else if r.1 == "error" { shown = true; named = true; bad = true } else { named = true; bad = false }
+    }
+    if w.none || !shown { return (false, false) }
+    (true, if named { bad } else { w.all_errors })
+}
 priv fn listed(v: Vec<str>, s: str) -> bool { for x in v { if x == s { return true } }; false }
+
 /// Compiles preprocessed C to LLVM IR. Also returns the warnings as text.
-pub fn translate_with(src: [u8], opt: bcir.llvm.Options, w: Warnings) -> (std.bytes.Bytes, Vec<str>) fails { Diag } {
+pub fn translate_with(src: [u8], opt: bcir.llvm.Options, w: Warnings, gnu89: bool = false) -> (std.bytes.Bytes, Vec<str>) fails { Diag } {
     let c = Cc.new()
+    c.gnu89 = gnu89
     try { c.lex(src)?; c.unit()? } catch { e => { let m = c.show_err(e); fail Diag { text: m } } }
     let shown: Vec<str> = []
     let stop = false
     for x in c.warnings {
-        if w.none || listed(w.off, x.kind) { continue }
-        let bad = w.all_errors || listed(w.errors, x.kind)
+        let (seen, bad) = verdict(w, x.kind)
+        if !seen { continue }
         if bad { stop = true }
         shown.push(c.show_warn(x, if bad { "error" } else { "warning" }))
     }
@@ -64,7 +99,7 @@ priv fn ignorable(x: str) -> bool {
 }
 
 /// Clang's names for warnings that BloodC calls what GCC does.
-priv fn warning(s: str) -> str { if s == "incompatible-pointer-types-discards-qualifiers" { "discarded-qualifiers" } else { s.clone() } }
+priv fn warning(s: str) -> str { if s == "incompatible-pointer-types-discards-qualifiers" { "discarded-qualifiers" } else if s == "#warnings" { "cpp" } else { s.clone() } }
 
 /// Replaces `-Wp,A,B` and `-Xpreprocessor A` with the options in them.
 priv fn flatten(a: Vec<str>) -> Vec<str> {
@@ -102,13 +137,18 @@ priv fn parse_args(raw: Vec<str>) -> Opts fails { Fail } {
         else if x.starts_with("-O") { o.opt = x }
         else if x.starts_with("-std=") { o.std = x }
         else if x.starts_with("-D") || x.starts_with("-U") || x.starts_with("-I") { o.pp.push(x) }
-        else if x.starts_with("-l") || x.starts_with("-L") || x.starts_with("-Wl,") || x == "-pthread" || x == "-static" || x == "-rdynamic" || x == "-pie" || x == "-no-pie" || x == "-s" || x == "-shared" || x.starts_with("-fuse-ld=") || x.ends_with(".o") || x.ends_with(".a") || x.ends_with(".so") { o.ld.push(x) }
+        // Joined values come first: a file name suffix never decides what an option is.
+        else if x.starts_with("-o") { o.out = x[2..x.len()].clone() }
+        else if x.starts_with("-l") || x.starts_with("-L") || x.starts_with("-Wl,") || x == "-pthread" || x == "-static" || x == "-rdynamic" || x == "-pie" || x == "-no-pie" || x == "-s" || x == "-shared" || x.starts_with("-fuse-ld=") || (!x.starts_with("-") && (x.ends_with(".o") || x.ends_with(".a") || x.ends_with(".so"))) { o.ld.push(x) }
         else if x == "-w" { o.w.none = true }
         else if x == "-Werror" { o.w.all_errors = true }
-        else if x.starts_with("-Werror=") { let k = x[8..x.len()].clone(); o.w.errors.push(warning(k)) }
-        else if x.starts_with("-Wno-") && !x.starts_with("-Wno-error") { let k = x[5..x.len()].clone(); o.w.off.push(warning(k)) }
+        else if x == "-Wno-error" { o.w.all_errors = false }
         else if x.starts_with("-Wa,") { fail Fail.Msg("bloodc: '$x' is not supported") }
-        else if x.starts_with("-W") || x.starts_with("-g") || x == "-pipe" || x == "-pedantic" { continue }
+        else if x.starts_with("-Werror=") { let k = x[8..x.len()].clone(); let r = (warning(k), "error"); o.w.rules.push(r) }
+        else if x.starts_with("-Wno-error=") { let k = x[11..x.len()].clone(); let r = (warning(k), "no-error"); o.w.rules.push(r) }
+        else if x.starts_with("-Wno-") { let k = x[5..x.len()].clone(); let r = (warning(k), "off"); o.w.rules.push(r) }
+        else if x.starts_with("-W") { let k = x[2..x.len()].clone(); let r = (warning(k), "on"); o.w.rules.push(r) }
+        else if x.starts_with("-g") || x == "-pipe" || x == "-pedantic" { continue }
         else if x == "-MD" { o.d.on = true }
         else if x == "-MMD" { o.d.on = true; o.d.users = true }
         else if x == "-M" { o.d.on = true; o.d.only = true }
@@ -127,12 +167,14 @@ priv fn parse_args(raw: Vec<str>) -> Opts fails { Fail } {
         else if x == "-fvisibility=default" { o.hidden = false }
         else if ignorable(x) { continue }
         else if x == "--version" { o.version = true }
-        else if x.ends_with(".c") || x.ends_with(".i") || x.ends_with(".S") || x.ends_with(".s") { o.inputs.push(x) }
+        else if !x.starts_with("-") && (x.ends_with(".c") || x.ends_with(".i") || x.ends_with(".S") || x.ends_with(".s")) { o.inputs.push(x) }
         else { fail Fail.Msg("bloodc: unknown option or file type '$x'") }
     }
     if o.version { return o }
     if o.inputs.len() == 0 && o.ld.len() == 0 { fail Fail.Msg(USAGE) }
     if o.out.len() != 0 && (o.c || o.s || o.e) && o.inputs.len() > 1 { fail Fail.Msg("bloodc: -o with several inputs needs a link step") }
+    // An object cannot be written to stdout: the assembler's output is captured, not passed through.
+    if o.c && o.out == "-" { fail Fail.Msg("bloodc: -c -o - is not supported; name an output file") }
     if !o.d.on && (o.d.file.len() != 0 || o.d.targets.len() != 0 || o.d.phony) { fail Fail.Msg("bloodc: -MF, -MT, -MQ and -MP need -M, -MM, -MD or -MMD") }
     if o.d.on && o.inputs.len() > 1 && (o.d.file.len() != 0 || o.d.targets.len() != 0 || o.out.len() != 0) { fail Fail.Msg("bloodc: several inputs would share one dependency file or target") }
     o
@@ -183,6 +225,7 @@ priv fn own_cpp(f: str, o: Opts) -> str needs { std.sys.Process, std.sys.Stdio, 
     pre.push_str("#define __BLOODC__ 1\n#define __VERSION__ \"BloodC $VERSION\"\n#define __pic__ 2\n#define __PIC__ 2\n")
     if !o.pic { pre.push_str("#define __pie__ 2\n#define __PIE__ 2\n") }
     if version != "" { pre.push_str("#define __STDC_VERSION__ $version\n") }
+    pre.push_str(if version == "" { "#define __GNUC_GNU_INLINE__ 1\n" } else { "#define __GNUC_STDC_INLINE__ 1\n" })
     if iso { pre.push_str("#define __STRICT_ANSI__ 1\n") } else { pre.push_str("#define linux 1\n#define unix 1\n") }
     let i: u64 = 0
     while i < o.pp.len() {
@@ -211,14 +254,20 @@ priv fn own_cpp(f: str, o: Opts) -> str needs { std.sys.Process, std.sys.Stdio, 
     for b in BUILTINS { builtins.push(b.clone()) }
     let when = build_time()?
     let r = try { cpp.preprocess(f, cpp.Config { dirs: path.0, quoted: path.1, system: path.2, prelude: pre.to_str() ?? "", first, builtins, attributes: attributes(), features: ["attribute_deprecated_with_message", "attribute_unavailable_with_message", "c_alignas", "c_alignof", "c_atomic", "c_generic_selections", "c_static_assert", "c_thread_local"], iso, date: when.0, time: when.1 })? } catch { cpp.Err { file, line, msg } => fail Fail.Msg("$file:$line: error: $msg") }
-    for w in r.warnings { std.sys.Stdio.eprintln("${w.file}:${w.line}: warning: ${w.msg}") }
+    let stop = false
+    for w in r.warnings {
+        let (seen, bad) = verdict(o.w, w.kind)
+        if seen { std.sys.Stdio.eprintln("${w.file}:${w.line}: ${if bad { "error" } else { "warning" }}: ${w.msg}") }
+        if bad { stop = true }
+    }
+    if stop { fail Fail.Msg("bloodc: warnings are errors") }
     if o.d.on {
         let (file, targets) = dep_paths(o, f)
         let names: Vec<str> = []
         let had: Map<str, bool> = Map.new()
         for x in r.files { if !(o.d.users && x.system) && had.lookup(x.path) is .None { had.insert(x.path.clone(), true); names.push(x.path.clone()) } }
         let text = deps.rule(targets, names, o.d.phony)
-        try { if file == "-" { std.sys.Stdio.write_out(text)? } else { std.sys.Fs.write_atomic(file, std.bytes.of_str(text))? } } catch { _ => fail Fail.Msg("bloodc: cannot write $file") }
+        try { if file == "-" { std.sys.Stdio.write_out(text)? } else { write_output(file, std.bytes.of_str(text).view_of())? } } catch { _ => fail Fail.Msg("bloodc: cannot write $file") }
     }
     r.text.to_str() ?? { fail Fail.Msg("bloodc: internal: preprocessed text is not UTF-8") }
 }
@@ -260,17 +309,61 @@ priv fn stem(p: str) -> str {
     base[0..base.len() - 2].clone()
 }
 
+/// A new directory that no other invocation owns. It is created exclusively, under `$TMPDIR` or `/tmp`,
+/// so two compilers running at once can never share an intermediate file.
+priv fn scratch_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Fail } {
+    let base = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+    let pid = std.sys.Process.pid()
+    let n: u64 = 0
+    while n < 100 {
+        let dir = "$base/bloodc-$pid-${std.sys.Clock.wall().ns}-$n"
+        let made = try std.sys.Fs.create_dir_mode(dir, 448)
+        if made.is_ok() { return dir }
+        n += 1
+    }
+    fail Fail.Msg("bloodc: cannot create a temporary directory under $base")
+}
+
 priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Fail, std.sys.IoError } {
     let o = parse_args(std.os.args())?
     if o.version { std.sys.Stdio.write_out("bloodc $VERSION (C11 subset, x86_64-unknown-linux-gnu, LLVM backend via clang)\n")?; return }
+    // Only the modes that write intermediates need a scratch directory: -E, -S and -M write their output directly.
+    let needs_ws = !(o.e || o.s || o.d.only)
+    let ws = if needs_ws { scratch_dir()? } else { "" }
+    // Every intermediate lives in `ws`. The directory is removed whatever happened, and a failure to
+    // remove it is reported without hiding the compile's own error.
+    let msg: str = try { compile(o, ws)?; "" } catch {
+        Fail.Msg(m) => m.clone()
+        std.sys.IoError { path, .. } => "bloodc: I/O error on $path"
+    }
+    if needs_ws && (try std.sys.Fs.remove_tree(ws)).is_err() { std.sys.Stdio.eprintln("bloodc: cannot remove temporary directory $ws") }
+    if msg.len() != 0 { fail Fail.Msg(msg) }
+}
+
+/// Compiles and links every input. Outputs the user asked for go where they asked; intermediates go in `ws`,
+/// named by input position, so distinct inputs with the same basename never collide.
+priv fn compile(o: Opts, ws: str) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Fail, std.sys.IoError } {
     let objs: Vec<str> = []
-    let temps: Vec<str> = []
+    // With -c or -S every output is named before any input is compiled, so a rejected invocation
+    // never overwrites a file that an earlier input has already written.
+    if o.c || o.s {
+        let planned: Map<str, bool> = Map.new()
+        for f in o.inputs {
+            let out = if o.out.len() != 0 { o.out.clone() } else { "${stem(f)}.${if o.c { "o" } else { "ll" }}" }
+            claim(mut planned, out)?
+        }
+    }
+    let k: u64 = 0
     for f in o.inputs {
+        let scratch = "$ws/$k-${stem(f)}"
+        k += 1
         let src: str = ""
         if f.ends_with(".S") || f.ends_with(".s") {
             // Assembler input is not C; the host assembler takes it as is.
             if o.s || o.e { fail Fail.Msg("bloodc: $f is already assembly") }
-            let obj = if o.c && o.out.len() != 0 { o.out.clone() } else if o.out.len() != 0 { "${o.out}.${stem(f)}.o" } else { "${stem(f)}.o" }
+            // -M needs no object, so the assembler's object goes to /dev/null and cannot touch a file of the user's.
+            // Otherwise, with no scratch directory (-S), the name stays relative, as it was before scratch directories.
+            let obj = if o.d.only { "/dev/null" } else if o.c { if o.out.len() != 0 { o.out.clone() } else { "${stem(f)}.o" } } else { "$scratch.o" }
             let cc: Vec<str> = ["clang", "-c"]
             for x in o.pp { cc.push(x.clone()) }
             if f.ends_with(".S") { for x in dep_options(o, f) { cc.push(x.clone()) } }
@@ -279,7 +372,6 @@ priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, st
             cc.push(obj.clone())
             std.sys.Stdio.write_out(run(cc, o.v)?)?
             if o.d.only { continue }
-            if !o.c { temps.push(obj.clone()) }
             objs.push(obj)
             continue
         }
@@ -295,21 +387,25 @@ priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, st
             }
         }
         if o.d.only { std.sys.Stdio.write_out(if needs_clang(o) || !o.own_cpp { src } else { "" })?; continue }
-        if o.e { if o.out.len() == 0 || o.out == "-" { std.sys.Stdio.write_out(src)? } else { std.sys.Fs.write_atomic(o.out, std.bytes.of_str(src))? }; continue }
-        let done = try { translate_with(src, bcir.llvm.Options { pic: o.pic, frame_pointer: o.fp, hidden: o.hidden }, o.w)? } catch { Diag { text } => fail Fail.Msg(text.clone()) }
+        if o.e { if o.out.len() == 0 || o.out == "-" { std.sys.Stdio.write_out(src)? } else { write_output(o.out, std.bytes.of_str(src).view_of())? }; continue }
+        let done = try { translate_with(src, bcir.llvm.Options { pic: o.pic, frame_pointer: o.fp, hidden: o.hidden }, o.w, (std_version(o.std) ?? "new") == "")? } catch { Diag { text } => fail Fail.Msg(text.clone()) }
         for m in done.1 { std.sys.Stdio.eprintln(m) }
         let ll = done.0
-        let base = if o.out.len() != 0 && (o.s || o.c) { o.out.clone() } else if o.out.len() != 0 { "${o.out}.${stem(f)}.o" } else { "${stem(f)}.${if o.s { "ll" } else { "o" }}" }
-        if o.s { if base == "-" { std.sys.Stdio.write_out(ll.view_of())? } else { std.sys.Fs.write_atomic(base, ll.view_of())? }; continue }
-        let tmp = "$base.tmp.ll"
-        std.sys.Fs.write_atomic(tmp, ll.view_of())?
-        let cc: Vec<str> = ["clang", "-c", "-Wno-override-module", o.opt.clone(), tmp.clone(), "-o", base.clone()]
+        let base = if o.c || o.s { if o.out.len() != 0 { o.out.clone() } else { "${stem(f)}.${if o.s { "ll" } else { "o" }}" } } else { "$scratch.o" }
+        if o.s { if base == "-" { std.sys.Stdio.write_out(ll.view_of())? } else { write_output(base, ll.view_of())? }; continue }
+        // The IR goes to clang through a pipe, so no intermediate file exists that an interrupted compile could leave behind.
+        // With -c the object is built in the scratch directory and moved into place only after clang succeeds. A clang
+        // that outlives a killed driver then cannot leave a finished-looking object in the user's directory.
+        let staged = if o.c && base != "-" { "$scratch.part.o" } else { base.clone() };
+        let cc: Vec<str> = ["clang", "-c", "-Wno-override-module", o.opt.clone(), "-x", "ir", "-", "-o", staged.clone()]
         if o.pic { cc.push("-fPIC") }
         if o.fp { cc.push("-fno-omit-frame-pointer"); cc.push("-mno-omit-leaf-frame-pointer") }
-        let r = try run(cc, o.v)
-        std.sys.Fs.remove(tmp)?
-        match r { .Err(e) => match e { Fail.Msg(m) => fail Fail.Msg(m.clone()) }, .Ok(_) => () }
-        if !o.c { temps.push(base.clone()) }
+        run_ir(cc, ll.view_of(), o.v)?
+        if staged != base {
+            let bytes = std.sys.Fs.read(staged.clone())?;
+            write_output(base, bytes.view_of())?;
+            std.sys.Fs.remove(staged)?
+        }
         objs.push(base)
     }
     if o.c || o.s || o.e || o.d.only { return }
@@ -318,9 +414,41 @@ priv fn go() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, st
     for x in o.ld { argv.push(x.clone()) }
     argv.push("-o")
     argv.push(if o.out.len() != 0 { o.out.clone() } else { "a.out" })
-    let r = try run(argv, o.v)
-    for t in temps { std.sys.Fs.remove(t)? }
-    match r { .Err(e) => match e { Fail.Msg(m) => fail Fail.Msg(m.clone()) }, .Ok(_) => () }
+    match (try run(argv, o.v)) { .Err(e) => match e { Fail.Msg(m) => fail Fail.Msg(m.clone()) }, .Ok(_) => () }
+}
+
+/// Writes an output file. A regular or missing file is replaced atomically. Anything else (`/dev/null`, a FIFO,
+/// `/dev/stdout`) is written where it is: renaming over it would replace the node itself, so `-o /dev/null` run
+/// as root would turn the device into a regular file. A symbolic link to a regular file is replaced, which leaves
+/// its target alone; under `/dev` and `/proc` there are no such files to protect, and every path is written in place.
+priv fn write_output(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !in_place(path)? { std.sys.Fs.write_atomic(path, bytes)?; return }
+    let fd = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes)?
+}
+
+priv fn in_place(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Ok(st) = try std.sys.Fs.lstat(path) else { return false }
+    if path.starts_with("/dev/") || path.starts_with("/proc/") { return !(st.kind is .Dir) }
+    if st.kind is .Other { return true }
+    if !(st.kind is .Symlink) { return false }
+    // The link's target decides. Opening to read, without blocking, never waits for a FIFO's writer.
+    let opened = try std.sys.Fs.open(path, .ReadNonBlock)
+    match opened {
+        .Ok(fd) => {
+            defer std.sys.Fs.close_quiet(move fd)
+            !(std.sys.Fs.stat_fd(fd)?.kind is .File)
+        }
+        .Err(e) => if e.kind is .NotFound { false } else { fail e }
+    }
+}
+
+/// Records `path` as an output of this invocation. Two inputs that would write the same file are an error,
+/// not a silent overwrite.
+priv fn claim(mut claimed: Map<str, bool>, move path: str) fails { Fail } {
+    if claimed.lookup(path.clone()) is .Some(_) { fail Fail.Msg("bloodc: several inputs would write '$path'") }
+    claimed.insert(path, true)
 }
 
 pub fn main() -> u8 {

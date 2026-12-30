@@ -5,7 +5,8 @@ usage: tests/fuzz_ms.py [--bloodc PATH] [--start N] [--count N] [--emit SEED]
 
 GCC and Clang lay many of these out differently, so tests/fuzz_layout.py cannot use them. Here,
 BloodC must match both where they agree. Where they do not, it must match one of them or refuse.
-A layout that neither compiler produces is a failure. Each seed is a file of 40 structs.
+A layout that neither compiler produces is a failure. BloodC cannot always tell where they agree, so
+it may refuse up to 2% of those structs too. Each seed is a file of 40 structs.
 """
 import argparse, concurrent.futures as cf, os, pathlib, random, re, subprocess, sys, tempfile
 
@@ -64,4 +65,5 @@ if __name__ == "__main__":
                 if shown < 8: print("FAIL", b)
                 shown += 1
     print("Microsoft layout fuzz: " + ", ".join(f"{v} {k}" for k, v in sorted(total.items())))
+    if total.get("agree, refused", 0) > .02 * total.get("agree, same", 0): print("FAIL too many refusals where the references agree"); sys.exit(1)
     sys.exit("FAIL" in total or not total.get("agree, same"))

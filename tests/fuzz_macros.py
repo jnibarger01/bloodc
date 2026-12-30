@@ -16,7 +16,7 @@ from preprocess import tokens
 def gen(seed):
     r = random.Random(seed); o, ms = [], {}
     names = [f"M{i}" for i in range(9)]
-    atom = lambda: r.choice(["a", "b", "1", "2.5e", "+", "-", "x1", '"s\\"t"', "'c'", "->", ".", "0x1f", "__LINE__", "(", "[", ";"])
+    atom = lambda: r.choice(["a", "b", "1", "2.5e", "+", "-", "x1", '"s\\"t"', "'c'", "->", ".", "0x1f", "__LINE__", "__COUNTER__", "(", "[", ";"])
     def use(d):
         n = r.choice(names)
         if r.random() < .3 or n not in ms: return n
@@ -27,7 +27,7 @@ def gen(seed):
         return f"{n}{r.choice(['', ' ', chr(10) if d == 3 else ' '])}({r.choice([',', ' , '] + ([','+chr(10)] if d == 3 else [])).join(args)})"
     def arg(d):
         if r.random() < .15: return ""
-        return " ".join(use(d) if d > 0 and r.random() < .5 else r.choice(["a", "b", "7", "(p, q)", "x", '"q"', "-", "__LINE__"]) for _ in range(r.randint(1, 3)))
+        return " ".join(use(d) if d > 0 and r.random() < .5 else r.choice(["a", "b", "7", "(p, q)", "x", '"q"', "-", "__LINE__", "__COUNTER__"]) for _ in range(r.randint(1, 3)))
     def define(n):
         kind = r.random()
         if kind < .35: ms[n] = None; o.append(f"#define {n} " + " ".join(r.choice([atom(), r.choice(names)]) if x != "(" else "(" for x in range(r.randint(0, 4)))); return
@@ -61,6 +61,7 @@ def one(seed, cc, d):
     f = f"{d}/{seed}.c"; open(f, "w").write(gen(seed)); r = []
     for x in (["clang", "-w", "-E"], ["gcc", "-w", "-E"], [cc, "-E", "-fpreprocessor=own"]):
         q = subprocess.run([*x, f], capture_output=True, timeout=60)
+        if x[0] == cc and q.returncode not in (0, 1): return seed, "FAIL", f"compiler crash, exit {q.returncode}: {q.stderr.decode()[:200]}"
         # Pasting two tokens into something that is not one is undefined; GCC goes on, so compare refusals only.
         r.append(None if q.returncode else [t[0] for t in tokens(q.stdout)])
     if r[0] != r[1]: return seed, "references differ" if r[0] and r[1] else "refused by a reference", ""

@@ -170,6 +170,7 @@ pub fn Cc.moded(mut c: Cc, ty: u32) -> u32 fails { CErr } {
         // Enough to declare a vector and take its size; computing with one is refused.
         let n = c.at_vector
         c.at_vector = 0
+        if n > MAX_OBJECT { fail c.err("vector size is too large") }
         c.types.push(Ty { k: .Struct, size: n, align: n, opaque: true })
         return (c.types.len() - 1).to_u32()
     }
@@ -299,6 +300,14 @@ priv fn Cc.enum_spec(mut c: Cc) -> u32 fails { CErr } {
 }
 
 priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
+    if c.nest >= NEST_LIMIT { fail c.err("struct or union is nested too deeply") }
+    c.down(1)
+    let r = c.struct_spec_body(is_union)?
+    c.nest -= 1
+    r
+}
+
+priv fn Cc.struct_spec_body(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
     let kind: K = if is_union { .Union } else { .Struct }
     let sp = c.at_packed
     let sa = c.at_align
@@ -336,11 +345,14 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
         let st = Stor {}
         c.at_align = 0
         c.at_packed = false
+        c.untagged = false
         let base = c.declspec(mut st)?
+        let anonymous = c.untagged
         let base_align = c.at_align
         let base_packed = c.at_packed
         if c.eat(P_SEMI) {
-            if c.ty(base).is_agg() { ms.push(Mem { name: 0, ty: base, off: 0 }); aligns.push(base_align); packs.push(base_packed) }
+            // Without -fms-extensions, a tagged or typedef'd struct with no declarator declares no member.
+            if anonymous && c.ty(base).is_agg() { ms.push(Mem { name: 0, ty: base, off: 0 }); aligns.push(base_align); packs.push(base_packed) }
             continue
         }
         loop {
@@ -381,6 +393,8 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
     let bits: u64 = 0
     let size: u64 = 0
     for i in 0..ms.len() {
+        // Each member adds at most MAX_OBJECT, so the running size stays far below u64 range.
+        if size > MAX_OBJECT { fail c.err("struct is too large") }
         let t = c.ty(ms[i].ty)
         let al = if packed || packs[i] { 1 } else { t.align }
         if aligns[i] > al { al = aligns[i] }
@@ -466,17 +480,24 @@ priv fn Cc.struct_spec(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
         let end = align_up(bits, 8) / 8
         if end > size { size = end }
     }
+    // A store to a bit-field rewrites its whole unit. Where the unit holds another memory location
+    // (C11 3.14), another thread may be writing it: touch only the field's own bytes.
+    if !is_union { c.narrow_bit_fields(mut ms, align_up(size, align)) }
     let m0 = c.mems.len().to_u32()
-    for m in ms { if !(m.is_bf && m.name == 0) { c.mems.push(m) } }
+    let hv = false
+    for m in ms { if !(m.is_bf && m.name == 0) { if c.has_vol(m.ty) { hv = true }; c.mems.push(m) } }
     let at = id.to_u64()
     c.types[at].m0 = m0
     c.types[at].mn = c.mems.len().to_u32() - m0
     c.types[at].align = align
+    if size > MAX_OBJECT { fail c.err("struct is too large") }
     c.types[at].size = align_up(size, align)
+    c.types[at].hv = hv
     c.types[at].done = true
     c.at_packed = sp
     c.at_align = sa
     c.at_ms = sm
+    c.untagged = tag == 0
     id
 }
 
@@ -495,8 +516,18 @@ pub fn Cc.find_mem(c: Cc, ty: u32, name: u32) -> Option<Found> {
     .None
 }
 
-/// Parses a declarator. A nested one is read twice: once to find its end, then with its real type.
+/// Parses a declarator. Its nesting counts against the same budget as expressions and statements.
 pub fn Cc.declarator(mut c: Cc, from: u32) -> Dcl fails { CErr } {
+    if c.nest >= NEST_LIMIT { fail c.err("declarator is nested too deeply") }
+    c.down(1)
+    let d = c.declarator_body(from)?
+    c.nest -= 1
+    // Comparing, qualifying and lowering a type recurse over it, and typedefs stack derivations without limit.
+    if c.ty(d.ty).deep > TYPE_LIMIT { fail c.err("type is nested too deeply") }
+    d
+}
+
+priv fn Cc.declarator_body(mut c: Cc, from: u32) -> Dcl fails { CErr } {
     let ty = from
     let param = c.param_arr
     c.param_arr = false
@@ -523,11 +554,21 @@ pub fn Cc.declarator(mut c: Cc, from: u32) -> Dcl fails { CErr } {
         c.at_packed = packed
         c.at_align = align
         if nested {
-            c.pos += 1
-            c.param_arr = param
-            let mark = c.vla_code.len()
-            let _ = c.declarator(TY_INT)?
-            c.vla_code.truncate(mark)
+            // The ')' that closes this declarator is found by counting parentheses, and the nested declarator is then
+            // parsed once, with its real type. Reading it twice, once to find its end, doubled the work at each level.
+            let depth: u32 = 0
+            let i = start
+            loop {
+                if i >= c.toks.len() { fail c.err("expected ')'") }
+                let t = c.toks[i]
+                if t.k is .Punct && t.id == P_LPAREN { depth += 1 }
+                if t.k is .Punct && t.id == P_RPAREN {
+                    depth -= 1
+                    if depth == 0 { break }
+                }
+                i += 1
+            }
+            c.pos = i
             c.want(P_RPAREN)?
             ty = c.suffix(ty, false)?
             let end = c.pos
@@ -546,6 +587,14 @@ pub fn Cc.declarator(mut c: Cc, from: u32) -> Dcl fails { CErr } {
 /// `param` marks the outermost array of a parameter, which becomes a pointer: it alone may carry
 /// qualifiers, and its bound does not matter.
 priv fn Cc.suffix(mut c: Cc, ty: u32, param: bool) -> u32 fails { CErr } {
+    if c.nest >= NEST_LIMIT { fail c.err("declarator is nested too deeply") }
+    c.down(1)
+    let r = c.suffix_body(ty, param)?
+    c.nest -= 1
+    r
+}
+
+priv fn Cc.suffix_body(mut c: Cc, ty: u32, param: bool) -> u32 fails { CErr } {
     if c.eat(P_LBRACK) {
         if param {
             loop {
@@ -587,7 +636,7 @@ priv fn Cc.suffix(mut c: Cc, ty: u32, param: bool) -> u32 fails { CErr } {
             c.vla_code.push(set)
             return c.vla(el, so)
         }
-        return c.array(el, n)
+        return c.array(el, n)?
     }
     if !c.eat(P_LPAREN) { return ty }
     if c.k(ty) is .Func | .Arr { fail c.err("function returns a function or array") }
@@ -628,8 +677,9 @@ priv fn Cc.suffix(mut c: Cc, ty: u32, param: bool) -> u32 fails { CErr } {
         c.want(P_RPAREN)?
     }
     let m0 = c.prms.len().to_u32()
-    for p in ps { c.prms.push(p) }
-    c.types.push(Ty { k: .Func, size: 1, align: 1, base: ty, m0, mn: ps.len().to_u32(), variadic, noproto, vset })
+    let deep = c.ty(ty).deep
+    for p in ps { deep = std.num.max(deep, c.ty(p.ty).deep); c.prms.push(p) }
+    c.types.push(Ty { k: .Func, size: 1, align: 1, base: ty, m0, mn: ps.len().to_u32(), variadic, noproto, vset, deep: deep + 1 })
     (c.types.len() - 1).to_u32()
 }
 
@@ -649,9 +699,52 @@ pub fn Cc.sized(mut c: Cc, n: u32) -> u32 {
 }
 
 pub fn Cc.type_name(mut c: Cc) -> u32 fails { CErr } {
+    // typeof, _Atomic and _Alignas nest type names inside type names, so this entry point is charged.
+    if c.nest >= NEST_LIMIT { fail c.err("type name is nested too deeply") }
+    c.down(1)
     let st = Stor {}
     let b = c.declspec(mut st)?
     let d = c.declarator(b)?
     if d.name != 0 { fail c.err("unexpected name in type") }
+    c.nest -= 1
     d.ty
+}
+
+/// Marks the bit-fields whose unit holds bytes of another memory location (`bytes` is then not zero). A run of
+/// adjacent bit-fields is one location; any other member, and a zero-width bit-field, ends it.
+priv fn Cc.narrow_bit_fields(c: Cc, mut ms: Vec<Mem>, size: u64) {
+    // Forwards: where earlier locations end. Members are laid out in order, so the furthest end is enough.
+    let shared: Vec<bool> = []
+    let before = 0u64
+    let run = 0u64
+    for i in 0..ms.len() {
+        let m = ms[i]
+        if !m.is_bf || m.width == 0 {
+            if run > before { before = run }
+            run = 0
+            if !m.is_bf && m.off + c.ty(m.ty).size > before { before = m.off + c.ty(m.ty).size }
+            shared.push(false)
+            continue
+        }
+        shared.push(before > m.off)
+        let end = m.off + (m.bit + m.width + 7) / 8
+        if end > run { run = end }
+    }
+    // Backwards: where later locations begin.
+    let after = std.u64.MAX
+    let start = std.u64.MAX
+    for k in 0..ms.len() {
+        let i = ms.len() - 1 - k
+        let m = ms[i]
+        if !m.is_bf || m.width == 0 {
+            if start < after { after = start }
+            start = std.u64.MAX
+            if !m.is_bf && m.off < after { after = m.off }
+            continue
+        }
+        let first = m.off + m.bit / 8
+        if first < start { start = first }
+        let unit_end = m.off + c.ty(m.ty).size
+        if m.bytes == 0 && (shared[i] || after < unit_end || unit_end > size) { ms[i].bytes = (m.bit % 8 + m.width + 7) / 8 }
+    }
 }

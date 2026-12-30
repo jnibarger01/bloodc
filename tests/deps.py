@@ -22,8 +22,8 @@ TREE = {
 BASE = ["-Iinc", "-isystem", "sysd", "-include", "pre.h"]
 MODES = [["-MD"], ["-MMD"], ["-MD", "-MMD"], ["-Wp,-MD,w p.d"], ["-Wp,-MMD,w.d"], ["-M"], ["-MM"]]
 OUTS = [[], ["-o", "o/x.o"], ["-o", "o.d1/noext"], ["-o", "two.dots.o"]]
-FILES = [[], ["-MF", "o/m.d"], ["-MFjoined.d"]]
-TARGETS = [[], ["-MT", "t 1$"], ["-MQ", "q 1$ #\\ x"], ["-MT", "one", "-MQ", "a$b", "-MTthree", "-MP"], ["-MP"]]
+FILES = [[], ["-MF", "o/m.d"], ["-MFjoined.d"], ["-MFjoined.o"]]
+TARGETS = [[], ["-MT", "t 1$"], ["-MQ", "q 1$ #\\ x"], ["-MT", "one", "-MQ", "a$b", "-MTthree", "-MP"], ["-MP"], ["-MTobj/joined.o", "-MQlib.a"]]
 STAGES = [["-c"], ["-S"], ["-E"]]
 def plant(d):
     for n, s in TREE.items(): p = d / n; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(s)
@@ -98,6 +98,13 @@ def main():
             pathlib.Path(t, "d.c").write_text("__DATE__ __TIME__\n")
             x, y = (subprocess.run([c, "-E", "d.c"], cwd=t, capture_output=True, text=True, env={**os.environ, "SOURCE_DATE_EPOCH": z}).stdout.split("\n") for c in ("clang", b))
             if [l for l in x if l[:1] == '"'] != [l for l in y if l[:1] == '"']: bad += 1; print("FAIL SOURCE_DATE_EPOCH", z, x, y)
+    with tempfile.TemporaryDirectory() as t:
+        # A device must be written to, not replaced. As root, replacing it would work.
+        dev = os.stat("/dev/null"); pathlib.Path(t, "n.c").write_text("int x;\n")
+        for a in (["-S", "-o", "/dev/null"], ["-c", "-o", "/dev/null"], ["-E", "-o", "/dev/null"], ["-c", "-MD", "-MF", "/dev/null"]):
+            q = subprocess.run([b, *a, "n.c"], cwd=t, capture_output=True, text=True, env={**os.environ, "TMPDIR": t}); now = os.stat("/dev/null")
+            if q.returncode or (now.st_ino, now.st_rdev, now.st_mode) != (dev.st_ino, dev.st_rdev, dev.st_mode): bad += 1; print("FAIL", a, q.returncode, q.stderr[:200])
+        if list(pathlib.Path(t).glob("*.ll")): bad += 1; print("FAIL a temporary file is left")
     e = by_make(b)
     if e: bad += 1; print("FAIL make:", e)
     print(f"dependency files: {len(todo)} option sets, {bad} failed" + ("" if e else "; make rebuilds the right files"))

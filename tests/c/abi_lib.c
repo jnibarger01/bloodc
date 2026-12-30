@@ -32,3 +32,18 @@ long t_va(int n, ...) {
 }
 struct msbf t_msbf(int k, struct msbf x, int z) { x.b += k * z + x.a; return x; }
 struct strad t_strad(int k, struct strad x, int z) { x.b += k * z + x.a; x.c++; return x; }
+X1 x1(X1 a, int n) { a.l += n; return a; }
+X2 x2(X2 a) { a.in[0].l *= 2; return a; }
+X3 x3(int n, X3 a) { a.l += n; return a; }
+X4 x4(X4 a, int n) { a.w[0] += n; a.w[1] += 2 * n; return a; }
+X5 x5(X5 a) { a.l += 1; return a; }
+X6 x6(X6 a) { a.l += 1; return a; }
+X7 x7(X7 a, long k) { a.w[0] += k; a.w[1] += 2 * k; return a; }
+X8 x8(X8 a, long k) { a.w[0] += k; a.w[1] += 2 * k; return a; }
+X9 x9(X9 a, long k) { a.w[0] += k; a.w[1] += 2 * k; return a; }
+X10 x10(X10 a, long k) { a.w[0] += k; a.w[1] += 2 * k; return a; }
+X11 x11(X11 a, long k) { a.w[0] += k; a.w[1] += 2 * k; return a; }
+X1 x1p(X1 (*f)(X1, int), X1 a) { a = f(a, 5); a.l += 1; return a; }
+struct flex fl(struct flex a, int n) { a.x += n; return a; }
+struct flexc flc(struct flexc a, struct flexc b) { a.n += b.n * 3; return a; }
+X1 x1v(int n, ...) { va_list ap; va_start(ap, n); X1 r = {0}; for (int i = 0; i < n; i++) { r.l = r.l * 3 + va_arg(ap, X1).l + va_arg(ap, int); } va_end(ap); return r; }

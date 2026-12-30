@@ -1,4 +1,13 @@
-# Verification of 0.2.0
+# Verification
+
+## 0.3.0
+
+The release notes on the release page name the commit and the results of the runs made on it. The gate is still
+`./ci.sh --full`. Since 0.2.0 it also checks the compiler driver's handling of files, the documented nesting limits,
+installation and rollback, dependency files, required diagnostics, the built-in preprocessor against Clang's, and that
+copies of volatile aggregates survive optimization.
+
+## 0.2.0
 
 The full gate, `./ci.sh --full`, on commit `79a136e` (tag `v0.2.0`), on three machines, on
 2026-12-26. It passed on all three.
@@ -18,7 +27,7 @@ The full gate, `./ci.sh --full`, on commit `79a136e` (tag `v0.2.0`), on three ma
 | Test files that fail under BloodC and Clang | `test_socket`, `test_urllib` | none | `test_misc` of the three `test_multiprocessing_*` |
 | Test files that fail under BloodC only | `test_gdb` | none | `test_gdb` |
 
-## Differences, and why
+### Differences, and why
 
 **c-testsuite 00144.** The test reads an uninitialized variable, which is undefined behavior. It
 exits 48 at `-O2` with Clang 18 and happens to pass with Clang 23. So 220 of 220 on the workstation
@@ -63,6 +72,24 @@ Each of these was made to fail on purpose, and did:
   argument passing
 - A push to `main` of a commit without a green `full-gate`, and one that rewinds `main`
 
+**What the gate missed in 0.3.** A review of pull request 2, after it was merged, found cases that no
+test generated. The native preprocessor expanded an argument again for each use, so `__COUNTER__`
+counted twice; it applied `#pragma once` to a path and not to a file; it expanded macros inside
+`__has_include(<linux/...>)`; and it could read a forced include twice. The gate also ignored the exit
+code of one step. The logs of every run up to then show that step passing. SQLite and CPython have none
+of these cases, which is why their results were right. `tests/fuzz_includes.py`, `__COUNTER__` in
+`tests/fuzz_macros.py`, `tests/preprocess.py --predefined` and the option check in
+`tests/diagnostics.py` cover them now, and all fail on the compiler from before the fix.
+
+The workstation, where the gate does not run as root, then found one more, as old as 0.1: outputs are
+written by renaming a finished file, so `-o /dev/null` failed, and as root replaced the device.
+
+The review of the fix, pull request 5, led to an older and worse one. At `-O0`, a program crashed when a
+`goto` or `case` entered a block before the declaration of its variable-length array, which is valid C.
+0.2.0 has this bug. The stack pointer was saved at the start of the block, which the jump skipped. It
+is now saved where each array is allocated, and every way out of a scope restores it, `goto` included.
+`tests/fuzz_jumps.py` covers this; the 0.2.0 compiler fails 36 of its first 60 programs.
+
 ## Protection of main
 
 The repository is public, and ruleset 30597461 protects `main`. It requires a pull request, the checks
@@ -104,3 +131,21 @@ the pull requests.
   CPython, Blood, and the headers of LLVM and GCC. Two casts in `tests/c/params.c` were close to
   c-testsuite's 00210 and have been replaced. `src/predef.blood` lists macro names and values from
   Clang's output. See [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)
+
+## Running heavy checks within limits
+
+The full gate, the CPython and SQLite runs and mutation testing can each use several GiB. On a workstation that runs
+`systemd-oomd`, run them one at a time through `tools/limited.sh`, which puts the command in its own memory-limited
+cgroup so that a runaway child is killed instead of the whole session:
+
+```sh
+tools/limited.sh --name gate --log /tmp/bloodc-verify --timeout 3600 -- ./ci.sh gate
+tools/limited.sh --name linux --log /tmp/bloodc-verify --docker -- -v "$PWD:/src:ro" ubuntu:24.04 sh /src/ci.sh
+```
+
+It needs Linux with cgroup v2 and a systemd user manager, and Docker for `--docker`. Limits: `MemoryHigh` 8 GiB,
+`MemoryMax` 10 GiB, no swap, CPUs 0 and 1; a container gets 8 GiB and no swap. It refuses to start with less than
+6 GiB available or while another run is active, and stops the run if the host falls below 3 GiB. `NAME.status` in
+the log folder records the command, the revision, the limits, the peak memory and `verdict=ok|failed|incomplete`.
+A run stopped by a limit, a timeout or by hand is `incomplete`, never a pass.
+
