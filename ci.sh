@@ -22,6 +22,7 @@ build/bloodc -S -DSQLITE_THREADSAFE=0 $S -o "$D/1.ll"; build/bloodc -S -DSQLITE_
 step "SQLite gate: a difference in any of its comparisons fails it"; tests/sqlite_selftest.sh
 step "regression tests"; tests/run.sh build/bloodc
 step "volatile aggregates: every access survives -O2"; python3 tests/volatile.py build/bloodc
+step "bit-field stores: no byte of another memory location"; python3 tests/bitfield_access.py build/bloodc
 step "compiler driver: file ownership, output paths, cleanup, fault injection"; tests/driver_all.sh build/bloodc
 step "nesting limits: each construct at its documented depth, at -O0 and -O2"; python3 tests/nesting_limits.py build/bloodc
 step "installation: install, upgrade, rollback, uninstall"; tests/install_test.sh build/bloodc

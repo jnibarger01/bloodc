@@ -484,3 +484,25 @@ A second independent review, of everything around the compiler, blocked on three
 - **The SQLite gate passed when speedtest1 differed at `-O0`**: a failing comparison in an `&&` list does not stop a
   `set -e` script, and the `-O2` result became the exit status. It now stops (`tests/sqlite_selftest.sh`).
 - **The release archive lacked Blood's licence**, which a distributed `bloodc` has to include.
+
+## Round 26: independent audit of `7ba78fd` (2026-12-29)
+
+An audit found three silent miscompilations that the reviews and gates had passed. All three reproduced, and all three
+are also in the released compiler's code paths.
+
+- **`__builtin_trap` did not trap.** It was lowered like `__builtin_unreachable`: at `-O0` execution ran on, and at
+  `-O2` the optimizer deleted the check leading to it, so an out-of-range access went ahead. It now calls `llvm.trap`
+  (`tests/c/builtin_trap.c`).
+- **A bit-field store rewrote other members.** It read and wrote the whole declared-type unit, so `s.a = 1` on
+  `struct { int a : 24; _Atomic unsigned char rc; }` could undo another thread's update of `rc`. Where a unit holds
+  bytes of another memory location (C11 3.14), only the field's own bytes are now accessed
+  (`tests/c/bitfield_neighbours.c`, `tests/bitfield_access.py`).
+- **An integer converted to `float` in a static initializer was rounded twice**, through `double`, and could differ by
+  one unit in the last place from the same conversion at run time. The same folding decided constant comparisons
+  (`tests/c/static_float_rounding.c`).
+
+Looking for the same kind of error among the other builtins found that `__builtin_expect` did not evaluate its second
+argument, so a side effect there was lost; it does now (`tests/c/builtin_expect_effects.c`).
+
+The installer also now installs every licence notice its source has, including Blood's from a release archive
+(`tests/install_test.sh`).

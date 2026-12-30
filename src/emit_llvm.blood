@@ -165,6 +165,7 @@ priv fn inst(mut o: Out, m: bcir.Module, f: bcir.Func, i: bcir.Inst) {
             else { o.s("extractvalue "); asm_ty(mut o, a); o.s(" %a"); o.n(i.x); o.s(", "); o.n(i.align) }
         }
         .Fence => o.s("fence seq_cst")
+        .Trap => o.s("call void @llvm.trap()")
         .FrameAddr => o.s("call ptr @llvm.frameaddress.p0(i32 0)")
         .FltRounds => o.s("call i32 @llvm.get.rounding()")
         .StackSave => o.s("call ptr @llvm.stacksave.p0()")

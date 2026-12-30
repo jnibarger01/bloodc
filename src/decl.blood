@@ -480,6 +480,9 @@ priv fn Cc.struct_spec_body(mut c: Cc, is_union: bool) -> u32 fails { CErr } {
         let end = align_up(bits, 8) / 8
         if end > size { size = end }
     }
+    // A store to a bit-field rewrites its whole unit. Where the unit holds another memory location
+    // (C11 3.14), another thread may be writing it: touch only the field's own bytes.
+    if !is_union { c.narrow_bit_fields(mut ms, align_up(size, align)) }
     let m0 = c.mems.len().to_u32()
     let hv = false
     for m in ms { if !(m.is_bf && m.name == 0) { if c.has_vol(m.ty) { hv = true }; c.mems.push(m) } }
@@ -705,4 +708,43 @@ pub fn Cc.type_name(mut c: Cc) -> u32 fails { CErr } {
     if d.name != 0 { fail c.err("unexpected name in type") }
     c.nest -= 1
     d.ty
+}
+
+/// Marks the bit-fields whose unit holds bytes of another memory location (`bytes` is then not zero). A run of
+/// adjacent bit-fields is one location; any other member, and a zero-width bit-field, ends it.
+priv fn Cc.narrow_bit_fields(c: Cc, mut ms: Vec<Mem>, size: u64) {
+    // Forwards: where earlier locations end. Members are laid out in order, so the furthest end is enough.
+    let shared: Vec<bool> = []
+    let before = 0u64
+    let run = 0u64
+    for i in 0..ms.len() {
+        let m = ms[i]
+        if !m.is_bf || m.width == 0 {
+            if run > before { before = run }
+            run = 0
+            if !m.is_bf && m.off + c.ty(m.ty).size > before { before = m.off + c.ty(m.ty).size }
+            shared.push(false)
+            continue
+        }
+        shared.push(before > m.off)
+        let end = m.off + (m.bit + m.width + 7) / 8
+        if end > run { run = end }
+    }
+    // Backwards: where later locations begin.
+    let after = std.u64.MAX
+    let start = std.u64.MAX
+    for k in 0..ms.len() {
+        let i = ms.len() - 1 - k
+        let m = ms[i]
+        if !m.is_bf || m.width == 0 {
+            if start < after { after = start }
+            start = std.u64.MAX
+            if !m.is_bf && m.off < after { after = m.off }
+            continue
+        }
+        let first = m.off + m.bit / 8
+        if first < start { start = first }
+        let unit_end = m.off + c.ty(m.ty).size
+        if m.bytes == 0 && (shared[i] || after < unit_end || unit_end > size) { ms[i].bytes = (m.bit % 8 + m.width + 7) / 8 }
+    }
 }

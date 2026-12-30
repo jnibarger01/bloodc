@@ -49,4 +49,6 @@ a passing candidate. Each one is recorded here for a later release.
 - **Driver output** (same review): `-o` naming an input overwrites it, as Clang does and GCC does not; an existing
   output keeps neither its mode nor read-only protection. Owner: driver (low).
 - **CI actions** (same review) are pinned by tag, not commit. Owner: release (low).
+- **Long hexadecimal floating constants** with more than 13 significant digits are refused instead of rounded.
+  Owner: front end (low).
 - **Runs of `goto` labels** stop near 780 with a diagnostic; `case` labels do not. Owner: compiler (low).

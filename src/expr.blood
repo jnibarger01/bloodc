@@ -939,9 +939,15 @@ priv fn Cc.builtin(mut c: Cc, nm: str) -> u32 fails { CErr } {
     if nm == "__builtin_va_start" { let a = c.bargs(2)?; return c.nd(Nd { k: .VaStart, a: a[0], ty: TY_VOID }) }
     if nm == "__builtin_va_end" { let a = c.bargs(1)?; return c.nd(Nd { k: .VaEnd, a: a[0], ty: TY_VOID }) }
     if nm == "__builtin_va_copy" { let a = c.bargs(2)?; return c.nd(Nd { k: .VaCopy, a: a[0], b: a[1], ty: TY_VOID }) }
-    if nm == "__builtin_expect" { let a = c.bargs(2)?; return c.cast(a[0], TY_LONG) }
+    if nm == "__builtin_expect" {
+        let a = c.bargs(2)?
+        let r = c.cast(a[0], TY_LONG)
+        // The hint is nearly always a constant; one that does something is still evaluated.
+        return if c.at(a[1]).k is .Num { r } else { c.nd(Nd { k: .Comma, a: a[1], b: r, ty: TY_LONG }) }
+    }
     if nm == "__builtin_constant_p" { let a = c.bargs(1)?; return c.num(if c.at(a[0]).k is .Num | .Flt { 1 } else { 0 }, TY_INT) }
-    if nm == "__builtin_unreachable" || nm == "__builtin_trap" { let _ = c.bargs(0)?; return c.nd(Nd { k: .Trap, ty: TY_VOID }) }
+    // Both end the block; only `__builtin_trap` has to stop the program when it is reached.
+    if nm == "__builtin_unreachable" || nm == "__builtin_trap" { let _ = c.bargs(0)?; return c.nd(Nd { k: .Trap, v: one(nm == "__builtin_trap"), ty: TY_VOID }) }
     if nm == "__sync_synchronize" { let _ = c.bargs(0)?; return c.nd(Nd { k: .Fence, ty: TY_VOID }) }
     if nm == "__builtin_inf" || nm == "__builtin_huge_val" { let _ = c.bargs(0)?; return c.nd(Nd { k: .Flt, v: 0x7ff0_0000_0000_0000, ty: TY_F64 }) }
     if nm == "__builtin_inff" || nm == "__builtin_huge_valf" { let _ = c.bargs(0)?; return c.nd(Nd { k: .Flt, v: 0x7ff0_0000_0000_0000, ty: TY_F32 }) }

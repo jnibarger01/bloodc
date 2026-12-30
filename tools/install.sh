@@ -14,7 +14,7 @@
 # Layout under $DESTDIR$PREFIX:
 #   bin/bloodc                          symlink to the active version (relative, so DESTDIR works)
 #   lib/bloodc/V/bin/bloodc             the compiler, version V
-#   lib/bloodc/V/share/doc/bloodc/      README.md and LICENSE
+#   lib/bloodc/V/share/doc/bloodc/      README.md, LICENSE and the other licence notices the source has
 #   lib/bloodc/V/MANIFEST               "sha256 relpath" for each file of V, relative to lib/bloodc/V
 #   lib/bloodc/previous                 the version active before the last install or rollback
 #
@@ -192,8 +192,18 @@ listed_rel() {
     return 1
 }
 
+# Licence notices, as INSTALLED-NAME:SOURCE-PATH. They are installed when the source has them: a release archive
+# carries Blood's, under third-party/blood, because the compiler contains Blood's runtime and standard library.
+NOTICES="NOTICE:NOTICE THIRD-PARTY-NOTICES.md:THIRD-PARTY-NOTICES.md blood-LICENSE:third-party/blood/LICENSE
+ blood-THIRD-PARTY-NOTICES.md:third-party/blood/THIRD-PARTY-NOTICES.md
+ blood-UNICODE-LICENSE.txt:third-party/blood/UNICODE-LICENSE.txt"
+# Every path install can write, relative to the version directory.
+FILES="bin/bloodc share/doc/bloodc/README.md share/doc/bloodc/LICENSE"
+for n in $NOTICES; do FILES="$FILES share/doc/bloodc/${n%%:*}"; done
+
 known_rel() {
-    case "$1" in bin/bloodc|share/doc/bloodc/README.md|share/doc/bloodc/LICENSE) return 0 ;; *) return 1 ;; esac
+    for k in $FILES; do [ "$1" = "$k" ] && return 0; done
+    return 1
 }
 
 # Runs on every exit: removes only what this run created, and puts back a moved-aside file.
@@ -260,7 +270,7 @@ bin_gone() {
 version_left() {
     if [ -L "$1" ] || unsearchable_version "$1"; then return 0; fi
     [ -d "$1" ] || return 1
-    for k in bin/bloodc share/doc/bloodc/README.md share/doc/bloodc/LICENSE; do
+    for k in $FILES; do
         gone "$1" "$k" || return 0
     done
     # A file bloodc did not install is still a file of the version, so the link stays.
@@ -282,8 +292,8 @@ take() {
 unexpected_in() {
     find "$1" -mindepth 1 2>/dev/null | while IFS= read -r p; do
         case "${p#"$1"/}" in
-            MANIFEST|bin|share|share/doc|share/doc/bloodc|bin/bloodc|share/doc/bloodc/README.md|share/doc/bloodc/LICENSE) ;;
-            *) printf '%s\n' "$p" ;;
+            MANIFEST|bin|share|share/doc|share/doc/bloodc) ;;
+            *) known_rel "${p#"$1"/}" || printf '%s\n' "$p" ;;
         esac
     done
 }
@@ -366,8 +376,13 @@ do_install() {
         copy_new "$BIN" "$STG/bin/bloodc" || die "could not copy $BIN"
         copy_new "$ROOT/README.md" "$STG/share/doc/bloodc/README.md" || die "could not copy README.md"
         copy_new "$ROOT/LICENSE" "$STG/share/doc/bloodc/LICENSE" || die "could not copy LICENSE"
+        for n in $NOTICES; do
+            [ -f "$ROOT/${n#*:}" ] || continue
+            copy_new "$ROOT/${n#*:}" "$STG/share/doc/bloodc/${n%%:*}" || die "could not copy ${n#*:}"
+        done
         : > "$STG/MANIFEST"
-        for rel in bin/bloodc share/doc/bloodc/README.md share/doc/bloodc/LICENSE; do
+        for rel in $FILES; do
+            [ -f "$STG/$rel" ] || continue
             h=$(sha "$STG/$rel") || die "could not checksum $rel"
             printf '%s %s\n' "$h" "$rel" >> "$STG/MANIFEST"
         done
@@ -496,7 +511,7 @@ do_uninstall() {
                 printf '%s\n' "$unexp" | while IFS= read -r p; do echo "$verb $p: bloodc did not install it"; done
                 kept=1; all_gone=0
             fi
-            for k in bin/bloodc share/doc/bloodc/README.md share/doc/bloodc/LICENSE; do
+            for k in $FILES; do
                 if present "${vdir:?}/$k" && ! listed_rel "$k" "$vdir/MANIFEST"; then
                     all_gone=0; kept=1; echo "kept $vdir/$k: it is not in the manifest"
                 fi

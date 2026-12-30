@@ -424,6 +424,11 @@ pub fn Cc.flt_const(c: Cc, n: u32) -> Option<f64> {
         .Num => if t.signed { x.v.cast_signed().to_f64() } else { x.v.to_f64() }
         .Cast => {
             if !t.is_flt() || c.nty(x.a).k is .F80 { return .None }
+            let y = c.at(x.a)
+            // An integer goes to float in one rounding; through double it would round twice.
+            if t.k is .F32 && y.k is .Num && c.nty(x.a).is_int() {
+                return .Some(if c.nty(x.a).signed { y.v.cast_signed().to_f32().to_f64() } else { y.v.to_f32().to_f64() })
+            }
             let .Some(a) = c.flt_const(x.a) else { return .None }
             a
         }

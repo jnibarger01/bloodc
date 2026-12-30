@@ -20,7 +20,7 @@ pub enum Op {
     IEq, INe, SLt, SLe, ULt, ULe, FEq, FNe, FLt, FLe
     Trunc, ZExt, SExt, FpTrunc, FpExt, FpToSi, FpToUi, SiToFp, UiToFp, PtrToInt, IntToPtr
     Call, CallHi, VaStart, VaEnd, VaCopy
-    AtomicLoad, AtomicStore, AtomicRmw, CmpXchg, Fence, BSwap, Clz, Ctz, Popcount, Alloca
+    AtomicLoad, AtomicStore, AtomicRmw, CmpXchg, Fence, Trap, BSwap, Clz, Ctz, Popcount, Alloca
     AddOvf, SubOvf, MulOvf, Asm, AsmOut, StackSave, StackRestore, FrameAddr, FltRounds
 }
 
@@ -200,7 +200,7 @@ priv fn inst_ok(f: Func, m: Module, i: Inst) -> bool {
             for a in f.asms[i.x].args { if !fits(f, m, a.v, if a.mem { .Ptr } else { a.ty }) { return false } }
             true
         }
-        .Fence => true
+        .Fence | .Trap => true
         .StackSave | .FrameAddr => i.ty is .Ptr
         .FltRounds => i.ty is .I32
         .StackRestore => fits(f, m, i.a, .Ptr)

@@ -26,7 +26,7 @@ Add `~/.local/bin` to `PATH` to run `bloodc` by name. The installer says so if i
 |---|---|
 | `bin/bloodc` | a relative symlink to the active version, `../lib/bloodc/V/bin/bloodc` |
 | `lib/bloodc/V/bin/bloodc` | the compiler, version `V` (the version it reports) |
-| `lib/bloodc/V/share/doc/bloodc/` | `README.md` and `LICENSE` |
+| `lib/bloodc/V/share/doc/bloodc/` | `README.md`, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md` and, from a release archive, Blood's licences as `blood-*` |
 | `lib/bloodc/V/MANIFEST` | one line per file in `V`: `sha256 relpath` |
 | `lib/bloodc/previous` | the rollback record: `PREVIOUS CURRENT`, two versions (`-` means none) |
 
@@ -76,7 +76,7 @@ with `--destdir` works after it is moved.
   run records it, can be left behind; `status` and a rerun show the state. Before activation the link is unchanged.
   After it, the link names the new version. A version directory is never half written.
 - Temporary names and the staging directory are removed only when this run created them. Manifest entries are
-  limited to the three files install writes; any other entry is kept and reported by uninstall.
+  limited to the files install writes; any other entry is kept and reported by uninstall.
 - Uninstall and the checksum checks never follow a symbolic link: a version directory, or a directory on the path to
   a file, that is a link is kept and reported. A directory or non-link at the link's name is refused, so a new link is
   never moved into it. A record path that is not a regular file is refused before any change by install and rollback, and kept by

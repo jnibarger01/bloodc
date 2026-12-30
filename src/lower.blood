@@ -262,12 +262,12 @@ pub fn Cc.load(mut c: Cc, n: u32, p: bcir.Opd) -> bcir.Opd {
     if t.atm { return c.f.put(bcir.Inst { op: .AtomicLoad, ty, a: p, x: bcir.SEQ_CST }) }
     c.f.load(ty, p, al, t.vol)
 }
-/// Reads a packed bit-field from exactly the bytes that hold it.
+/// Reads a bit-field from exactly the bytes that hold it: packed, or sharing its unit with another object.
 priv fn Cc.load_dense(mut c: Cc, m: Mem, ty: bcir.Ty, t: Ty, p: bcir.Opd) -> bcir.Opd {
-    let wide: bcir.Ty = if m.bytes > 8 { .I128 } else { .I64 }
-    let w: u64 = if m.bytes > 8 { 128 } else { 64 }
+    let wide: bcir.Ty = if m.bit + m.width > 64 { .I128 } else { .I64 }
+    let w: u64 = if m.bit + m.width > 64 { 128 } else { 64 }
     let v: bcir.Opd = .I(0)
-    for i in 0..m.bytes {
+    for i in (m.bit / 8)..((m.bit + m.width + 7) / 8) {
         let q = c.f.padd(p, .I(i))
         let b = c.f.load(.I8, q, 1, t.vol)
         b = c.f.conv(.ZExt, .I8, wide, b)
@@ -278,12 +278,12 @@ priv fn Cc.load_dense(mut c: Cc, m: Mem, ty: bcir.Ty, t: Ty, p: bcir.Opd) -> bci
     v = c.f.bin(if t.signed { .AShr } else { .LShr }, wide, v, .I(w - m.width))
     if ty == wide { v } else { c.f.conv(.Trunc, wide, ty, v) }
 }
-/// Writes a packed bit-field, already cut to its width, leaving the other bits of its bytes alone.
+/// Writes such a bit-field, already cut to its width, leaving the other bits of its bytes alone.
 priv fn Cc.store_dense(mut c: Cc, m: Mem, ty: bcir.Ty, t: Ty, p: bcir.Opd, v0: bcir.Opd) {
-    let wide: bcir.Ty = if m.bytes > 8 { .I128 } else { .I64 }
+    let wide: bcir.Ty = if m.bit + m.width > 64 { .I128 } else { .I64 }
     let v = if ty == wide { v0 } else { c.f.conv(.ZExt, ty, wide, v0) }
     v = c.f.bin(.Shl, wide, v, .I(m.bit))
-    for i in 0..m.bytes {
+    for i in (m.bit / 8)..((m.bit + m.width + 7) / 8) {
         let q = c.f.padd(p, .I(i))
         let b = c.f.bin(.LShr, wide, v, .I(i * 8))
         b = c.f.conv(.Trunc, wide, .I8, b)
@@ -575,7 +575,12 @@ pub fn Cc.val(mut c: Cc, n: u32) -> bcir.Opd fails { CErr } {
             c.f.store(.Ptr, c.objs[x.b.to_u64()].loc, p, 8, false)
             .None
         }
-        .Trap => { c.f.end(.Unreachable); .None }
+        .Trap => {
+            // A bare `unreachable` lets the optimizer delete the check that leads here.
+            if x.v != 0 { let _ = c.f.put(bcir.Inst { op: .Trap, ty: .Void }) }
+            c.f.end(.Unreachable)
+            .None
+        }
         _ => fail bug(x, "statement used as a value")
     }
 }

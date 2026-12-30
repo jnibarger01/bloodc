@@ -10,7 +10,7 @@ B=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 if [ "$(id -u)" = 0 ]; then
     W=$(mktemp -d /tmp/bloodc-unprivileged.XXXXXX) || exit 2
     mkdir "$W/tools" "$W/tests" "$W/tmp" && cp "$ROOT/tools/install.sh" "$W/tools/" && cp "$ROOT/tests/install_test.sh" "$W/tests/" \
-        && cp "$ROOT/README.md" "$ROOT/LICENSE" "$W/" && cp "$B" "$W/bloodc" && chmod -R a+rX "$W" && chmod 1777 "$W/tmp" || exit 2
+        && cp "$ROOT/README.md" "$ROOT/LICENSE" "$ROOT/NOTICE" "$ROOT/THIRD-PARTY-NOTICES.md" "$W/" && cp "$B" "$W/bloodc" && chmod -R a+rX "$W" && chmod 1777 "$W/tmp" || exit 2
     TMPDIR="$W/tmp" HOME="$W/tmp" setpriv --reuid=65534 --regid=65534 --clear-groups sh "$W/tests/install_test.sh" "$W/bloodc"; rc=$?
     rm -rf "$W"; exit "$rc"
 fi
@@ -40,10 +40,10 @@ if inst --bin "$B" --prefix "$P" install >"$T/o" 2>&1 \
     ok "fresh install creates a versioned directory and a relative link, and verifies"
 else bad "fresh install" "$(cat "$T/o" "$T/v" 2>/dev/null)"; fi
 
-# 2. The installed link runs; the manifest lists the three files with their checksums.
+# 2. The installed link runs; the manifest lists the compiler, the documents and this tree's two notices.
 V=$(linked "$P")
-if [ -n "$V" ] && [ -f "$P/lib/bloodc/$V/MANIFEST" ] && [ "$(wc -l < "$P/lib/bloodc/$V/MANIFEST")" -eq 3 ]; then
-    ok "the link runs the installed version and its manifest lists three files"
+if [ -n "$V" ] && [ -f "$P/lib/bloodc/$V/MANIFEST" ] && [ "$(wc -l < "$P/lib/bloodc/$V/MANIFEST")" -eq 5 ]; then
+    ok "the link runs the installed version and its manifest lists five files"
 else bad "manifest" "version '$V'"; fi
 
 # 3. Reinstalling the same build changes nothing and does not record a rollback target.
@@ -545,6 +545,27 @@ for v in previous - -x; do
         ok "a version named '$v' is refused"
     else bad "version name '$v'" "$(cat "$T/o")"; fi
 done
+
+# A release archive also carries Blood's licences. All are installed, listed, verified and uninstalled.
+fresh archive
+A="$d/bloodc archive"; P="$d/prefix"
+mkdir -p "$A/tools" "$A/third-party/blood" && cp "$INST" "$A/tools/" && cp "$ROOT/README.md" "$ROOT/LICENSE" "$ROOT/NOTICE" "$ROOT/THIRD-PARTY-NOTICES.md" "$A/"
+for f in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do printf 'blood %s\n' "$f" > "$A/third-party/blood/$f"; done
+fake_bin "$d/only" 0.3.0; D="$P/lib/bloodc/0.3.0/share/doc/bloodc"
+if sh "$A/tools/install.sh" --bin "$d/only" --prefix "$P" install >"$T/o" 2>&1 && sh "$A/tools/install.sh" --prefix "$P" verify >>"$T/o" 2>&1 \
+   && cmp -s "$D/NOTICE" "$A/NOTICE" && cmp -s "$D/THIRD-PARTY-NOTICES.md" "$A/THIRD-PARTY-NOTICES.md" \
+   && cmp -s "$D/blood-LICENSE" "$A/third-party/blood/LICENSE" && cmp -s "$D/blood-UNICODE-LICENSE.txt" "$A/third-party/blood/UNICODE-LICENSE.txt" \
+   && cmp -s "$D/blood-THIRD-PARTY-NOTICES.md" "$A/third-party/blood/THIRD-PARTY-NOTICES.md" \
+   && [ "$(wc -l < "$P/lib/bloodc/0.3.0/MANIFEST")" -eq 8 ]; then
+    ok "install from a release archive includes every licence notice"
+else bad "archive notices" "$(cat "$T/o")"; fi
+printf 'tampered\n' >> "$D/blood-LICENSE"
+if ! sh "$A/tools/install.sh" --prefix "$P" verify >"$T/o" 2>&1; then ok "a changed licence notice fails verify"
+else bad "changed notice" "$(cat "$T/o")"; fi
+cp "$A/third-party/blood/LICENSE" "$D/blood-LICENSE"
+if sh "$A/tools/install.sh" --prefix "$P" uninstall >"$T/o" 2>&1 && [ ! -e "$P/lib/bloodc" ] && [ ! -e "$P/bin/bloodc" ]; then
+    ok "uninstall removes the licence notices too"
+else bad "uninstall notices" "$(cat "$T/o")"; fi
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
