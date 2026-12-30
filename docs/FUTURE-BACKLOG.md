@@ -59,8 +59,4 @@ a passing candidate. Each one is recorded here for a later release.
 - **Long hexadecimal floating constants** with more than 13 significant digits are refused instead of rounded.
   Owner: front end (low).
 - **Runs of `goto` labels** stop near 780 with a diagnostic; `case` labels do not. Owner: compiler (low).
-- **Misaligned `_Atomic` members** (round 28). An `_Atomic` member of a packed structure is accessed with the
-  alignment of its type claimed in the IR. x86-64 performs the locked operation correctly at any address, and a
-  split across cache lines is slow; Clang calls `libatomic` instead. Not a miscompilation seen in any test. Owner:
-  compiler (low).
 

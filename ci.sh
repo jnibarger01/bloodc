@@ -23,6 +23,7 @@ step "SQLite gate: a difference in any of its comparisons fails it"; tests/sqlit
 step "regression tests"; tests/run.sh build/bloodc
 step "volatile aggregates: every access survives -O2"; python3 tests/volatile.py build/bloodc
 step "bit-field stores: no byte of another memory location"; python3 tests/bitfield_access.py build/bloodc
+step "packed _Atomic and overflow alignment, interaction screening"; python3 tests/packed_atomic_align.py build/bloodc
 step "compiler driver: file ownership, output paths, cleanup, fault injection"; tests/driver_all.sh build/bloodc
 step "feature interactions: widths, packing, bit-fields, static objects, anonymous members, seeds 1..400"; tests/interactions.py --start 1 --count 400
 step "nesting limits: each construct at its documented depth, at -O0 and -O2"; python3 tests/nesting_limits.py build/bloodc

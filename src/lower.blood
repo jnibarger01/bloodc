@@ -259,7 +259,7 @@ pub fn Cc.load(mut c: Cc, n: u32, p: bcir.Opd) -> bcir.Opd {
         v = c.f.bin(.Shl, ty, v, .I(w - m.bit - m.width))
         return c.f.bin(if t.signed { .AShr } else { .LShr }, ty, v, .I(w - m.width))
     }
-    if t.atm { return c.f.put(bcir.Inst { op: .AtomicLoad, ty, a: p, x: bcir.SEQ_CST }) }
+    if t.atm { return c.f.put(bcir.Inst { op: .AtomicLoad, ty, a: p, x: bcir.SEQ_CST, align: al }) }
     c.f.load(ty, p, al, t.vol)
 }
 /// Reads a bit-field from exactly the bytes that hold it: packed, or sharing its unit with another object.
@@ -316,7 +316,7 @@ priv fn Cc.store_at(mut c: Cc, tyid: u32, mem: u32, p: bcir.Opd, v0: bcir.Opd, a
         v = c.f.bin(.Shl, ty, v, .I(m.bit))
         v = c.f.bin(.Or, ty, old, v)
     }
-    if t.atm { let _ = c.f.put(bcir.Inst { op: .AtomicStore, ty, a: p, b: v, x: bcir.SEQ_CST }); return }
+    if t.atm { let _ = c.f.put(bcir.Inst { op: .AtomicStore, ty, a: p, b: v, x: bcir.SEQ_CST, align: al }); return }
     c.f.store(ty, p, v, al, t.vol)
 }
 /// Alignment that is safe to assume for an access. Packing can put an object anywhere, and a part of an object is
@@ -523,7 +523,8 @@ pub fn Cc.val(mut c: Cc, n: u32) -> bcir.Opd fails { CErr } {
                 let v = c.val(it.nd)?
                 if c.ty(it.ty).is_agg() { c.f.memcpy(q, v, c.size(it.ty), dv || c.vol_src(it.nd)) } else {
                     let ty = if dv { c.qualify(it.ty, true, false) } else { it.ty }
-                    c.store_at(ty, it.mem, q, v, 1)
+                    let ial = least(c.ty(it.ty).align, least(c.lv_align(x.a), offset_align(it.off)))
+                    c.store_at(ty, it.mem, q, v, ial)
                 }
             }
             .None
@@ -546,12 +547,13 @@ pub fn Cc.val(mut c: Cc, n: u32) -> bcir.Opd fails { CErr } {
         .VaStart | .VaEnd => { let a = c.val(x.a)?; c.f.put(bcir.Inst { op: if x.k is .VaStart { .VaStart } else { .VaEnd }, ty: .Void, a }) }
         .VaCopy => { let a = c.val(x.a)?; let b = c.val(x.b)?; c.f.put(bcir.Inst { op: .VaCopy, ty: .Void, a, b }) }
         .VaArg => c.va_arg(x)?
-        .AtomicLoad => { let a = c.val(x.a)?; c.f.put(bcir.Inst { op: .AtomicLoad, ty, a, x: x.v }) }
-        .AtomicStore => { let a = c.val(x.a)?; let b = c.val(x.b)?; c.f.put(bcir.Inst { op: .AtomicStore, ty: c.irt(x.d), a, b, x: x.v }) }
+        .AtomicLoad => { let a = c.val(x.a)?; c.f.put(bcir.Inst { op: .AtomicLoad, ty, a, x: x.v, align: least(t.align, c.ptr_align(x.a)) }) }
+        .AtomicStore => { let a = c.val(x.a)?; let b = c.val(x.b)?; c.f.put(bcir.Inst { op: .AtomicStore, ty: c.irt(x.d), a, b, x: x.v, align: least(c.ty(x.d).align, c.ptr_align(x.a)) }) }
         .Rmw => {
             let a = c.val(x.a)?
             let b = c.val(x.b)?
-            let old = c.f.put(bcir.Inst { op: .AtomicRmw, ty, a, b, rmw: match x.v { 0 => .Xchg, 1 => .Add, 2 => .Sub, 3 => .And, 4 => .Or, _ => .Xor } })
+            let al = least(t.align, c.ptr_align(x.a))
+            let old = c.f.put(bcir.Inst { op: .AtomicRmw, ty, a, b, align: al, rmw: match x.v { 0 => .Xchg, 1 => .Add, 2 => .Sub, 3 => .And, 4 => .Or, _ => .Xor } })
             if x.w == 0 { return old }
             c.f.bin(match x.v { 1 => .Add, 2 => .Sub, 3 => .And, 4 => .Or, _ => .Xor }, ty, old, b)
         }
@@ -563,7 +565,7 @@ pub fn Cc.val(mut c: Cc, n: u32) -> bcir.Opd fails { CErr } {
             let it = c.irt(x.d)
             let v = c.f.bin(match x.v { 0 => .Add, 1 => .Sub, _ => .Mul }, it, a, b)
             let o = c.f.put(bcir.Inst { op: match x.v { 0 => .AddOvf, 1 => .SubOvf, _ => .MulOvf }, ty: .I1, from: it, a, b, vol: c.ty(x.d).signed })
-            c.f.store(it, p, v, c.ty(x.d).align, false)
+            c.f.store(it, p, v, least(c.ty(x.d).align, c.ptr_align(x.c)), false)
             c.f.conv(.ZExt, .I1, .I8, o)
         }
         .Fence => c.f.put(bcir.Inst { op: .Fence, ty: .Void })
@@ -604,11 +606,11 @@ pub fn Cc.val(mut c: Cc, n: u32) -> bcir.Opd fails { CErr } {
 }
 
 /// Compare-and-swap in the integer type that has `ty`'s width; yields the old value as `ty`.
-priv fn Cc.cmpxchg(mut c: Cc, ty: u32, p: bcir.Opd, want: bcir.Opd, new: bcir.Opd) -> bcir.Opd {
-    if !(c.k(ty) is .Ptr) { return c.f.put(bcir.Inst { op: .CmpXchg, ty: c.irt(ty), a: p, b: want, c: new }) }
+priv fn Cc.cmpxchg(mut c: Cc, ty: u32, p: bcir.Opd, want: bcir.Opd, new: bcir.Opd, al: u64) -> bcir.Opd {
+    if !(c.k(ty) is .Ptr) { return c.f.put(bcir.Inst { op: .CmpXchg, ty: c.irt(ty), a: p, b: want, c: new, align: al }) }
     let w = c.convert(want, ty, TY_ULONG)
     let n = c.convert(new, ty, TY_ULONG)
-    let old = c.f.put(bcir.Inst { op: .CmpXchg, ty: .I64, a: p, b: w, c: n })
+    let old = c.f.put(bcir.Inst { op: .CmpXchg, ty: .I64, a: p, b: w, c: n, align: al })
     c.convert(old, TY_ULONG, ty)
 }
 /// `v` is 0 for the C11 form, where `b` points at the expected value and is updated on failure;
@@ -618,9 +620,10 @@ priv fn Cc.cas_ir(mut c: Cc, x: Nd) -> bcir.Opd fails { CErr } {
     let b = c.val(x.b)?
     let new = c.val(x.c)?
     let ty = c.irt(x.d)
-    let al = c.ty(x.d).align
-    let want = if x.v == 0 { c.f.load(ty, b, al, false) } else { b }
-    let old = c.cmpxchg(x.d, p, want, new)
+    let al = least(c.ty(x.d).align, c.ptr_align(x.a))
+    let bal = least(c.ty(x.d).align, c.ptr_align(x.b))
+    let want = if x.v == 0 { c.f.load(ty, b, bal, false) } else { b }
+    let old = c.cmpxchg(x.d, p, want, new, al)
     if x.v == 1 { return old }
     let ok = c.f.cmp(.IEq, ty, old, want)
     if x.v == 0 {
@@ -628,7 +631,7 @@ priv fn Cc.cas_ir(mut c: Cc, x: Nd) -> bcir.Opd fails { CErr } {
         let out = c.f.block()
         c.f.end(.CondBr { c: ok, t: out, f: miss })
         c.f.at(miss)
-        c.f.store(ty, b, old, al, false)
+        c.f.store(ty, b, old, bal, false)
         c.go(out)
     }
     c.f.conv(.ZExt, .I1, .I8, ok)
@@ -641,6 +644,7 @@ priv fn Cc.atomic_update(mut c: Cc, x: Nd) -> bcir.Opd fails { CErr } {
     let t = c.ty(tid)
     let ty = c.irt(tid)
     let p = c.addr(x.a)?
+    let al = c.lv_align(x.a)
     let s = c.f.slot(t.size, t.align)
     let first = c.load(x.a, p)
     c.f.store(ty, s, first, t.align, false)
@@ -652,7 +656,7 @@ priv fn Cc.atomic_update(mut c: Cc, x: Nd) -> bcir.Opd fails { CErr } {
     c.old = cur
     let v = c.val(x.c)?
     c.old = save
-    let old = c.cmpxchg(tid, p, cur, v)
+    let old = c.cmpxchg(tid, p, cur, v, al)
     c.f.store(ty, s, old, t.align, false)
     let ok = c.f.cmp(.IEq, ty, old, cur)
     c.f.end(.CondBr { c: ok, t: out, f: head })

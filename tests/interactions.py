@@ -355,6 +355,7 @@ def gen(seed):
 
 ACCESS = re.compile(r'^\s*(?:%[\w.]+ = )?(?:load|store)\b.*?\bptr (%[\w.]+|@"[^"]*"|@[\w.$]+)'
                     r'(?: (?:syncscope\("\w+"\) )?(?:unordered|monotonic|acquire|release|acq_rel|seq_cst))?, align (\d+)')
+ATOMIC_OP = re.compile(r'^\s*(?:%[\w.]+ = )?(?:atomicrmw \w+|cmpxchg)\s+(?:volatile\s+)?ptr (%[\w.]+|@"[^"]*"|@[\w.$]+),.*?, align (\d+)')
 
 
 # A `byval` argument claims an alignment for the address it is copied from.
@@ -362,7 +363,7 @@ BYVAL = re.compile(r'byval\(\[\d+ x i8\]\) align (\d+) (%[\w.]+|@"[^"]*"|@[\w.$]
 
 
 def claims(line):
-    m = ACCESS.match(line)
+    m = ACCESS.match(line) or ATOMIC_OP.match(line)
     if m:
         return [(m[1], int(m[2]))]
     if re.match(r"\s*(%[\w.]+ = )?(tail )?call ", line):
@@ -419,7 +420,7 @@ def one(seed, cc, d):
     want = refs["clang -O0"]
     if want[0] != 0 or refs["ubsan"] != want:
         bad = want if want[0] != 0 else refs["ubsan"]
-        return seed, "invalid", f"the reference failed or has undefined behaviour ({bad[0]}): {bad[1][-600:]}"
+        return seed, "rejected", f"the reference failed or has undefined behaviour ({bad[0]}): {bad[1][-600:]}"
     # Where the references disagree there is no expected output, but BloodC's alignment claims must still hold.
     differ = any(v != want for v in refs.values())
     got = {} if differ else {o: build_and_run([cc, o, src], f"{d}/{seed}{o}") for o in ("-O0", "-O2")}
@@ -431,21 +432,21 @@ def one(seed, cc, d):
     else:
         ir, checks = instrument(pathlib.Path(ll).read_text())
         if not checks:
-            return seed, "invalid", "no alignment claim was found in the IR: the pattern no longer matches it"
+            return seed, "rejected", "no alignment claim was found in the IR: the pattern no longer matches it"
         pathlib.Path(checked).write_text(ir)
         got["alignment"] = build_and_run(["clang", "-w", "-O0", checked, checker], f"{d}/{seed}.align")
     if differ:
         code, text = got["alignment"]
         if code == 0:
-            return seed, "references differ", ""
-        return seed, "FAIL", f"alignment (references differ): exit {code}: {text[-300:]}"
+            return seed, "skipped", ""
+        return seed, "failed", f"alignment (references differ): exit {code}: {text[-300:]}"
     for name, (code, text) in got.items():
         if (code, text) != want:
             a, b = want[1].splitlines(), text.splitlines()
             k = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
-            return seed, "FAIL", (f"{name}: exit {code}, line {k + 1}:\n  want {a[k][:160] if k < len(a) else ''}"
-                                  f"\n  got  {b[k][:300] if k < len(b) else ''}")
-    return seed, "agree", ""
+            return seed, "failed", (f"{name}: exit {code}, line {k + 1}:\n  want {a[k][:160] if k < len(a) else ''}"
+                                    f"\n  got  {b[k][:300] if k < len(b) else ''}")
+    return seed, "accepted", ""
 
 
 def main():
@@ -458,18 +459,22 @@ def main():
     if a.emit is not None:
         print(gen(a.emit))
         return 0
-    tally = {}
+    if a.count <= 0:
+        print("interactions: accepted=0 rejected=0 skipped=0 failed=0 (count must be positive)")
+        return 1
+    tally = {"accepted": 0, "rejected": 0, "skipped": 0, "failed": 0}
     with tempfile.TemporaryDirectory() as d, cf.ThreadPoolExecutor(len(os.sched_getaffinity(0))) as ex:
         pathlib.Path(f"{d}/checker.c").write_text(CHECKER)
         cc = os.path.abspath(a.bloodc)
         for seed, kind, why in ex.map(lambda s: one(s, cc, d), range(a.start, a.start + a.count)):
             tally[kind] = tally.get(kind, 0) + 1
-            if kind in ("FAIL", "invalid"):
-                print(f"{kind} seed {seed}: {why}", flush=True)
-    print("interactions: " + ", ".join(f"{v} {k}" for k, v in sorted(tally.items())))
-    # Too many seeds the references disagree on would make a pass meaningless.
-    enough = tally.get("agree", 0) >= a.count * 9 // 10
-    return 1 if "FAIL" in tally or "invalid" in tally or not enough else 0
+            if kind in ("failed", "rejected"):
+                print(f"{kind.upper()} seed {seed}: {why}", flush=True)
+    print(f"interactions: accepted={tally['accepted']} rejected={tally['rejected']} "
+          f"skipped={tally['skipped']} failed={tally['failed']}")
+    # Cannot pass with zero accepted seeds, any rejected/failed seed, or too many skipped seeds.
+    enough = tally["accepted"] > 0 and tally["accepted"] >= a.count * 9 // 10
+    return 1 if tally["failed"] or tally["rejected"] or not enough else 0
 
 
 if __name__ == "__main__":

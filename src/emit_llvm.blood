@@ -136,7 +136,7 @@ priv fn inst(mut o: Out, m: bcir.Module, f: bcir.Func, i: bcir.Inst) {
         }
     }
     if i.op is .CmpXchg {
-        o.s("%x"); o.n(i.dst.to_u64()); o.s(" = cmpxchg "); tv(mut o, m, i.a, .Ptr); o.s(", "); tv(mut o, m, i.b, i.ty); o.s(", "); tv(mut o, m, i.c, i.ty); o.s(" seq_cst seq_cst\n  ")
+        o.s("%x"); o.n(i.dst.to_u64()); o.s(" = cmpxchg "); tv(mut o, m, i.a, .Ptr); o.s(", "); tv(mut o, m, i.b, i.ty); o.s(", "); tv(mut o, m, i.c, i.ty); o.s(" seq_cst seq_cst, align "); o.n(i.align); o.s("\n  ")
     }
     if i.op is .AddOvf | .SubOvf | .MulOvf {
         o.s("%x"); o.n(i.dst.to_u64()); o.s(" = call { "); o.s(ty(i.from)); o.s(", i1 } @llvm."); o.s(if i.vol { "s" } else { "u" })
@@ -148,11 +148,11 @@ priv fn inst(mut o: Out, m: bcir.Module, f: bcir.Func, i: bcir.Inst) {
     match i.op {
         .Load => { o.s(if i.vol { "load volatile " } else { "load " }); o.s(ty(i.ty)); o.s(", "); tv(mut o, m, i.a, .Ptr); o.s(", align "); o.n(i.align) }
         .Store => { o.s(if i.vol { "store volatile " } else { "store " }); tv(mut o, m, i.b, i.ty); o.s(", "); tv(mut o, m, i.a, .Ptr); o.s(", align "); o.n(i.align) }
-        .AtomicLoad => { o.s("load atomic "); o.s(ty(i.ty)); o.s(", "); tv(mut o, m, i.a, .Ptr); o.s(order(i.x)); o.s(", align "); o.n(i.ty.bits() / 8) }
-        .AtomicStore => { o.s("store atomic "); tv(mut o, m, i.b, i.ty); o.s(", "); tv(mut o, m, i.a, .Ptr); o.s(order(i.x)); o.s(", align "); o.n(i.ty.bits() / 8) }
+        .AtomicLoad => { o.s("load atomic "); o.s(ty(i.ty)); o.s(", "); tv(mut o, m, i.a, .Ptr); o.s(order(i.x)); o.s(", align "); o.n(i.align) }
+        .AtomicStore => { o.s("store atomic "); tv(mut o, m, i.b, i.ty); o.s(", "); tv(mut o, m, i.a, .Ptr); o.s(order(i.x)); o.s(", align "); o.n(i.align) }
         .AtomicRmw => {
             o.s("atomicrmw "); o.s(match i.rmw { .Xchg => "xchg ", .Add => "add ", .Sub => "sub ", .And => "and ", .Or => "or ", .Xor => "xor " })
-            tv(mut o, m, i.a, .Ptr); o.s(", "); tv(mut o, m, i.b, i.ty); o.s(" seq_cst")
+            tv(mut o, m, i.a, .Ptr); o.s(", "); tv(mut o, m, i.b, i.ty); o.s(" seq_cst, align "); o.n(i.align)
         }
         .CmpXchg => {
             o.s("extractvalue { "); o.s(ty(i.ty)); o.s(", i1 } %x"); o.n(i.dst.to_u64()); o.s(", 0")
